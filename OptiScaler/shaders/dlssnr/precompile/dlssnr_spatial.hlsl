@@ -72,9 +72,9 @@ RWTexture2D<float4> gTarget1 : register(u1); // RGBA16F unpacked model answer
 
 #include "dlssnr_spatial_warp.hlsli"
 
-float4 SamplePackedColour(float2 nativePixel, float2 workPixel)
+float4 SamplePackedColour(float2 nativePixel, float2 workPixel, float2 nativeJitter)
 {
-    float2 nativeUv = nativePixel / gNativeWorkSize.xy;
+    float2 nativeUv = (nativePixel + nativeJitter) / gNativeWorkSize.xy;
     // gOptions.y is the colour filter: 1 classic 5-tap footprint filter (the default), 2 area packing
     if (gOptions.y != 2u)
     {
@@ -91,8 +91,8 @@ float4 SamplePackedColour(float2 nativePixel, float2 workPixel)
 
     // Area packing ([DlssNr] SpatialAreaPacking, from TechvibeCoder07's PR #364): the native area under this work
     // pixel, integrated with up to 4x4 bilinear taps per axis
-    float2 p0 = PwUnpack(workPixel - 0.5);
-    float2 p1 = PwUnpack(workPixel + 0.5);
+    float2 p0 = PwUnpack(workPixel - 0.5) + nativeJitter;
+    float2 p1 = PwUnpack(workPixel + 0.5) + nativeJitter;
     float2 span = max(abs(p1 - p0), 1.0.xx);
     if (all(span <= 1.02))
         return gSource0.SampleLevel(gLinearClamp, nativeUv, 0);
@@ -147,7 +147,8 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     if (gMode == 100)
     {
         float2 nativePixel = PwUnpack(pixel);
-        gTarget0[id.xy] = SamplePackedColour(nativePixel, pixel);
+        float2 nativeJitter = all(isfinite(gPadding0)) ? clamp(gPadding0, -4.0, 4.0) : float2(0.0, 0.0);
+        gTarget0[id.xy] = SamplePackedColour(nativePixel, pixel, nativeJitter);
     }
     else if (gMode == 102 || gMode == 103)
     {
