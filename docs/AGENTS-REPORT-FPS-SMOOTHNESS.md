@@ -26,6 +26,8 @@ This is a process report: which models worked on the feature, in what order, and
 | — | — | PR2 started (files created, context limit) | ERNIE 5.5 Flash Preview |
 | — | — | PR2 continued (context limit) | qwen3.8 27b |
 | `620c35e0` | 15:02 | PR2 finished + validated | Hy4 Flash (second pass) |
+| `ddc83b07` | 15:33 | Docs: agent report and plan added to Git | Hy4 Flash (second pass) |
+| `dc9c9c66` | 15:36 | Docs: report translated to English, plan renamed to PR0 | Hy4 Flash (second pass) |
 
 ## 3. What each model delivered
 
@@ -77,6 +79,9 @@ This is a process report: which models worked on the feature, in what order, and
 
 ## 5. Current state
 
-- Branch `feat/scaffolding-fps-smoothness`, **ahead 1** of `myfork` at report time: commit `620c35e0` had not been pushed yet.
-- `docs/PR0-SMOOTHING-SCAFFOLDING.md` was intentionally left untracked (later renamed to `docs/AGENT-PLAN-FPS-SMOOTHING-PR0.md`).
+- Branch `feat/scaffolding-fps-smoothness` is in sync with `myfork` — nothing pending.
+- Pushed chain: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66`. Nothing was pushed to `origin`.
+- Both documents are tracked, committed and pushed: `docs/AGENT-PLAN-FPS-SMOOTHING-PR0.md` (the former PR0 scaffolding report, renamed from `AGENT-PLAN-FPS-SMOOTHING-FEATURE.md`) and this report, `docs/AGENTS-REPORT-FPS-SMOOTHNESS.md` (written in English, like the rest of the project docs).
+- Working tree is clean.
 - PR1 was game-tested by the user (RDR2 / DX12 / RTX 5050); PR2 is still **not game-run**.
+- This report is updated at every step of the work.
