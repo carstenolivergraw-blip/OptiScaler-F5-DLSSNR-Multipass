@@ -28,6 +28,8 @@ This is a process report: which models worked on the feature, in what order, and
 | `620c35e0` | 15:02 | PR2 finished + validated | Hy4 Flash (second pass) |
 | `ddc83b07` | 15:33 | Docs: agent report and plan added to Git | Hy4 Flash (second pass) |
 | `dc9c9c66` | 15:36 | Docs: report translated to English, plan renamed to PR0 | Hy4 Flash (second pass) |
+| `b236edca` | ~16:00 | Docs: report refreshed with the tracked plan and pushed commits | Hy4 Flash (second pass) |
+| `c78b49f6` | 18:43 | Menu: one help marker, checkbox relabeled "Enabled" | Hy4 Flash (second pass) |
 
 ## 3. What each model delivered
 
@@ -67,6 +69,7 @@ This is a process report: which models worked on the feature, in what order, and
 - Changed the hold calculation to `BudgetMs(level, measured cadence)`: previously `DeadlineMs` capped the wait at one cadence, so High and Ultra had the same hold.
 - Completed the overlay badge, the one-shot warning log (`PendingWarningLog()`), the `buffer_level_smoke` entry in `host_tests.txt`, and updates to `Config.md`, `Features.md`, and `Changelog.md`.
 - Validation: 4 host tests ✓, format check ✓, incremental build with `/m:10` ✓ (`BUILD_EXIT=0`; only pre-existing C4250/LNK4098 warnings). Commit `620c35e0`.
+- User feedback: the Framerate page showed two help markers (`(?)`) for the post-render buffer. Merged both tooltip texts into a single `SeparatorWithHelpMarker`, removed the second `ShowHelpMarker`, and relabeled the checkbox from "Post-render buffer" to "Enabled". Incremental build with `/m:10` passed again (`BUILD_EXIT=0`). Commit `c78b49f6`.
 
 ## 4. Process takeaways
 
@@ -80,7 +83,7 @@ This is a process report: which models worked on the feature, in what order, and
 ## 5. Current state
 
 - Branch `feat/scaffolding-fps-smoothness` is in sync with `myfork` — nothing pending.
-- Pushed chain: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66`. Nothing was pushed to `origin`.
+- Commit chain on the branch: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66` → `b236edca` → `c78b49f6` (plus this report update). Nothing is pushed to `origin`.
 - Both documents are tracked, committed and pushed: `docs/AGENT-PLAN-FPS-SMOOTHING-PR0.md` (the former PR0 scaffolding report, renamed from `AGENT-PLAN-FPS-SMOOTHING-FEATURE.md`) and this report, `docs/AGENTS-REPORT-FPS-SMOOTHNESS.md` (written in English, like the rest of the project docs).
 - Working tree is clean.
 - PR1 was game-tested by the user (RDR2 / DX12 / RTX 5050); PR2 is still **not game-run**.
