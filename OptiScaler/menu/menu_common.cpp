@@ -7322,17 +7322,16 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         }
 
         // Post-render buffer (experimental) ---------------------
-        SeparatorWithHelpMarker("Post-render buffer", "Holds the finished frame briefly and presents it on a\n"
-                                                      "smoothed cadence. Adds latency by design.\n"
-                                                      "D3D12 only, experimental, off by default.\n"
-                                                      "Not for competitive play or with frame generation.");
+        SeparatorWithHelpMarker("Post-render buffer",
+                                "Holds the finished frame briefly and presents it on a smoothed cadence. Adds\n"
+                                "latency by design: not for competitive play or with frame generation.\n"
+                                "The hold is a multiple of the frame time, capped at 50 ms.\n"
+                                "D3D12 only, experimental, off by default. VRR may interfere; turn it off if\n"
+                                "the result is uneven.");
 
         bool buffer = config->PostRenderBufferEnabled.value_or_default();
-        if (ImGui::Checkbox("Post-render buffer##smoothing", &buffer))
+        if (ImGui::Checkbox("Enabled##post_render_buffer", &buffer))
             config->PostRenderBufferEnabled = buffer;
-        ShowHelpMarker("Delays the flip by up to the level's budget (a multiple of the frame time, capped at 50 ms).\n"
-                       "The picture is held, so input appears later: turn it off for competitive play.\n"
-                       "Disabled with frame generation. VRR may interfere; turn it off if the result is uneven.");
 
         int level = static_cast<int>(smoothing::ClampLevel(config->BufferLevel.value_or_default()));
         ImGui::PushItemWidth(105.0f * menuResScale);
