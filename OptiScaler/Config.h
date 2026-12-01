@@ -3,6 +3,7 @@
 #include "SysUtils.h"
 #include "State.h"
 #include "native/NativeLowLatencyRule.h"
+#include "smoothing/SmoothingConfig.h"
 #include "motion/MotionProfiles.h"
 #include "shaders/dlssnr/DlssNr_InputStyles.h"
 #include "framegen/mfgunlock/Mode.h"
@@ -1490,6 +1491,22 @@ class Config
     // FramerateLimit waits at the game's Sleep (or simulation start) instead of at present. Not with XeFG or on NVIDIA
     // Reflex (low_latency/input/OutputRule.h PlanOutput).
     CustomOptional<bool> FramerateFrameCapOnly { false };
+
+    // [Framerate] DeJitter, DeJitterStrength and DeJitterMaxDeltaUs: smooth the interval the FPS limiter waits.
+    // No extra latency and no buffer. Only effective while OptiScaler owns the frame cap; the menu says so.
+    // Not compatible with VRR. Every value is clamped on read and on write (smoothing/SmoothingConfig.h).
+    CustomOptional<bool> DeJitterEnabled { false };
+    CustomOptional<int> DeJitterStrength { smoothing::config::kDefaultStrength };
+    CustomOptional<uint32_t> DeJitterMaxDeltaUs { smoothing::config::kDefaultMaxDeltaUs };
+
+    // [Smoothing] PostRenderBuffer and its bounds: hold the finished picture briefly and present it on a
+    // smoothed cadence. D3D12 only, experimental, off by default. Adds up to BufferMaxLatencyMs of latency
+    // and cancels Reflex-style low latency; disabled with frame generation and VRR. The arbitration
+    // (smoothing/Arbitration.h) decides what actually runs; these keys stay as the player set them.
+    CustomOptional<bool> PostRenderBufferEnabled { false };
+    CustomOptional<int> BufferDepth { smoothing::config::kDefaultBufferDepth };
+    CustomOptional<float> BufferMaxLatencyMs { smoothing::config::kDefaultBufferLatencyMs };
+    CustomOptional<int> BufferCadenceSource { smoothing::config::kDefaultCadenceSource };
 
     // HDR output for SDR games (output/SdrToHdr_*): the real swap chain becomes scRGB / HDR10 and one pass converts the
     // game's picture. Enabled applies at the next swap chain create / resize; the rest is read every frame.

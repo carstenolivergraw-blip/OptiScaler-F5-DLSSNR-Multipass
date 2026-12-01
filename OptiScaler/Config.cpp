@@ -417,6 +417,23 @@ bool Config::Reload(std::filesystem::path iniPath)
             }
 
             FramerateFrameCapOnly.set_from_config(readBool("Framerate", "FrameCapOnly"));
+
+            DeJitterEnabled.set_from_config(readBool("Framerate", "DeJitter"));
+            if (auto value = readInt("Framerate", "DeJitterStrength"); value.has_value())
+                DeJitterStrength.set_from_config(smoothing::config::Strength(*value));
+            if (auto value = readUInt("Framerate", "DeJitterMaxDeltaUs"); value.has_value())
+                DeJitterMaxDeltaUs.set_from_config(smoothing::config::MaxDeltaUs(*value));
+        }
+
+        // Smoothing
+        {
+            PostRenderBufferEnabled.set_from_config(readBool("Smoothing", "PostRenderBuffer"));
+            if (auto value = readInt("Smoothing", "BufferDepth"); value.has_value())
+                BufferDepth.set_from_config(smoothing::config::BufferDepth(*value));
+            if (auto value = readFloat("Smoothing", "BufferMaxLatencyMs"); value.has_value())
+                BufferMaxLatencyMs.set_from_config(smoothing::config::BufferLatencyMs(*value));
+            if (auto value = readInt("Smoothing", "BufferCadenceSource"); value.has_value())
+                BufferCadenceSource.set_from_config(smoothing::config::CadenceSource(*value));
         }
 
         // FSR Common
@@ -2578,6 +2595,22 @@ bool Config::SaveIni()
         ini.SetValue("DlssNr", "NativeLowLatency", native::lowlatency::LegacySettingText(input));
         ini.SetValue("Framerate", "FrameCapOnly",
                      GetBoolValue(Instance()->FramerateFrameCapOnly.value_for_config()).c_str());
+        ini.SetValue("Framerate", "DeJitter", GetBoolValue(Instance()->DeJitterEnabled.value_for_config()).c_str());
+        ini.SetValue("Framerate", "DeJitterStrength",
+                     GetIntValue(Instance()->DeJitterStrength.value_for_config()).c_str());
+        ini.SetValue("Framerate", "DeJitterMaxDeltaUs",
+                     GetIntValue(Instance()->DeJitterMaxDeltaUs.value_for_config()).c_str());
+    }
+
+    // Smoothing
+    {
+        ini.SetValue("Smoothing", "PostRenderBuffer",
+                     GetBoolValue(Instance()->PostRenderBufferEnabled.value_for_config()).c_str());
+        ini.SetValue("Smoothing", "BufferDepth", GetIntValue(Instance()->BufferDepth.value_for_config()).c_str());
+        ini.SetValue("Smoothing", "BufferMaxLatencyMs",
+                     GetFloatValue(Instance()->BufferMaxLatencyMs.value_for_config()).c_str());
+        ini.SetValue("Smoothing", "BufferCadenceSource",
+                     GetIntValue(Instance()->BufferCadenceSource.value_for_config()).c_str());
     }
 
     // Output Scaling

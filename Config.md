@@ -452,3 +452,32 @@ CompareKey=auto
 ```
 
 The old `ForceHDR=true` is read as `Enabled=true`; `SkipColorSpace` is gone.
+
+### Smoothing settings (config keys, not active yet)
+
+These keys are reserved for two upcoming cadence options. The settings are saved and clamped now, but nothing is applied in game until the options are wired up in a later change. All of them default to `auto` (off).
+
+```ini
+[Framerate]
+; Smooth the interval the FPS limiter waits, using the median of recent game frames.
+; No extra latency. Only works while OptiScaler owns the FPS cap: no effect when Reflex limits,
+; nothing without FramerateLimit, and off with VRR. Can change the pacing Reflex expects.
+DeJitter=auto
+; 1 = 8 frames, 2 = 16 frames, 3 = 32 frames
+DeJitterStrength=auto
+; 0 to 5000 us of maximum deviation from the requested FPS cap
+DeJitterMaxDeltaUs=auto
+
+[Smoothing]
+; Experimental, D3D12 only: hold the finished picture briefly and present it on a smoothed cadence.
+; Adds up to BufferMaxLatencyMs of latency and cancels Reflex/XeLL/Anti-Lag/LatencyFlex. Do not use
+; for competitive play or with VRR. Disabled with frame generation; takes precedence over DeJitter.
+PostRenderBuffer=auto
+; 1 to 3 frames held in the queue
+BufferDepth=auto
+; 0.0 to 33.3 ms; a late frame is shown at once rather than held past this budget
+BufferMaxLatencyMs=auto
+; 1 = median of recent game presents, 2 = display refresh rate
+BufferCadenceSource=auto
+```
+
