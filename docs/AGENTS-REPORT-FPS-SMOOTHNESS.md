@@ -1,82 +1,82 @@
-# Relatório de agentes — recurso de suavização de FPS (PR0 → PR2)
+# Agent Report — FPS Smoothing Feature (PR0 → PR2)
 
-**Repo:** `OptiScaler-F5-DLSSNR-Multipass` · **Branch:** `feat/scaffolding-fps-smoothness` · **Data:** 01/12/2026
+**Repo:** `OptiScaler-F5-DLSSNR-Multipass` · **Branch:** `feat/scaffolding-fps-smoothness` · **Date:** December 1, 2026
 
-Relatório de processo: quais modelos trabalharam no recurso, em que ordem e o que cada um entregou. A sequência abaixo foi informada pelo usuário; os commits e horários são do histórico real do Git.
+This is a process report: which models worked on the feature, in what order, and what each of them delivered. The sequence below was provided by the user; the commits and timestamps come from the real Git history.
 
-## 1. Sequência de modelos
+## 1. Model sequence
 
-| # | Modelo | Duração / motivo | Resultado |
+| # | Model | Duration / reason | Outcome |
 |---|---|---|---|
-| 1 | **Hy4 Flash** (1ª passada) | **Ficou bastante tempo** — conduziu a maior parte do trabalho inicial | PR0 + PR1 + correções do PR1 |
-| 2 | **Step 5 Preview** | Trocado **rapidamente** pois o usuário achou lento | Passagem curta, sem commit atribuível |
-| 3 | **ERNIE 5.5 Flash Preview** | Entrou no problema do texto **"Interval"** | Corrigiu o `Interval: 0 us`; começou o PR2 e bateu o limite |
-| 4 | **qwen3.8 27b** | Acionado após o limite do ERNIE | Continuou o PR2, também não terminou |
-| 5 | **Hy4 Flash** (2ª passada) | Acionado após o limite do qwen | **Terminou e validou o PR2** |
+| 1 | **Hy4 Flash** (first pass) | **Stayed for a long time** — handled most of the early work | PR0 + PR1 and the PR1 corrections |
+| 2 | **Step 5 Preview** | Swapped in **briefly**, then dropped because the user found it slow | Short stint, no commit attributed to it |
+| 3 | **ERNIE 5.5 Flash Preview** | Took over at the **"Interval"** issue | Fixed `Interval: 0 us`; started PR2 and hit the context limit |
+| 4 | **qwen3.8 27b** | Activated after ERNIE hit its limit | Continued PR2, also failed to finish it |
+| 5 | **Hy4 Flash** (second pass) | Activated after qwen hit its limit | **Finished and validated PR2** |
 
-## 2. Linha do tempo com commits
+## 2. Timeline with real commits
 
-| Commit | Hora (BRT) | Fase | Modelo |
+| Commit | Time (BRT) | Phase | Model |
 |---|---|---|---|
-| `9388d3f6` | 03:23 | PR0 — scaffolding (headers puros, chaves ini, testes) | Hy4 Flash (1ª) |
-| `c805be0c` | 04:09 | PR1 — DeJitter (runtime, menu, overlay, docs) | Hy4 Flash (1ª) |
-| `230a9184` | 04:14 | PR1 — VRR como aviso + slider | Hy4 Flash (1ª) |
-| — | ~04:14–05:09 | Troca rápida, descartada por lentidão | Step 5 Preview |
-| `94382a06` | 05:09 | Correção do Interval (ns→µs) + teste | ERNIE 5.5 Flash Preview |
-| — | — | Início do PR2 (arquivos criados, limite de contexto) | ERNIE 5.5 Flash Preview |
-| — | — | Continuação do PR2 (limite de contexto) | qwen3.8 27b |
-| `620c35e0` | 15:02 | PR2 concluído + validado | Hy4 Flash (2ª) |
+| `9388d3f6` | 03:23 | PR0 — scaffolding (pure headers, ini keys, tests) | Hy4 Flash (first pass) |
+| `c805be0c` | 04:09 | PR1 — DeJitter (runtime, menu, overlay, docs) | Hy4 Flash (first pass) |
+| `230a9184` | 04:14 | PR1 — VRR as a warning + slider | Hy4 Flash (first pass) |
+| — | ~04:14–05:09 | Brief swap, dropped for slowness | Step 5 Preview |
+| `94382a06` | 05:09 | Interval fix (ns→µs) + test | ERNIE 5.5 Flash Preview |
+| — | — | PR2 started (files created, context limit) | ERNIE 5.5 Flash Preview |
+| — | — | PR2 continued (context limit) | qwen3.8 27b |
+| `620c35e0` | 15:02 | PR2 finished + validated | Hy4 Flash (second pass) |
 
-## 3. Contribuição de cada modelo
+## 3. What each model delivered
 
-### Hy4 Flash (1ª passada) — longa, fundação do recurso
+### Hy4 Flash (first pass) — long stint, foundation of the feature
 
-- Análise do SILK: só a predição de cadência é reproduzível, não a de animação (o jogo não expõe seu estado de animação). O recurso original da NVIDIA foi removido por volta do driver 445.87.
-- Plano mestre escrito em disco (`C:\Users\daxxx\.opencode\plan\silk-like-dejitter-post-render-buffer.md`) com arbitragem, compatibilidade por API e divisão PR0/PR1/PR2.
-- PR0: 4 headers puros (`dejitter_interval.h`, `SmoothingConfig.h`, `PresentScheduler.h`, `Arbitration.h`), 7 chaves ini com default no-op, host tests e documentação. Decisão de manter o PR0 header-only para não tocar `vcxproj`/`filters`.
-- PR1: runtime do DeJitter, feed em `InputCommon::update`, aplicação em `shaped_sleep_mode`, seção "Smoothing" no menu, badge no overlay e docs.
-- Correção seguinte: VRR de bloqueio para aviso e troca do `ImGui::Combo` quebrado por `SliderInt`.
-- Ficou desde o início até pouco antes do problema do Interval.
+- Analyzed SILK: only cadence prediction can be reproduced, not animation prediction (the game does not expose its animation state). The original NVIDIA feature was removed around driver 445.87.
+- Wrote the master plan on disk (`C:\Users\daxxx\.opencode\plan\silk-like-dejitter-post-render-buffer.md`) with arbitration, per-API compatibility, and the PR0/PR1/PR2 split.
+- PR0: 4 pure headers (`dejitter_interval.h`, `SmoothingConfig.h`, `PresentScheduler.h`, `Arbitration.h`), 7 no-op ini keys, host tests, and docs. Kept PR0 header-only so `vcxproj`/`filters` did not need changes.
+- PR1: the DeJitter runtime, the feed in `InputCommon::update`, the application in `shaped_sleep_mode`, the "Smoothing" menu section, the overlay badge, and docs.
+- Follow-up correction: VRR changed from a block to a warning, and the broken `ImGui::Combo` replaced with a `SliderInt`.
+- Stayed from the start until just before the Interval issue.
 
-### Step 5 Preview — troca rápida
+### Step 5 Preview — brief swap
 
-- Substituiu o Hy4 Flash, mas foi descartado rapidamente por lentidão.
-- Não há commit atribuível a essa passagem; a autoria dos commits iniciais permanece do Hy4 Flash.
+- Replaced Hy4 Flash, but was dropped quickly because the user found it slow.
+- No commit is attributed to this stint; the early commits remain the work of Hy4 Flash.
 
-### ERNIE 5.5 Flash Preview — o "Interval"
+### ERNIE 5.5 Flash Preview — the "Interval"
 
-- Investigou o `Interval: 0 us` shown no menu: o log provava que o DeJitter estava ativo (aviso de VRR + cap 80 fps), mas o número publicado era zero.
-- Causa raiz: `Util::GetTimestamp()` devolve **nanossegundos**, mas a política trabalha em **microssegundos**. O intervalo bruto chegava como ~12.500.000, sempre acima do limite de stall, então a janela era limpa a cada frame e `_publishedUs` nunca saía de 0.
-- Corrigiu com `/ 1000`, acrescentou o teste "ns clock / 1000" que espelha o chamador, rodou build e commitou `94382a06`. O usuário confirmou: *"ótimo, está funcionando"*, e autorizou o push.
-- Começou o PR2 (níveis do buffer, runtime, hook no Present) e atingiu o limite de contexto.
+- Investigated `Interval: 0 us` in the menu: the log proved DeJitter was active (VRR warning + 80 fps cap), but the published number stayed at zero.
+- Root cause: `Util::GetTimestamp()` is a **nanosecond** wall clock, but the policy works in **microseconds**. The raw frame delta arrived as ~12,500,000, always above the stall limit, so the window was cleared every frame and `_publishedUs` never left 0.
+- Fixed it with `/ 1000`, added the "ns clock / 1000" test that mirrors the caller, ran the build, and committed `94382a06`. The user confirmed: *"great, it's working"*, and authorized the push.
+- Started PR2 (buffer levels, runtime, present hook) and hit the context limit.
 
-### qwen3.8 27b — continuação do PR2
+### qwen3.8 27b — PR2 continued
 
-- Retomou os arquivos do PR2: `BufferLevel.h`, `PostRenderBufferRuntime.h`, `Config.h/.cpp`, `wrapped_swapchain.cpp`, `menu_common.cpp`, `Arbitration.h`, `buffer_level_smoke.cpp`.
-- Escolheu segurar o frame atrasando o flip do `Present`, sem pool, thread ou swapchain própria — evitando a classe de deadlock/GPU lifetime que já causou bugs no fork.
-- Também bateu o limite antes de validar, motivando as mensagens repetidas do usuário pedindo para terminar.
+- Resumed the PR2 files: `BufferLevel.h`, `PostRenderBufferRuntime.h`, `Config.h/.cpp`, `wrapped_swapchain.cpp`, `menu_common.cpp`, `Arbitration.h`, `buffer_level_smoke.cpp`.
+- Chose to hold the frame by delaying the Present flip, with no pool, thread, or swapchain ownership — avoiding the deadlock/GPU-lifetime class of bugs this fork has already hit.
+- Also hit the context limit before validating, which led to the user's repeated requests to finish the work.
 
-### Hy4 Flash (2ª passada) — fechamento do PR2
+### Hy4 Flash (second pass) — finishing PR2
 
-- Reconstroi o estado via checkpoint + `AGENTS.md`, sem perder nenhuma regra do fork.
-- Achou e corrigiu o **mesmo bug de unidade** no hook do buffer: `Util::GetTimestamp()` (ns) era passado a `HoldBeforePresentUs` (µs), o que zerava o hold silenciosamente.
-- Corrigiu erros de compilação que os testes host não pegaram: enum `BufferLevel` passado onde `CustomOptional<int>` espera `std::optional<int>`/`int`, e `smoothing::PostRenderBuffer()` chamado com namespace errado (a função é global).
-- Alinhou os clamps de 33,3 ms (herdados do PR0) para **50 ms** em `Arbitration.h` e `PresentScheduler.h`, atualizando o teste que afirmava o valor antigo.
-- Trocou o cálculo do hold para `BudgetMs(nível, cadência medida)`: antes, `DeadlineMs` limitava a espera a uma cadência e fazia High e Ultra terem o mesmo hold.
-- Completou badge no overlay, log one-shot de aviso (`PendingWarningLog()`), registro do `buffer_level_smoke` no `host_tests.txt` e atualização de `Config.md`, `Features.md` e `Changelog.md`.
-- Validações: 4 host tests ✓, format check ✓, build incremental `/m:10` ✓ (`BUILD_EXIT=0`; apenas warnings pré-existentes C4250/LNK4098). Commit `620c35e0`.
+- Rebuilt the state from the checkpoint and `AGENTS.md`, without losing any fork rule.
+- Found the **same unit bug** in the present hook: `Util::GetTimestamp()` (ns) was passed to `HoldBeforePresentUs` (µs), silently reducing the hold to zero.
+- Fixed compile errors that the host tests did not catch: a `BufferLevel` enum passed where `CustomOptional<int>` expects `std::optional<int>`/`int`, and `smoothing::PostRenderBuffer()` called with the wrong namespace (the function is global).
+- Aligned the clamps from 33.3 ms (inherited from PR0) to **50 ms** in `Arbitration.h` and `PresentScheduler.h`, updating the test that asserted the old value.
+- Changed the hold calculation to `BudgetMs(level, measured cadence)`: previously `DeadlineMs` capped the wait at one cadence, so High and Ultra had the same hold.
+- Completed the overlay badge, the one-shot warning log (`PendingWarningLog()`), the `buffer_level_smoke` entry in `host_tests.txt`, and updates to `Config.md`, `Features.md`, and `Changelog.md`.
+- Validation: 4 host tests ✓, format check ✓, incremental build with `/m:10` ✓ (`BUILD_EXIT=0`; only pre-existing C4250/LNK4098 warnings). Commit `620c35e0`.
 
-## 4. Leituras do processo
+## 4. Process takeaways
 
-1. O contribuinte mais constante foi o **Hy4 Flash**, nas duas pontas: fez toda a fundação e voltou para fechar.
-2. **Step 5 Preview** foi uma tentativa curta, descartada por velocidade — não deixou commit.
-3. O **Interval** foi o ponto de virada: resolvido pelo ERNIE, que então iniciou o PR2 e travou.
-4. O **PR2 custou dois limites de contexto** (ERNIE e qwen) antes de ser concluído — é a fase mais ampla (D3D12 + Present + arbitragem + menu/overlay/log + testes + docs).
-5. O bug de unidade do Interval **reapareceu no PR2** e só foi pego porque o mesmo modelo voltou. Isso reforça a necessidade de testar a conversão no chamador, não só na política pura.
-6. Cada retomada dependeu de plano em disco, commits pequenos e reaplcação do `AGENTS.md` — foi isso que permitiu terminar sem perder decisões de design.
+1. The most consistent contributor was **Hy4 Flash**, at both ends: it built the foundation and came back to finish.
+2. **Step 5 Preview** was a short attempt, dropped for speed — it left no commit.
+3. The **Interval** was the turning point: ERNIE fixed it, then started PR2 and stalled.
+4. **PR2 cost two context limits** (ERNIE and qwen) before it was finished — it is the broadest phase (D3D12 + Present + arbitration + menu/overlay/log + tests + docs).
+5. The Interval unit bug **reappeared in PR2** and was only caught because the same model came back. That reinforces testing the conversion at the caller, not just in the pure policy.
+6. Every resumption relied on an on-disk plan, small commits, and reapplying `AGENTS.md` — that is what made it possible to finish without losing design decisions.
 
-## 5. Estado atual
+## 5. Current state
 
-- Branch `feat/scaffolding-fps-smoothness`, **ahead 1** do `myfork`: o commit `620c35e0` ainda **não** foi enviado.
-- `docs/PR0-SMOOTHING-SCAFFOLDING.md` segue não rastreado, de propósito.
-- PR1 validado em jogo pelo usuário (RDR2 / DX12 / RTX 5050); PR2 ainda **not game-run**.
+- Branch `feat/scaffolding-fps-smoothness`, **ahead 1** of `myfork` at report time: commit `620c35e0` had not been pushed yet.
+- `docs/PR0-SMOOTHING-SCAFFOLDING.md` was intentionally left untracked (later renamed to `docs/AGENT-PLAN-FPS-SMOOTHING-PR0.md`).
+- PR1 was game-tested by the user (RDR2 / DX12 / RTX 5050); PR2 is still **not game-run**.
