@@ -42,13 +42,13 @@ int main()
     }
 
     {
+        // The buffer keeps working under VRR: a warning, not a silent off (no reliable VRR sensor).
         Inputs in;
         in.postRenderBuffer = true;
         in.vrr = true;
         const Decision d = Decide(in);
-        CHECK(d.mode == Mode::None && d.warning == Warning::BufferDisabledWithVrr);
-        CHECK(WarningText(d) ==
-              "Turn off VRR / Adaptive Sync: the post-render buffer fights variable refresh and adds lag.");
+        CHECK(d.mode == Mode::PostRenderBuffer && d.warning == Warning::BufferVrrMayInterfere);
+        CHECK(WarningText(d).find("VRR is on") != std::string::npos);
     }
 
     {
@@ -68,8 +68,8 @@ int main()
         in.bufferLatencyMs = 100.0; // hand-edited value, clamped by Decide as well
         const Decision d = Decide(in);
         CHECK(d.mode == Mode::PostRenderBuffer && d.warning == Warning::BufferAddsLatency);
-        CHECK(d.addedLatencyMs == 33.3);
-        CHECK(WarningText(d).find("+33.3 ms") != std::string::npos);
+        CHECK(d.addedLatencyMs == 50.0);
+        CHECK(WarningText(d).find("+50.0 ms") != std::string::npos);
     }
 
     {

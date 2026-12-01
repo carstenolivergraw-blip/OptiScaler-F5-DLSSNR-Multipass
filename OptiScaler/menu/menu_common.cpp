@@ -17,6 +17,7 @@
 #include <native/VirtualUpscalerDriver.h>
 #include <native/NativeLowLatency.h>
 #include <low_latency/input/OutputRule.h>
+#include <smoothing/PostRenderBufferRuntime.h>
 #include <native/NativeDriverDx11.h>
 #include <native/NativeDriverDx12.h>
 #include <native/NativeDriverVk.h>
@@ -2843,6 +2844,15 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                     ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.f, 1.f), "Smoothing: DeJitter (%u us)",
                                        InputCommon::deJitterIntervalUs());
                     const std::string warning = InputCommon::deJitterWarning();
+                    if (!warning.empty())
+                        ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
+                }
+
+                if (PostRenderBuffer().Active())
+                {
+                    ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.f, 1.f), "Smoothing: Buffer (%.1f ms)",
+                                       PostRenderBuffer().LastHoldMs());
+                    const std::string warning = PostRenderBuffer().Warning();
                     if (!warning.empty())
                         ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
                 }
@@ -7309,6 +7319,46 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
 
             if (deJitter && decision.mode == smoothing::Mode::DeJitter)
                 ImGui::Text("Interval: %u us", InputCommon::deJitterIntervalUs());
+        }
+
+        // Post-render buffer (experimental) ---------------------
+        SeparatorWithHelpMarker("Post-render buffer", "Holds the finished frame briefly and presents it on a\n"
+                                                      "smoothed cadence. Adds latency by design.\n"
+                                                      "D3D12 only, experimental, off by default.\n"
+                                                      "Not for competitive play or with frame generation.");
+
+        bool buffer = config->PostRenderBufferEnabled.value_or_default();
+        if (ImGui::Checkbox("Post-render buffer##smoothing", &buffer))
+            config->PostRenderBufferEnabled = buffer;
+        ShowHelpMarker("Delays the flip by up to the level's budget (a multiple of the frame time, capped at 50 ms).\n"
+                       "The picture is held, so input appears later: turn it off for competitive play.\n"
+                       "Disabled with frame generation. VRR may interfere; turn it off if the result is uneven.");
+
+        int level = static_cast<int>(smoothing::ClampLevel(config->BufferLevel.value_or_default()));
+        ImGui::PushItemWidth(105.0f * menuResScale);
+        ImGui::BeginDisabled(!buffer);
+        static const char* levelNames[] = { "Low", "Medium", "High", "Ultra" };
+        if (ImGui::Combo("Level##buffer", &level, levelNames, 4))
+            config->BufferLevel = static_cast<int>(smoothing::ClampLevel(level));
+        ImGui::EndDisabled();
+        ImGui::PopItemWidth();
+
+        {
+            smoothing::Inputs in;
+            in.postRenderBuffer = buffer;
+            in.vrr = state.SCAllowTearing;
+            in.frameGeneration = state.activeFgOutput != FGOutput::NoFG;
+            in.lowLatencyActive = native::lowlatency::Running();
+            const auto lvl = smoothing::ClampLevel(config->BufferLevel.value_or_default());
+            const float capFps = config->FramerateLimit.value_or_default();
+            const double cadence = capFps > 0.0f ? 1000.0 / capFps : 1000.0 / 60.0;
+            in.bufferLatencyMs = smoothing::BudgetMs(lvl, cadence);
+            const auto decision = smoothing::Decide(in);
+            const std::string warning = smoothing::WarningText(decision);
+            if (!warning.empty())
+                ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
+            if (buffer && decision.mode == smoothing::Mode::PostRenderBuffer)
+                ImGui::Text("Hold: %.1f ms", PostRenderBuffer().LastHoldMs());
         }
     }
 }

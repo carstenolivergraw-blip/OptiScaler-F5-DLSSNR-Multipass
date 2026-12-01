@@ -4,6 +4,7 @@
 # Tests that make a device use WARP (no GPU on the runner). Run ./tools/run_host_tests.ps1 -All to
 # see which other tests already pass and can be added.
 
+buffer_level_smoke
 deferred_module_scan_smoke
 dejitter_interval_smoke
 dejitter_runtime_smoke

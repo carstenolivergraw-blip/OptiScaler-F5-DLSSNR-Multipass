@@ -25,7 +25,7 @@ class PresentScheduler
     explicit PresentScheduler(PresentScheduleParams params = {}) : _p(params)
     {
         _p.window = std::clamp(_p.window, 1u, 64u);
-        _p.maxLatencyMs = Valid(_p.maxLatencyMs) ? std::clamp(_p.maxLatencyMs, 0.0, 33.3) : 8.0;
+        _p.maxLatencyMs = Valid(_p.maxLatencyMs) ? std::clamp(_p.maxLatencyMs, 0.0, 50.0) : 8.0;
         _samples.reserve(_p.window);
         Reset();
     }

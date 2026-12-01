@@ -455,7 +455,7 @@ The old `ForceHDR=true` is read as `Enabled=true`; `SkipColorSpace` is gone.
 
 ### Smoothing settings
 
-`DeJitter` is active now (Framerate page, "Smoothing"). The post-render buffer keys below are reserved for a later change and still do nothing. All of them default to `auto` (off).
+Both options live on the Framerate page, "Smoothing", and default to `auto` (off). DeJitter adds no latency. The post-render buffer adds latency by design and is experimental (D3D12 only).
 
 ```ini
 [Framerate]
@@ -471,15 +471,17 @@ DeJitterStrength=auto
 DeJitterMaxDeltaUs=auto
 
 [Smoothing]
-; Experimental, D3D12 only: hold the finished picture briefly and present it on a smoothed cadence.
-; Adds up to BufferMaxLatencyMs of latency and cancels Reflex/XeLL/Anti-Lag/LatencyFlex. Do not use
-; for competitive play or with VRR. Disabled with frame generation; takes precedence over DeJitter.
+; Experimental, D3D12 only: hold the finished frame briefly by delaying the flip, then present it
+; on a smoothed cadence. Adds latency by design and cancels Reflex/XeLL/Anti-Lag/LatencyFlex.
+; Not for competitive play. Disabled with frame generation; takes precedence over DeJitter.
+; VRR is allowed but may interfere: a warning appears when tearing is allowed.
 PostRenderBuffer=auto
-; 1 to 3 frames held in the queue
-BufferDepth=auto
-; 0.0 to 33.3 ms; a late frame is shown at once rather than held past this budget
-BufferMaxLatencyMs=auto
-; 1 = median of recent game presents, 2 = display refresh rate
+; Hold budget as a multiple of the frame time: 0 = Low (1/8 frame), 1 = Medium (1/2 frame),
+; 2 = High (1 frame), 3 = Ultra (2 frames). Hard-capped at 50 ms.
+BufferLevel=auto
+; Legacy input-only fallback when BufferLevel is missing; not written back to the ini:
+; BufferDepth=1..3 frames, BufferMaxLatencyMs=0..33.3 ms.
+; 1 = median of recent game presents, 2 = display refresh rate (reserved for a later change).
 BufferCadenceSource=auto
 ```
 

@@ -16,7 +16,7 @@ enum class Warning : uint8_t
 {
     None,
     BufferDisabledWithFrameGen,
-    BufferDisabledWithVrr,
+    BufferVrrMayInterfere, // VRR is allowed, but can fight the pacing: a warning, not a block
     BufferCancelsLowLatency,
     BufferAddsLatency,
     DeJitterInactiveReflexCap,
@@ -44,20 +44,17 @@ struct Decision
 
 constexpr Decision Decide(const Inputs& in)
 {
-    const double budget = in.bufferLatencyMs != in.bufferLatencyMs
-                              ? 8.0
-                              : std::clamp(in.bufferLatencyMs, 0.0, 33.3);
+    const double budget = in.bufferLatencyMs != in.bufferLatencyMs ? 8.0 : std::clamp(in.bufferLatencyMs, 0.0, 50.0);
 
     if (in.postRenderBuffer)
     {
         if (in.frameGeneration)
             return { Mode::None, Warning::BufferDisabledWithFrameGen, 0.0 };
 
-        if (in.vrr)
-            return { Mode::None, Warning::BufferDisabledWithVrr, 0.0 };
-
+        // VRR is a warning, not a block (the fork has no reliable VRR sensor): say so, but still run.
         return { Mode::PostRenderBuffer,
-                 in.lowLatencyActive ? Warning::BufferCancelsLowLatency : Warning::BufferAddsLatency,
+                 in.vrr ? Warning::BufferVrrMayInterfere
+                        : (in.lowLatencyActive ? Warning::BufferCancelsLowLatency : Warning::BufferAddsLatency),
                  budget };
     }
 
@@ -83,8 +80,8 @@ inline std::string WarningText(const Decision& decision)
     {
     case Warning::BufferDisabledWithFrameGen:
         return "Post-render buffer is disabled with frame generation.";
-    case Warning::BufferDisabledWithVrr:
-        return "Turn off VRR / Adaptive Sync: the post-render buffer fights variable refresh and adds lag.";
+    case Warning::BufferVrrMayInterfere:
+        return "VRR is on: it can interfere with the post-render buffer. Turn VRR off if the result is uneven.";
     case Warning::BufferCancelsLowLatency:
         return std::format("Post-render buffer adds up to {:.1f} ms and cancels Reflex/XeLL/Anti-Lag latency "
                            "reduction. Turn it off for competitive play.",

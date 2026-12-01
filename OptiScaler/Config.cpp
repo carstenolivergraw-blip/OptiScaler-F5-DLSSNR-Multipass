@@ -428,10 +428,16 @@ bool Config::Reload(std::filesystem::path iniPath)
         // Smoothing
         {
             PostRenderBufferEnabled.set_from_config(readBool("Smoothing", "PostRenderBuffer"));
-            if (auto value = readInt("Smoothing", "BufferDepth"); value.has_value())
-                BufferDepth.set_from_config(smoothing::config::BufferDepth(*value));
-            if (auto value = readFloat("Smoothing", "BufferMaxLatencyMs"); value.has_value())
-                BufferMaxLatencyMs.set_from_config(smoothing::config::BufferLatencyMs(*value));
+            if (auto value = readInt("Smoothing", "BufferLevel"); value.has_value())
+                BufferLevel.set_from_config(static_cast<int>(smoothing::ClampLevel(*value)));
+            else
+            {
+                // Legacy fallback: the PR0 keys (depth + a millisecond ceiling) map to the nearest level.
+                const int depth = readInt("Smoothing", "BufferDepth").value_or(smoothing::config::kDefaultBufferDepth);
+                const float maxMs =
+                    readFloat("Smoothing", "BufferMaxLatencyMs").value_or(smoothing::config::kDefaultBufferLatencyMs);
+                BufferLevel.set_from_config(static_cast<int>(smoothing::LevelFromLegacy(depth, maxMs)));
+            }
             if (auto value = readInt("Smoothing", "BufferCadenceSource"); value.has_value())
                 BufferCadenceSource.set_from_config(smoothing::config::CadenceSource(*value));
         }
@@ -2606,11 +2612,10 @@ bool Config::SaveIni()
     {
         ini.SetValue("Smoothing", "PostRenderBuffer",
                      GetBoolValue(Instance()->PostRenderBufferEnabled.value_for_config()).c_str());
-        ini.SetValue("Smoothing", "BufferDepth", GetIntValue(Instance()->BufferDepth.value_for_config()).c_str());
-        ini.SetValue("Smoothing", "BufferMaxLatencyMs",
-                     GetFloatValue(Instance()->BufferMaxLatencyMs.value_for_config()).c_str());
+        ini.SetValue("Smoothing", "BufferLevel", GetIntValue(Instance()->BufferLevel.value_for_config()).c_str());
         ini.SetValue("Smoothing", "BufferCadenceSource",
                      GetIntValue(Instance()->BufferCadenceSource.value_for_config()).c_str());
+        // The PR0 legacy keys are input-only fallback; not written back.
     }
 
     // Output Scaling

@@ -4,6 +4,7 @@
 #include "State.h"
 #include "native/NativeLowLatencyRule.h"
 #include "smoothing/SmoothingConfig.h"
+#include "smoothing/BufferLevel.h"
 #include "motion/MotionProfiles.h"
 #include "shaders/dlssnr/DlssNr_InputStyles.h"
 #include "framegen/mfgunlock/Mode.h"
@@ -1504,6 +1505,10 @@ class Config
     // and cancels Reflex-style low latency; disabled with frame generation and VRR. The arbitration
     // (smoothing/Arbitration.h) decides what actually runs; these keys stay as the player set them.
     CustomOptional<bool> PostRenderBufferEnabled { false };
+    // [Smoothing] BufferLevel: Low | Medium | High | Ultra (0..3). The hold budget is a multiple of the
+    // measured cadence, hard-capped (smoothing/BufferLevel.h). BufferDepth/BufferMaxLatencyMs are the PR0
+    // legacy keys, read only as a fallback when BufferLevel is missing.
+    CustomOptional<int> BufferLevel { 0 };
     CustomOptional<int> BufferDepth { smoothing::config::kDefaultBufferDepth };
     CustomOptional<float> BufferMaxLatencyMs { smoothing::config::kDefaultBufferLatencyMs };
     CustomOptional<int> BufferCadenceSource { smoothing::config::kDefaultCadenceSource };
