@@ -453,15 +453,16 @@ CompareKey=auto
 
 The old `ForceHDR=true` is read as `Enabled=true`; `SkipColorSpace` is gone.
 
-### Smoothing settings (config keys, not active yet)
+### Smoothing settings
 
-These keys are reserved for two upcoming cadence options. The settings are saved and clamped now, but nothing is applied in game until the options are wired up in a later change. All of them default to `auto` (off).
+`DeJitter` is active now (Framerate page, "Smoothing"). The post-render buffer keys below are reserved for a later change and still do nothing. All of them default to `auto` (off).
 
 ```ini
 [Framerate]
 ; Smooth the interval the FPS limiter waits, using the median of recent game frames.
 ; No extra latency. Only works while OptiScaler owns the FPS cap: no effect when Reflex limits,
 ; nothing without FramerateLimit, and off with VRR. Can change the pacing Reflex expects.
+; The Framerate page shows the live interval and the reason when nothing is applied.
 DeJitter=auto
 ; 1 = 8 frames, 2 = 16 frames, 3 = 32 frames
 DeJitterStrength=auto

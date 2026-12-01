@@ -19,6 +19,7 @@
 #include <low_latency/low_latency_tech/ll_reflex_nvapi_vk.h>
 #include <low_latency/low_latency_tech/ll_antilag_vk.h>
 #include <low_latency/low_latency_tech/ll_fps_limiter.h>
+#include <low_latency/low_latency_tech/dejitter_runtime.h>
 #include <hooks/Vulkan_Hooks.h>
 #ifdef LOW_LATENCY_INPUTS
 #include <inputs/FG/XeFG_Inputs_Dx12.h>
@@ -1455,6 +1456,17 @@ SleepMode InputCommon::shaped_sleep_mode(lloutput::Role role)
     out.low_latency_boost = shaped.boost;
     out.minimum_interval_us = shaped.minimumIntervalUs;
     out.use_markers_to_optimize = shaped.useMarkersToOptimize;
+
+    // Only where OptiScaler's limiter keeps the cap. A cap carried by the low latency output or the driver
+    // must not be moved: DeJitter would delay a wait whose timing the method owns.
+    // The runtime only produces an interval when the limiter owns the cap, so a non-zero here is safe:
+    // a cap in the low latency output (or in the game's own sleep mode) is already in out and is not moved.
+    if (role == lloutput::Role::Output && out.minimum_interval_us == 0)
+    {
+        const uint32_t smoothed = deJitterRuntime.IntervalUs();
+        if (smoothed != 0)
+            out.minimum_interval_us = smoothed;
+    }
     return out;
 }
 
@@ -1648,6 +1660,33 @@ void InputCommon::update()
     if (fps_limit_interval_us.exchange(inputInterval) != inputInterval && !outputPending && current_tech != nullptr)
     {
         apply_sleep_mode(current_tech.get());
+    }
+
+    // DeJitter: one sample per game frame, never per generated present. The limiter owns the wait only when the
+    // low latency output does not hold the cap; in that case Reflex/driver keeps its own, and DeJitter is inert.
+    {
+        DeJitterRuntime::FrameInputs dj;
+        dj.enabled = config->DeJitterEnabled.value_or_default();
+        dj.strength = smoothing::config::Strength(config->DeJitterStrength.value_or_default());
+        dj.maxDeltaUs = smoothing::config::MaxDeltaUs(config->DeJitterMaxDeltaUs.value_or_default());
+        dj.capFps = FrameLimit::CapFps();
+        // There is no reliable VRR sensor here (fullscreen_vrr is an input to the driver, not a detection).
+        // The menu tells the player to turn VRR off while smoothing is on; do not claim a detection we lack.
+        dj.vrr = false;
+        dj.capIsOurs = !cap.outputHoldsCap && !streamlineSource;
+        dj.lowLatencyActive = current_tech != nullptr && activeOutput != LowLatencyMode::None &&
+                              activeOutput != LowLatencyMode::FpsLimiter;
+        dj.postRenderBuffer = config->PostRenderBufferEnabled.value_or_default();
+        deJitterRuntime.OnGameFrame(Util::GetTimestamp(), dj);
+
+        static std::string lastDeJitterWarning;
+        const std::string warning = deJitterRuntime.Warning();
+        if (warning != lastDeJitterWarning)
+        {
+            if (!warning.empty())
+                LOG_INFO("DeJitter: {}", warning);
+            lastDeJitterWarning = warning;
+        }
     }
 
     // Who keeps the cap, said whenever it or the cap changes (the limiter's changes reach no sleep mode)

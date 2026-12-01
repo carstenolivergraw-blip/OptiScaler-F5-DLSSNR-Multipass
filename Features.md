@@ -21,5 +21,6 @@
 * Supports [Fakenvapi](https://github.com/FakeMichau/fakenvapi) integration which enables Reflex hooking and injecting Anti-Lag 2 or LatencyFlex (LFX)
 * Supports Nukem's FSR FG mod [dlssg-to-fsr3](https://github.com/Nukem9/dlssg-to-fsr3) (since version 0.7.7)  
 * Optional HDR output for SDR games (Dx11 and Dx12, also with XeFG and FSR frame generation; not with DLSS-G): correct brightness and gamma in an HDR signal, live comparison against how Windows shows the game ([details](Config.md#hdr-output-sdr-games-dx11-and-dx12))
+* **DeJitter** (Framerate page): smooths the interval the FPS limit waits using the median of recent game frames. No extra latency. Only works while OptiScaler owns the frame cap; inactive with a Reflex/driver cap, without an FPS Limit, and not for VRR ([details](Config.md#smoothing-settings))
  
 **To overcome DLSS 3.7's signature check requirements, OptiScaler uses a method developed by **Artur** (creator of [DLSS Enabler](https://www.nexusmods.com/site/mods/757?tab=description)).**

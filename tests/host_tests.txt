@@ -6,6 +6,7 @@
 
 deferred_module_scan_smoke
 dejitter_interval_smoke
+dejitter_runtime_smoke
 drs_caller_rule_smoke
 dxvk_output_order_smoke
 exe_tls_callbacks_smoke

@@ -16,6 +16,7 @@
 #include <dlssnr/DlssNr_VulkanRoute.h>
 #include <native/VirtualUpscalerDriver.h>
 #include <native/NativeLowLatency.h>
+#include <low_latency/input/OutputRule.h>
 #include <native/NativeDriverDx11.h>
 #include <native/NativeDriverDx12.h>
 #include <native/NativeDriverVk.h>
@@ -2837,6 +2838,15 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
 
             if (config->FpsOverlayType.value_or_default() >= FpsOverlay_ReflexTimings)
             {
+                if (InputCommon::deJitterIntervalUs() != 0)
+                {
+                    ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.f, 1.f), "Smoothing: DeJitter (%u us)",
+                                       InputCommon::deJitterIntervalUs());
+                    const std::string warning = InputCommon::deJitterWarning();
+                    if (!warning.empty())
+                        ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
+                }
+
                 constexpr auto delayBetweenPollsMs = 500;
                 static auto previousPoll = 0.0;
                 static bool gotData = false;
@@ -7262,6 +7272,44 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
                 _limitFps = frameCap;
                 config->FramerateLimit = _limitFps;
             }
+        }
+
+        // Smoothing ---------------------
+        SeparatorWithHelpMarker("Smoothing", "DeJitter smooths the interval the FPS limit waits. It adds no extra\n"
+                                             "latency, but only works while OptiScaler owns the frame cap.\n"
+                                             "Turn VRR off: smoothing fights variable refresh.");
+
+        bool deJitter = config->DeJitterEnabled.value_or_default();
+        if (ImGui::Checkbox("DeJitter##smoothing", &deJitter))
+            config->DeJitterEnabled = deJitter;
+        ShowHelpMarker("Use the median of recent game frames for the FPS limit's wait, instead of a fixed interval.\n"
+                       "No extra latency. Inactive while Reflex controls the cap, and without an FPS Limit.\n"
+                       "Can change the pacing Reflex expects: turn it off for competitive play if input feel changes.\n"
+                       "Turn off VRR / Adaptive Sync while this is on.");
+
+        int strength = smoothing::config::Strength(config->DeJitterStrength.value_or_default()) - 1;
+        ImGui::PushItemWidth(105.0f * menuResScale);
+        ImGui::BeginDisabled(!deJitter);
+        if (ImGui::Combo("Window##dejitter", &strength, "8 frames\016frames\032frames\0"))
+            config->DeJitterStrength = smoothing::config::Strength(strength + 1);
+        ImGui::EndDisabled();
+        ImGui::PopItemWidth();
+
+        // The same decision the runtime makes, so the warning cannot disagree with what happens in game.
+        {
+            smoothing::Inputs in;
+            in.deJitter = deJitter;
+            // No VRR sensor in the fork: tell the player rather than pretend we detected it.
+            in.capIsOurs = config->FramerateLimit.value_or_default() > 0.0f && !state.reflexLimitsFps;
+            const auto decision = smoothing::Decide(in);
+            const std::string warning = smoothing::WarningText(decision);
+            if (!warning.empty())
+                ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
+            if (deJitter)
+                ImGui::TextDisabled("Turn off VRR / Adaptive Sync while smoothing is on.");
+
+            if (deJitter && decision.mode == smoothing::Mode::DeJitter)
+                ImGui::Text("Interval: %u us", InputCommon::deJitterIntervalUs());
         }
     }
 }
