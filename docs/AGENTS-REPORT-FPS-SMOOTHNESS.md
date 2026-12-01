@@ -16,20 +16,21 @@ This is a process report: which models worked on the feature, in what order, and
 
 ## 2. Timeline with real commits
 
-| Commit | Time (BRT) | Phase | Model |
+| Commit | Date / time (BRT) | Phase | Model |
 |---|---|---|---|
-| `9388d3f6` | 03:23 | PR0 — scaffolding (pure headers, ini keys, tests) | Hy4 Flash (first pass) |
-| `c805be0c` | 04:09 | PR1 — DeJitter (runtime, menu, overlay, docs) | Hy4 Flash (first pass) |
-| `230a9184` | 04:14 | PR1 — VRR as a warning + slider | Hy4 Flash (first pass) |
-| — | ~04:14–05:09 | Brief swap, dropped for slowness | Step 5 Preview |
-| `94382a06` | 05:09 | Interval fix (ns→µs) + test | ERNIE 5.5 Flash Preview |
-| — | — | PR2 started (files created, context limit) | ERNIE 5.5 Flash Preview |
-| — | — | PR2 continued (context limit) | qwen3.8 27b |
-| `620c35e0` | 15:02 | PR2 finished + validated | Hy4 Flash (second pass) |
-| `ddc83b07` | 15:33 | Docs: agent report and plan added to Git | Hy4 Flash (second pass) |
-| `dc9c9c66` | 15:36 | Docs: report translated to English, plan renamed to PR0 | Hy4 Flash (second pass) |
-| `b236edca` | ~16:00 | Docs: report refreshed with the tracked plan and pushed commits | Hy4 Flash (second pass) |
-| `c78b49f6` | 18:43 | Menu: one help marker, checkbox relabeled "Enabled" | Hy4 Flash (second pass) |
+| `9388d3f6` | 2026-12-01 03:23 | PR0 — scaffolding (pure headers, ini keys, tests) | Hy4 Flash (first pass) |
+| `c805be0c` | 2026-12-01 04:09 | PR1 — DeJitter (runtime, menu, overlay, docs) | Hy4 Flash (first pass) |
+| `230a9184` | 2026-12-01 04:14 | PR1 — VRR as a warning + slider | Hy4 Flash (first pass) |
+| — | 2026-12-01, ~04:14–05:09 | Brief swap, dropped for slowness | Step 5 Preview |
+| `94382a06` | 2026-12-01 05:09 | Interval fix (ns→µs) + test | ERNIE 5.5 Flash Preview |
+| — | 2026-12-01 (no commit) | PR2 started (files created, context limit) | ERNIE 5.5 Flash Preview |
+| — | 2026-12-01 (no commit) | PR2 continued (context limit) | qwen3.8 27b |
+| `620c35e0` | 2026-12-01 15:02 | PR2 finished + validated | Hy4 Flash (second pass) |
+| `ddc83b07` | 2026-12-01 15:33 | Docs: agent report and plan added to Git | Hy4 Flash (second pass) |
+| `dc9c9c66` | 2026-12-01 15:36 | Docs: report translated to English, plan renamed to PR0 | Hy4 Flash (second pass) |
+| `b236edca` | 2026-12-01 15:42 | Docs: report refreshed with the tracked plan and pushed commits | Hy4 Flash (second pass) |
+| `c78b49f6` | 2026-12-01 18:44 | Menu: one help marker, checkbox relabeled "Enabled" | Hy4 Flash (second pass) |
+| `c443c139` | 2026-12-01 18:44 | Docs: menu fix recorded in the agent report | Hy4 Flash (second pass) |
 
 ## 3. What each model delivered
 
@@ -83,7 +84,7 @@ This is a process report: which models worked on the feature, in what order, and
 ## 5. Current state
 
 - Branch `feat/scaffolding-fps-smoothness` is in sync with `myfork` — nothing pending.
-- Commit chain on the branch: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66` → `b236edca` → `c78b49f6` (plus this report update). Nothing is pushed to `origin`.
+- Commit chain on the branch: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66` → `b236edca` → `c78b49f6` → `c443c139`. Nothing is pushed to `origin`.
 - Both documents are tracked, committed and pushed: `docs/AGENT-PLAN-FPS-SMOOTHING-PR0.md` (the former PR0 scaffolding report, renamed from `AGENT-PLAN-FPS-SMOOTHING-FEATURE.md`) and this report, `docs/AGENTS-REPORT-FPS-SMOOTHNESS.md` (written in English, like the rest of the project docs).
 - Working tree is clean.
 - PR1 was game-tested by the user (RDR2 / DX12 / RTX 5050); PR2 is still **not game-run**.
