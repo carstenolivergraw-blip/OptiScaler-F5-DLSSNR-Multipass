@@ -1677,7 +1677,8 @@ void InputCommon::update()
         dj.lowLatencyActive = current_tech != nullptr && activeOutput != LowLatencyMode::None &&
                               activeOutput != LowLatencyMode::FpsLimiter;
         dj.postRenderBuffer = config->PostRenderBufferEnabled.value_or_default();
-        deJitterRuntime.OnGameFrame(Util::GetTimestamp(), dj);
+        // Util::GetTimestamp() is wall clock in nanoseconds; the DeJitter policy works in microseconds.
+        deJitterRuntime.OnGameFrame(Util::GetTimestamp() / 1000, dj);
 
         static std::string lastDeJitterWarning;
         const std::string warning = deJitterRuntime.Warning();

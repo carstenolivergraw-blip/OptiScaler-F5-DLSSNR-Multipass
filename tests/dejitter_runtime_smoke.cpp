@@ -122,6 +122,22 @@ int main()
         CHECK(rt.IntervalUs() == 0);
     }
 
+    // The caller passes Util::GetTimestamp(), a wall clock in nanoseconds, divided by 1000. Mirror that:
+    // a nanosecond clock must still yield the microsecond interval, not 0.
+    {
+        DeJitterRuntime rt;
+        uint64_t nowNs = 1'000'000'000; // a nanosecond wall clock
+        auto in = Active(80.0f);        // 80 fps -> 12500 us
+        uint32_t interval = 0;
+        for (int i = 0; i < 16; ++i)
+        {
+            nowNs += 12'500'000; // 12.5 ms between frames, in ns
+            interval = rt.OnGameFrame(nowNs / 1000, in);
+        }
+        std::printf("ns clock / 1000: interval %u us\n", interval);
+        CHECK(interval >= 12000 && interval <= 13000);
+    }
+
     std::printf(g_fail ? "dejitter_runtime_smoke: FAIL\n" : "dejitter_runtime_smoke: PASS\n");
     return g_fail ? 1 : 0;
 }
