@@ -1,7 +1,7 @@
 ## Release and Build Change Log (Newest to Oldest)
 
 ## Unreleased
-* Added DeJitter: median-based smoothing of the FPS limiter's wait (Framerate page, "Smoothing"), with a live interval readout and clear notes when it cannot apply. No extra latency; inactive while Reflex controls the cap and without an FPS Limit. Turn VRR off while using it.
+* Added DeJitter: median-based smoothing of the FPS limiter's wait (Framerate page, "Smoothing"), with a live interval readout and clear notes when it cannot apply. No extra latency; inactive while Reflex controls the cap or without an FPS Limit. VRR is allowed and warns when tearing is enabled.
 
 ## v0.7.8
 * Everything after 0.7.7-pre9 including major FSR4, HUDfix, UI improvements, SL spoof, ASI loading support, auto game patches etc.

@@ -460,8 +460,9 @@ The old `ForceHDR=true` is read as `Enabled=true`; `SkipColorSpace` is gone.
 ```ini
 [Framerate]
 ; Smooth the interval the FPS limiter waits, using the median of recent game frames.
-; No extra latency. Only works while OptiScaler owns the FPS cap: no effect when Reflex limits,
-; nothing without FramerateLimit, and off with VRR. Can change the pacing Reflex expects.
+; No extra latency. Only works while OptiScaler owns the FPS cap: no effect when Reflex limits
+; or without FramerateLimit. VRR is allowed but may interfere: a warning appears when tearing is allowed.
+; Can change the pacing Reflex expects.
 ; The Framerate page shows the live interval and the reason when nothing is applied.
 DeJitter=auto
 ; 1 = 8 frames, 2 = 16 frames, 3 = 32 frames

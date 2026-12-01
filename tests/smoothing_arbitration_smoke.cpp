@@ -47,7 +47,8 @@ int main()
         in.vrr = true;
         const Decision d = Decide(in);
         CHECK(d.mode == Mode::None && d.warning == Warning::BufferDisabledWithVrr);
-        CHECK(WarningText(d) == "Turn off VRR / Adaptive Sync: smoothing fights variable refresh and adds lag.");
+        CHECK(WarningText(d) ==
+              "Turn off VRR / Adaptive Sync: the post-render buffer fights variable refresh and adds lag.");
     }
 
     {
@@ -100,11 +101,14 @@ int main()
     }
 
     {
+        // DeJitter keeps working under VRR: the player gets a warning, not a silent off.
         Inputs in;
         in.deJitter = true;
+        in.capIsOurs = true;
         in.vrr = true;
         const Decision d = Decide(in);
-        CHECK(d.mode == Mode::None && d.warning == Warning::SmoothingDisabledWithVrr);
+        CHECK(d.mode == Mode::DeJitter && d.warning == Warning::DeJitterVrrMayInterfere);
+        CHECK(WarningText(d).find("VRR is on") != std::string::npos);
     }
 
     {

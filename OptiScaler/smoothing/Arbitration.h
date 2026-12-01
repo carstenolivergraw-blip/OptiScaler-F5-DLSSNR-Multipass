@@ -21,7 +21,7 @@ enum class Warning : uint8_t
     BufferAddsLatency,
     DeJitterInactiveReflexCap,
     DeJitterChangesPacing,
-    SmoothingDisabledWithVrr
+    DeJitterVrrMayInterfere // VRR is allowed, but can fight the pacing: a warning, not a block
 };
 
 struct Inputs
@@ -63,11 +63,12 @@ constexpr Decision Decide(const Inputs& in)
 
     if (in.deJitter)
     {
-        if (in.vrr)
-            return { Mode::None, Warning::SmoothingDisabledWithVrr, 0.0 };
-
         if (!in.capIsOurs)
             return { Mode::None, Warning::DeJitterInactiveReflexCap, 0.0 };
+
+        // VRR is a recommendation, not a block: it can interfere with the pacing, so say so, but still run.
+        if (in.vrr)
+            return { Mode::DeJitter, Warning::DeJitterVrrMayInterfere, 0.0 };
 
         return { Mode::DeJitter, in.lowLatencyActive ? Warning::DeJitterChangesPacing : Warning::None, 0.0 };
     }
@@ -83,8 +84,7 @@ inline std::string WarningText(const Decision& decision)
     case Warning::BufferDisabledWithFrameGen:
         return "Post-render buffer is disabled with frame generation.";
     case Warning::BufferDisabledWithVrr:
-    case Warning::SmoothingDisabledWithVrr:
-        return "Turn off VRR / Adaptive Sync: smoothing fights variable refresh and adds lag.";
+        return "Turn off VRR / Adaptive Sync: the post-render buffer fights variable refresh and adds lag.";
     case Warning::BufferCancelsLowLatency:
         return std::format("Post-render buffer adds up to {:.1f} ms and cancels Reflex/XeLL/Anti-Lag latency "
                            "reduction. Turn it off for competitive play.",
@@ -95,6 +95,8 @@ inline std::string WarningText(const Decision& decision)
         return "DeJitter is inactive while Reflex controls the FPS cap.";
     case Warning::DeJitterChangesPacing:
         return "DeJitter changes the pacing Reflex expects. Turn it off for competitive play if input feel changes.";
+    case Warning::DeJitterVrrMayInterfere:
+        return "VRR is on: it can interfere with DeJitter's pacing. Turn VRR off if the result is uneven.";
     case Warning::None:
     default:
         return {};

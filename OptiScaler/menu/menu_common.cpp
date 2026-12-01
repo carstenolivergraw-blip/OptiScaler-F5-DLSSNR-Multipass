@@ -7277,7 +7277,7 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         // Smoothing ---------------------
         SeparatorWithHelpMarker("Smoothing", "DeJitter smooths the interval the FPS limit waits. It adds no extra\n"
                                              "latency, but only works while OptiScaler owns the frame cap.\n"
-                                             "Turn VRR off: smoothing fights variable refresh.");
+                                             "VRR can interfere: a warning appears when tearing is allowed.");
 
         bool deJitter = config->DeJitterEnabled.value_or_default();
         if (ImGui::Checkbox("DeJitter##smoothing", &deJitter))
@@ -7285,13 +7285,14 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         ShowHelpMarker("Use the median of recent game frames for the FPS limit's wait, instead of a fixed interval.\n"
                        "No extra latency. Inactive while Reflex controls the cap, and without an FPS Limit.\n"
                        "Can change the pacing Reflex expects: turn it off for competitive play if input feel changes.\n"
-                       "Turn off VRR / Adaptive Sync while this is on.");
+                       "VRR may interfere; turn it off if the result is uneven.");
 
-        int strength = smoothing::config::Strength(config->DeJitterStrength.value_or_default()) - 1;
+        int strength = smoothing::config::Strength(config->DeJitterStrength.value_or_default());
         ImGui::PushItemWidth(105.0f * menuResScale);
         ImGui::BeginDisabled(!deJitter);
-        if (ImGui::Combo("Window##dejitter", &strength, "8 frames\016frames\032frames\0"))
-            config->DeJitterStrength = smoothing::config::Strength(strength + 1);
+        if (ImGui::SliderInt("Window##dejitter", &strength, smoothing::config::kStrengthMin,
+                             smoothing::config::kStrengthMax, "%d", ImGuiSliderFlags_AlwaysClamp))
+            config->DeJitterStrength = smoothing::config::Strength(strength);
         ImGui::EndDisabled();
         ImGui::PopItemWidth();
 
@@ -7299,14 +7300,12 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         {
             smoothing::Inputs in;
             in.deJitter = deJitter;
-            // No VRR sensor in the fork: tell the player rather than pretend we detected it.
+            in.vrr = state.SCAllowTearing;
             in.capIsOurs = config->FramerateLimit.value_or_default() > 0.0f && !state.reflexLimitsFps;
             const auto decision = smoothing::Decide(in);
             const std::string warning = smoothing::WarningText(decision);
             if (!warning.empty())
                 ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
-            if (deJitter)
-                ImGui::TextDisabled("Turn off VRR / Adaptive Sync while smoothing is on.");
 
             if (deJitter && decision.mode == smoothing::Mode::DeJitter)
                 ImGui::Text("Interval: %u us", InputCommon::deJitterIntervalUs());

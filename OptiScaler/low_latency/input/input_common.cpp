@@ -1670,9 +1670,9 @@ void InputCommon::update()
         dj.strength = smoothing::config::Strength(config->DeJitterStrength.value_or_default());
         dj.maxDeltaUs = smoothing::config::MaxDeltaUs(config->DeJitterMaxDeltaUs.value_or_default());
         dj.capFps = FrameLimit::CapFps();
-        // There is no reliable VRR sensor here (fullscreen_vrr is an input to the driver, not a detection).
-        // The menu tells the player to turn VRR off while smoothing is on; do not claim a detection we lack.
-        dj.vrr = false;
+        // SCAllowTearing is set from the swap chain's DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, the closest thing
+        // to a VRR signal this fork has. Treat it as a warning, never as a reason to stop smoothing.
+        dj.vrr = State::Instance().SCAllowTearing;
         dj.capIsOurs = !cap.outputHoldsCap && !streamlineSource;
         dj.lowLatencyActive = current_tech != nullptr && activeOutput != LowLatencyMode::None &&
                               activeOutput != LowLatencyMode::FpsLimiter;
