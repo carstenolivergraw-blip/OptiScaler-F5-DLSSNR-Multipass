@@ -37,7 +37,7 @@ class PostRenderBufferRuntime
         in.frameGeneration = config->IsFGEnabled() && state.activeFgOutput != FGOutput::NoFG;
         in.lowLatencyActive = native::lowlatency::Running();
 
-        const auto wantedLevel = smoothing::ClampLevel(config->BufferLevel.value_or_default());
+        const auto level = smoothing::ClampLevel(config->BufferLevel.value_or_default());
         const float capFps = config->FramerateLimit.value_or_default();
         const double capCadenceMs = capFps > 0.0f ? 1000.0 / capFps : 1000.0 / 60.0;
 
@@ -53,11 +53,7 @@ class PostRenderBufferRuntime
         // Until two presents have been seen there is no measured cadence: the frame is released at once.
         const double cadence = measured > 0.0 ? measured : capCadenceMs;
 
-        // A level whose hold would take most of the frame has no stable point in the delay model. Clamp
-        // to the biggest usable level so a hand-edited ini cannot push the game to a crawl (the menu
-        // shows the same limit and explains why the other levels are disabled).
-        const auto level = smoothing::MaxUsableLevel(cadence);
-        if (level != _level || wantedLevel != _wantedLevel)
+        if (level != _level)
         {
             smoothing::PresentScheduleParams p;
             p.maxLatencyMs = smoothing::BudgetMs(level, cadence);
@@ -66,11 +62,9 @@ class PostRenderBufferRuntime
             // Re-seed from the same instant after a reset: no cadence is available yet.
             _sched.Feed(gameNowMs);
             _level = level;
-            _wantedLevel = wantedLevel;
         }
 
         in.bufferLatencyMs = smoothing::BudgetMs(level, cadence);
-        _usableLevel = level;
 
         const auto decision = smoothing::Decide(in);
         _mode = decision.mode;
@@ -110,13 +104,6 @@ class PostRenderBufferRuntime
         return _holdMs;
     }
 
-    // Biggest level that fits the current cadence; the menu disables the levels above it.
-    smoothing::BufferLevel UsableLevel() const
-    {
-        std::lock_guard lock(_mutex);
-        return _usableLevel;
-    }
-
     std::string Warning() const
     {
         std::lock_guard lock(_mutex);
@@ -137,8 +124,6 @@ class PostRenderBufferRuntime
     mutable std::mutex _mutex;
     smoothing::PresentScheduler _sched;
     smoothing::BufferLevel _level = smoothing::BufferLevel::Low;
-    smoothing::BufferLevel _wantedLevel = smoothing::BufferLevel::Low;
-    smoothing::BufferLevel _usableLevel = smoothing::BufferLevel::Low;
     smoothing::Mode _mode = smoothing::Mode::None;
     smoothing::Warning _warning = smoothing::Warning::None;
     double _holdMs = 0.0;

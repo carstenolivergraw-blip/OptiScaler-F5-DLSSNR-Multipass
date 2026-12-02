@@ -7333,33 +7333,19 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         if (ImGui::Checkbox("Enabled##post_render_buffer", &buffer))
             config->PostRenderBufferEnabled = buffer;
 
-        const auto chosenLevel = smoothing::ClampLevel(config->BufferLevel.value_or_default());
-        const auto usableLevel = PostRenderBuffer().UsableLevel();
-        static const char* levelNames[] = { "Low", "Medium", "High", "Ultra" };
+        int level = static_cast<int>(smoothing::ClampLevel(config->BufferLevel.value_or_default()));
         ImGui::PushItemWidth(105.0f * menuResScale);
         ImGui::BeginDisabled(!buffer);
-        if (ImGui::BeginCombo("Level##buffer", levelNames[static_cast<int>(chosenLevel)]))
-        {
-            for (int i = smoothing::kLevelMin; i <= smoothing::kLevelMax; ++i)
-            {
-                const bool tooLow = i > static_cast<int>(usableLevel);
-                if (tooLow)
-                    ImGui::BeginDisabled();
-
-                if (ImGui::Selectable(levelNames[i], i == static_cast<int>(chosenLevel)))
-                    config->BufferLevel = i;
-
-                if (tooLow && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("Too low FPS for this level: the hold would push the game below the FPS\n"
-                                      "limit. Raise the FPS limit or lower your graphics settings.");
-
-                if (tooLow)
-                    ImGui::EndDisabled();
-            }
-            ImGui::EndCombo();
-        }
+        static const char* levelNames[] = { "Low", "Medium", "High", "Ultra" };
+        if (ImGui::Combo("Level##buffer", &level, levelNames, 4))
+            config->BufferLevel = level;
         ImGui::EndDisabled();
         ImGui::PopItemWidth();
+
+        if (level >= static_cast<int>(smoothing::BufferLevel::High))
+            ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f),
+                               "High buffer levels hold one or two frames and can lower your FPS.\n"
+                               "Use Low or Medium if the FPS drops.");
 
         {
             smoothing::Inputs in;

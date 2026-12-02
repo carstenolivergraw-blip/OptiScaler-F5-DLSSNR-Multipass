@@ -54,17 +54,6 @@ int main()
     CHECK(LevelFromLegacy(1, 33.0f) == BufferLevel::Ultra);
     CHECK(LevelFromLegacy(3, 0.0f) == BufferLevel::Ultra);
 
-    // Only levels whose hold fits inside the frame budget are usable by the delay-based model.
-    CHECK(LevelFits(BufferLevel::Low, 1000.0 / 60.0));
-    CHECK(LevelFits(BufferLevel::Medium, 1000.0 / 60.0));
-    CHECK(!LevelFits(BufferLevel::High, 1000.0 / 60.0));
-    CHECK(!LevelFits(BufferLevel::Ultra, 1000.0 / 60.0));
-    CHECK(MaxUsableLevel(1000.0 / 60.0) == BufferLevel::Medium);
-    CHECK(MaxUsableLevel(1000.0 / 144.0) == BufferLevel::Medium);
-    CHECK(MaxUsableLevel(1000.0 / 30.0) == BufferLevel::Medium);
-    CHECK(MaxUsableLevel(1000.0 / 240.0) == BufferLevel::Medium);
-    CHECK(!LevelFits(BufferLevel::Low, 0.0));
-
     // Clamp.
     CHECK(ClampLevel(-1) == BufferLevel::Low);
     CHECK(ClampLevel(9) == BufferLevel::Ultra);

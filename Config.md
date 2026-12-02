@@ -478,6 +478,8 @@ DeJitterMaxDeltaUs=auto
 PostRenderBuffer=auto
 ; Hold budget as a multiple of the frame time: 0 = Low (1/8 frame), 1 = Medium (1/2 frame),
 ; 2 = High (1 frame), 3 = Ultra (2 frames). Hard-capped at 50 ms.
+; High and Ultra add one or two frames of hold and can lower the game's FPS: the menu warns when
+; either is selected. Use Low or Medium if the FPS drops.
 BufferLevel=auto
 ; Legacy input-only fallback when BufferLevel is missing; not written back to the ini:
 ; BufferDepth=1..3 frames, BufferMaxLatencyMs=0..33.3 ms.
