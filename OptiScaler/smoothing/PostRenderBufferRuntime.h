@@ -32,7 +32,9 @@ class PostRenderBufferRuntime
         in.deJitter = config->DeJitterEnabled.value_or_default();
         in.postRenderBuffer = config->PostRenderBufferEnabled.value_or_default();
         in.vrr = state.SCAllowTearing;
-        in.frameGeneration = state.activeFgOutput != FGOutput::NoFG;
+        // activeFgOutput is the output applied at startup, not the live "Active" checkbox: an output can stay
+        // selected while FG is off. Only treat FG as running when it is enabled as well.
+        in.frameGeneration = config->IsFGEnabled() && state.activeFgOutput != FGOutput::NoFG;
         in.lowLatencyActive = native::lowlatency::Running();
 
         const auto level = smoothing::ClampLevel(config->BufferLevel.value_or_default());

@@ -7346,7 +7346,7 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             smoothing::Inputs in;
             in.postRenderBuffer = buffer;
             in.vrr = state.SCAllowTearing;
-            in.frameGeneration = state.activeFgOutput != FGOutput::NoFG;
+            in.frameGeneration = config->IsFGEnabled() && state.activeFgOutput != FGOutput::NoFG;
             in.lowLatencyActive = native::lowlatency::Running();
             const auto lvl = smoothing::ClampLevel(config->BufferLevel.value_or_default());
             const float capFps = config->FramerateLimit.value_or_default();
