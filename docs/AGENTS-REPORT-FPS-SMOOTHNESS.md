@@ -31,6 +31,7 @@ This is a process report: which models worked on the feature, in what order, and
 | `b236edca` | 2026-12-01 15:42 | Docs: report refreshed with the tracked plan and pushed commits | Hy4 Flash (second pass) |
 | `c78b49f6` | 2026-12-01 18:44 | Menu: one help marker, checkbox relabeled "Enabled" | Hy4 Flash (second pass) |
 | `c443c139` | 2026-12-01 18:44 | Docs: menu fix recorded in the agent report | Hy4 Flash (second pass) |
+| `9e075f84` | 2026-12-02 02:22 | Buffer: FG filter uses the live enabled state, not the startup output | Hy4 Flash (second pass) |
 
 ## 3. What each model delivered
 
@@ -71,6 +72,7 @@ This is a process report: which models worked on the feature, in what order, and
 - Completed the overlay badge, the one-shot warning log (`PendingWarningLog()`), the `buffer_level_smoke` entry in `host_tests.txt`, and updates to `Config.md`, `Features.md`, and `Changelog.md`.
 - Validation: 4 host tests ✓, format check ✓, incremental build with `/m:10` ✓ (`BUILD_EXIT=0`; only pre-existing C4250/LNK4098 warnings). Commit `620c35e0`.
 - User feedback: the Framerate page showed two help markers (`(?)`) for the post-render buffer. Merged both tooltip texts into a single `SeparatorWithHelpMarker`, removed the second `ShowHelpMarker`, and relabeled the checkbox from "Post-render buffer" to "Enabled". Incremental build with `/m:10` passed again (`BUILD_EXIT=0`). Commit `c78b49f6`.
+- User feedback: with an FG Output selected but the FG "Active" checkbox off, the buffer still announced "disabled with frame generation" and was actually disabled. Root cause: both call sites used `state.activeFgOutput != FGOutput::NoFG`, but that field is the output applied at startup from `Config::FGOutput`, independent of `FGEnabled`. Changed both to `Config::IsFGEnabled() && state.activeFgOutput != FGOutput::NoFG`, so the live checkbox (and follow-game logic) decides. 3 host tests ✓, incremental build `/m:10` ✓ (`BUILD_EXIT=0`). Commit `9e075f84`.
 
 ## 4. Process takeaways
 
@@ -84,7 +86,8 @@ This is a process report: which models worked on the feature, in what order, and
 ## 5. Current state
 
 - Branch `feat/scaffolding-fps-smoothness` is in sync with `myfork` — nothing pending.
-- Commit chain on the branch: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66` → `b236edca` → `c78b49f6` → `c443c139`. Nothing is pushed to `origin`.
+- Commit chain on the branch: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66` → `b236edca` → `c78b49f6` → `c443c139` → `9e075f84` (plus this report update). Nothing is pushed to `origin`.
+- Before the FG filter fix the working tree was on `feat/auto-fps-limit` (a different feature, one local commit, untouched). Switched back to `feat/scaffolding-fps-smoothness` before applying the fix.
 - Both documents are tracked, committed and pushed: `docs/AGENT-PLAN-FPS-SMOOTHING-PR0.md` (the former PR0 scaffolding report, renamed from `AGENT-PLAN-FPS-SMOOTHING-FEATURE.md`) and this report, `docs/AGENTS-REPORT-FPS-SMOOTHNESS.md` (written in English, like the rest of the project docs).
 - Working tree is clean.
 - PR1 was game-tested by the user (RDR2 / DX12 / RTX 5050); PR2 is still **not game-run**.
