@@ -7333,12 +7333,31 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         if (ImGui::Checkbox("Enabled##post_render_buffer", &buffer))
             config->PostRenderBufferEnabled = buffer;
 
-        int level = static_cast<int>(smoothing::ClampLevel(config->BufferLevel.value_or_default()));
+        const auto chosenLevel = smoothing::ClampLevel(config->BufferLevel.value_or_default());
+        const auto usableLevel = PostRenderBuffer().UsableLevel();
+        static const char* levelNames[] = { "Low", "Medium", "High", "Ultra" };
         ImGui::PushItemWidth(105.0f * menuResScale);
         ImGui::BeginDisabled(!buffer);
-        static const char* levelNames[] = { "Low", "Medium", "High", "Ultra" };
-        if (ImGui::Combo("Level##buffer", &level, levelNames, 4))
-            config->BufferLevel = static_cast<int>(smoothing::ClampLevel(level));
+        if (ImGui::BeginCombo("Level##buffer", levelNames[static_cast<int>(chosenLevel)]))
+        {
+            for (int i = smoothing::kLevelMin; i <= smoothing::kLevelMax; ++i)
+            {
+                const bool tooLow = i > static_cast<int>(usableLevel);
+                if (tooLow)
+                    ImGui::BeginDisabled();
+
+                if (ImGui::Selectable(levelNames[i], i == static_cast<int>(chosenLevel)))
+                    config->BufferLevel = i;
+
+                if (tooLow && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Too low FPS for this level: the hold would push the game below the FPS\n"
+                                      "limit. Raise the FPS limit or lower your graphics settings.");
+
+                if (tooLow)
+                    ImGui::EndDisabled();
+            }
+            ImGui::EndCombo();
+        }
         ImGui::EndDisabled();
         ImGui::PopItemWidth();
 
