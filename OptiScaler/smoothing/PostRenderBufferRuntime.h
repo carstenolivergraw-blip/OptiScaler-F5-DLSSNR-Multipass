@@ -6,9 +6,11 @@
 
 #include <Config.h>
 #include <State.h>
+#include <misc/IdentifyGpu.h>
 #include <native/NativeLowLatency.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -31,10 +33,13 @@ class PostRenderBufferRuntime
         smoothing::Inputs in;
         in.deJitter = config->DeJitterEnabled.value_or_default();
         in.postRenderBuffer = config->PostRenderBufferEnabled.value_or_default();
-        in.vrr = state.SCAllowTearing;
         // activeFgOutput is the output applied at startup, not the live "Active" checkbox: an output can stay
-        // selected while FG is off. Only treat FG as running when it is enabled as well.
-        in.frameGeneration = config->IsFGEnabled() && state.activeFgOutput != FGOutput::NoFG;
+        // selected while FG is off. FG started by the game through Streamline counts too.
+        in.frameGeneration = (config->IsFGEnabled() && state.activeFgOutput != FGOutput::NoFG) ||
+                             state.dlssgInputGameRequest.load(std::memory_order_relaxed).enabled;
+        in.bufferAvailable = state.swapchainApi == API::DX12 &&
+                             state.swapchainInteropApi == SwapchainInteropApi::None &&
+                             !IdentifyGpu::getPrimaryGpu().usesDxvk;
         in.lowLatencyActive = native::lowlatency::Running();
 
         const auto level = smoothing::ClampLevel(config->BufferLevel.value_or_default());
@@ -61,15 +66,22 @@ class PostRenderBufferRuntime
             _sched = smoothing::PresentScheduler(p);
             // Re-seed from the same instant after a reset: no cadence is available yet.
             _sched.Feed(gameNowMs);
+            _lastPresentUs = 0;
             _level = level;
         }
 
-        in.bufferLatencyMs = smoothing::BudgetMs(level, cadence);
+        const double budgetMs = smoothing::BudgetMs(level, cadence);
+        in.bufferLatencyMs = budgetMs;
 
         const auto decision = smoothing::Decide(in);
         _mode = decision.mode;
         _warning = decision.warning;
-        _holdMs = decision.mode == smoothing::Mode::PostRenderBuffer && measured > 0.0 ? in.bufferLatencyMs : 0.0;
+        // Deadline scheduling: wait for the previous present plus one smoothed cadence, capped by the
+        // level budget. A constant sleep would only add latency and cost FPS, not even out the intervals.
+        const uint64_t holdUs = decision.mode == smoothing::Mode::PostRenderBuffer && measured > 0.0
+                                    ? smoothing::PresentDeadline::WaitUs(nowUs, _lastPresentUs, cadence, budgetMs)
+                                    : 0ULL;
+        _holdMs = static_cast<double>(holdUs) / 1000.0;
 
         // Log the first warning and each change, never every frame (the menu keeps it visible meanwhile).
         const std::string text = smoothing::WarningText(decision);
@@ -82,13 +94,15 @@ class PostRenderBufferRuntime
         if (decision.mode != smoothing::Mode::PostRenderBuffer)
         {
             _sched.Reset();
+            _lastPresentUs = 0;
             return 0;
         }
 
-        // No cadence measured yet: an unproven feature must not add latency on guesswork. The clock
-        // accumulates the hold applied after this call so the next present measures the game's own time.
+        // The clock accumulates the hold so cadence stays the game's own time; the deadline uses wall
+        // clock because the next Present happens after this wait.
         _clock.AddHold(_holdMs);
-        return static_cast<uint64_t>(_holdMs * 1000.0);
+        _lastPresentUs = nowUs + holdUs;
+        return holdUs;
     }
 
     bool Active() const
@@ -127,6 +141,7 @@ class PostRenderBufferRuntime
     smoothing::Mode _mode = smoothing::Mode::None;
     smoothing::Warning _warning = smoothing::Warning::None;
     double _holdMs = 0.0;
+    uint64_t _lastPresentUs = 0;
     std::string _lastLogged;
     bool _logPending = false;
 };

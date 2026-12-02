@@ -461,7 +461,7 @@ Both options live on the Framerate page, "Smoothing", and default to `auto` (off
 [Framerate]
 ; Smooth the interval the FPS limiter waits, using the median of recent game frames.
 ; No extra latency. Only works while OptiScaler owns the FPS cap: no effect when Reflex limits
-; or without FramerateLimit. VRR is allowed but may interfere: a warning appears when tearing is allowed.
+; or without FramerateLimit.
 ; Can change the pacing Reflex expects.
 ; The Framerate page shows the live interval and the reason when nothing is applied.
 DeJitter=auto
@@ -474,7 +474,7 @@ DeJitterMaxDeltaUs=auto
 ; Experimental, D3D12 only: hold the finished frame briefly by delaying the flip, then present it
 ; on a smoothed cadence. Adds latency by design and cancels Reflex/XeLL/Anti-Lag/LatencyFlex.
 ; Not for competitive play. Disabled with frame generation; takes precedence over DeJitter.
-; VRR is allowed but may interfere: a warning appears when tearing is allowed.
+; The wait is skipped when the game is already late, so a slow frame is never held back.
 PostRenderBuffer=auto
 ; Hold budget as a multiple of the frame time: 0 = Low (1/8 frame), 1 = Medium (1/2 frame),
 ; 2 = High (1 frame), 3 = Ultra (2 frames). Hard-capped at 50 ms.
@@ -483,7 +483,6 @@ PostRenderBuffer=auto
 BufferLevel=auto
 ; Legacy input-only fallback when BufferLevel is missing; not written back to the ini:
 ; BufferDepth=1..3 frames, BufferMaxLatencyMs=0..33.3 ms.
-; 1 = median of recent game presents, 2 = display refresh rate (reserved for a later change).
-BufferCadenceSource=auto
+
 ```
 

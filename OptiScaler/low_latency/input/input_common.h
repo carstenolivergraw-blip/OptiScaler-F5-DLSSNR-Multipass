@@ -218,6 +218,7 @@ class InputCommon
     static LowLatencyMode active_output() { return activeOutput; }
     // DeJitter's last smoothed interval in microseconds, 0 when it is not active (menu readout).
     static uint32_t deJitterIntervalUs() { return deJitterRuntime.IntervalUs(); }
+    static bool deJitterActive() { return deJitterRuntime.Active(); }
     static std::string deJitterWarning() { return deJitterRuntime.Warning(); }
 
     // The active input's API, the swapchain's without one

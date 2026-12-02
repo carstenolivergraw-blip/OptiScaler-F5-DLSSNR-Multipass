@@ -1457,16 +1457,8 @@ SleepMode InputCommon::shaped_sleep_mode(lloutput::Role role)
     out.minimum_interval_us = shaped.minimumIntervalUs;
     out.use_markers_to_optimize = shaped.useMarkersToOptimize;
 
-    // Only where OptiScaler's limiter keeps the cap. A cap carried by the low latency output or the driver
-    // must not be moved: DeJitter would delay a wait whose timing the method owns.
-    // The runtime only produces an interval when the limiter owns the cap, so a non-zero here is safe:
-    // a cap in the low latency output (or in the game's own sleep mode) is already in out and is not moved.
-    if (role == lloutput::Role::Output && out.minimum_interval_us == 0)
-    {
-        const uint32_t smoothed = deJitterRuntime.IntervalUs();
-        if (smoothed != 0)
-            out.minimum_interval_us = smoothed;
-    }
+    // DeJitter never writes here: that would be a second frame cap next to FrameLimit::sleep. The smoothed
+    // interval lives in FrameLimit, which is the only owner of the wait when the cap is ours.
     return out;
 }
 
@@ -1670,15 +1662,13 @@ void InputCommon::update()
         dj.strength = smoothing::config::Strength(config->DeJitterStrength.value_or_default());
         dj.maxDeltaUs = smoothing::config::MaxDeltaUs(config->DeJitterMaxDeltaUs.value_or_default());
         dj.capFps = FrameLimit::CapFps();
-        // SCAllowTearing is set from the swap chain's DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, the closest thing
-        // to a VRR signal this fork has. Treat it as a warning, never as a reason to stop smoothing.
-        dj.vrr = State::Instance().SCAllowTearing;
         dj.capIsOurs = !cap.outputHoldsCap && !streamlineSource;
         dj.lowLatencyActive = current_tech != nullptr && activeOutput != LowLatencyMode::None &&
                               activeOutput != LowLatencyMode::FpsLimiter;
         dj.postRenderBuffer = config->PostRenderBufferEnabled.value_or_default();
-        // Util::GetTimestamp() is wall clock in nanoseconds; the DeJitter policy works in microseconds.
-        deJitterRuntime.OnGameFrame(Util::GetTimestamp() / 1000, dj);
+        // FrameLimit measures the game's own frame time; feeding a post-wait timestamp would make the
+        // median chase its own sleep. Publishing the interval back to FrameLimit makes the toggle immediate.
+        FrameLimit::SetSmoothedIntervalUs(deJitterRuntime.OnGameFrameTime(FrameLimit::LastGameFrameUs(), dj));
 
         static std::string lastDeJitterWarning;
         const std::string warning = deJitterRuntime.Warning();

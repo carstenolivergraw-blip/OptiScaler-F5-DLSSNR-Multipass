@@ -22,20 +22,30 @@ class DeJitterRuntime
         int strength = 1;
         uint32_t maxDeltaUs = 500;
         float capFps = 0.0f;
-        bool vrr = false;
         bool capIsOurs = false;
         bool lowLatencyActive = false;
         bool postRenderBuffer = false;
     };
 
-    // One call per game frame (InputCommon::update), with a timestamp from Util::GetTimestamp().
-    // Returns the interval the limiter should wait, in microseconds; 0 leaves the caller's own value alone.
+    // One call per game frame, with the game's own frame time from FrameLimit (not a wall clock and not a
+    // time already limited). Returns the interval the limiter should wait, in microseconds; 0 = nominal.
+    uint32_t OnGameFrameTime(uint32_t frameUs, const FrameInputs& in)
+    {
+        if (frameUs != 0)
+            _gameClockUs += frameUs;
+        return OnGameFrame(_gameClockUs, in);
+    }
+
+  private:
+    uint64_t _gameClockUs = 0;
+
+  public:
+    // Timestamp-based feed, kept for the host tests that exercise the pure cadence path.
     uint32_t OnGameFrame(uint64_t nowUs, const FrameInputs& in)
     {
         smoothing::Inputs arbIn;
         arbIn.deJitter = in.enabled;
         arbIn.postRenderBuffer = in.postRenderBuffer;
-        arbIn.vrr = in.vrr;
         arbIn.capIsOurs = in.capIsOurs && in.capFps > 0.0f;
         arbIn.lowLatencyActive = in.lowLatencyActive;
         const auto decision = smoothing::Decide(arbIn);
@@ -79,7 +89,11 @@ class DeJitterRuntime
 
     uint32_t IntervalUs() const { return _interval.load(std::memory_order_relaxed); }
 
-    bool Active() const { return _mode == smoothing::Mode::DeJitter; }
+    bool Active() const
+    {
+        std::lock_guard lock(_mutex);
+        return _mode == smoothing::Mode::DeJitter;
+    }
 
     std::string Warning() const
     {

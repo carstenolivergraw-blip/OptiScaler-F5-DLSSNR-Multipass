@@ -42,13 +42,16 @@ int main()
     }
 
     {
-        // The buffer keeps working under VRR: a warning, not a silent off (no reliable VRR sensor).
+        // Buffer requested on an API where it cannot run: DeJitter stays available and no "Buffer active"
+        // warning is published.
         Inputs in;
         in.postRenderBuffer = true;
-        in.vrr = true;
+        in.bufferAvailable = false;
+        in.deJitter = true;
+        in.capIsOurs = true;
         const Decision d = Decide(in);
-        CHECK(d.mode == Mode::PostRenderBuffer && d.warning == Warning::BufferVrrMayInterfere);
-        CHECK(WarningText(d).find("VRR is on") != std::string::npos);
+        CHECK(d.mode == Mode::DeJitter && d.warning == Warning::None);
+        CHECK(WarningText(d).empty());
     }
 
     {
@@ -101,14 +104,13 @@ int main()
     }
 
     {
-        // DeJitter keeps working under VRR: the player gets a warning, not a silent off.
+        // DeJitter is independent of VRR: ALLOW_TEARING is set by most D3D12 games and is not a reliable signal.
         Inputs in;
         in.deJitter = true;
         in.capIsOurs = true;
-        in.vrr = true;
         const Decision d = Decide(in);
-        CHECK(d.mode == Mode::DeJitter && d.warning == Warning::DeJitterVrrMayInterfere);
-        CHECK(WarningText(d).find("VRR is on") != std::string::npos);
+        CHECK(d.mode == Mode::DeJitter && d.warning == Warning::None);
+        CHECK(WarningText(d).empty());
     }
 
     {

@@ -31,6 +31,22 @@ class HoldFreeClock
     double _heldMs = 0.0;
 };
 
+// Sleep toward the cadence of the previous real Present instead of adding a fixed delay: a constant
+// hold does not make intervals more even. The wait is capped by the level's budget and skipped when the
+// game is already late, so a slow frame is never held back.
+class PresentDeadline
+{
+  public:
+    static uint64_t WaitUs(uint64_t nowUs, uint64_t lastPresentUs, double cadenceMs, double budgetMs)
+    {
+        if (!(cadenceMs > 0.0) || !(budgetMs > 0.0) || lastPresentUs == 0)
+            return 0;
+
+        const double deadlineUs = static_cast<double>(lastPresentUs) + cadenceMs * 1000.0;
+        return static_cast<uint64_t>(std::clamp(deadlineUs - static_cast<double>(nowUs), 0.0, budgetMs * 1000.0));
+    }
+};
+
 class PresentScheduler
 {
   public:

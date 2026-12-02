@@ -430,8 +430,10 @@ bool Config::Reload(std::filesystem::path iniPath)
             DeJitterEnabled.set_from_config(readBool("Framerate", "DeJitter"));
             if (auto value = readInt("Framerate", "DeJitterStrength"); value.has_value())
                 DeJitterStrength.set_from_config(smoothing::config::Strength(*value));
-            if (auto value = readUInt("Framerate", "DeJitterMaxDeltaUs"); value.has_value())
-                DeJitterMaxDeltaUs.set_from_config(smoothing::config::MaxDeltaUs(*value));
+            if (auto value = readInt("Framerate", "DeJitterMaxDeltaUs"); value.has_value())
+                DeJitterMaxDeltaUs.set_from_config(*value < 0
+                                                       ? smoothing::config::kDefaultMaxDeltaUs
+                                                       : smoothing::config::MaxDeltaUs(static_cast<uint32_t>(*value)));
         }
 
         // Smoothing
@@ -441,14 +443,15 @@ bool Config::Reload(std::filesystem::path iniPath)
                 BufferLevel.set_from_config(static_cast<int>(smoothing::ClampLevel(*value)));
             else
             {
-                // Legacy fallback: the PR0 keys (depth + a millisecond ceiling) map to the nearest level.
-                const int depth = readInt("Smoothing", "BufferDepth").value_or(smoothing::config::kDefaultBufferDepth);
-                const float maxMs =
-                    readFloat("Smoothing", "BufferMaxLatencyMs").value_or(smoothing::config::kDefaultBufferLatencyMs);
-                BufferLevel.set_from_config(static_cast<int>(smoothing::LevelFromLegacy(depth, maxMs)));
+                // Legacy fallback only when one of the old keys is actually present. A stock ini with no
+                // BufferLevel must keep the lowest level, not silently select Medium from the defaults.
+                const auto depth = readInt("Smoothing", "BufferDepth");
+                const auto maxMs = readFloat("Smoothing", "BufferMaxLatencyMs");
+                if (depth.has_value() || maxMs.has_value())
+                    BufferLevel.set_from_config(static_cast<int>(
+                        smoothing::LevelFromLegacy(depth.value_or(smoothing::config::kDefaultBufferDepth),
+                                                   maxMs.value_or(smoothing::config::kDefaultBufferLatencyMs))));
             }
-            if (auto value = readInt("Smoothing", "BufferCadenceSource"); value.has_value())
-                BufferCadenceSource.set_from_config(smoothing::config::CadenceSource(*value));
         }
 
         // FSR Common
@@ -2635,8 +2638,6 @@ bool Config::SaveIni()
         ini.SetValue("Smoothing", "PostRenderBuffer",
                      GetBoolValue(Instance()->PostRenderBufferEnabled.value_for_config()).c_str());
         ini.SetValue("Smoothing", "BufferLevel", GetIntValue(Instance()->BufferLevel.value_for_config()).c_str());
-        ini.SetValue("Smoothing", "BufferCadenceSource",
-                     GetIntValue(Instance()->BufferCadenceSource.value_for_config()).c_str());
         // The PR0 legacy keys are input-only fallback; not written back.
     }
 

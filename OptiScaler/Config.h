@@ -1523,7 +1523,6 @@ class Config
     CustomOptional<int> BufferLevel { 0 };
     CustomOptional<int> BufferDepth { smoothing::config::kDefaultBufferDepth };
     CustomOptional<float> BufferMaxLatencyMs { smoothing::config::kDefaultBufferLatencyMs };
-    CustomOptional<int> BufferCadenceSource { smoothing::config::kDefaultCadenceSource };
 
     // HDR output for SDR games (output/SdrToHdr_*): the real swap chain becomes scRGB / HDR10 and one pass converts the
     // game's picture. Enabled applies at the next swap chain create / resize; the rest is read every frame.

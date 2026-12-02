@@ -7540,8 +7540,7 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
             config->DeJitterEnabled = deJitter;
         ShowHelpMarker("Use the median of recent game frames for the FPS limit's wait, instead of a fixed interval.\n"
                        "No extra latency. Inactive while Reflex controls the cap, and without an FPS Limit.\n"
-                       "Can change the pacing Reflex expects: turn it off for competitive play if input feel changes.\n"
-                       "VRR may interfere; turn it off if the result is uneven.");
+                       "Can change the pacing Reflex expects: turn it off for competitive play if input feel changes.");
 
         int strength = smoothing::config::Strength(config->DeJitterStrength.value_or_default());
         ImGui::PushItemWidth(105.0f * menuResScale);
@@ -7552,28 +7551,22 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         ImGui::EndDisabled();
         ImGui::PopItemWidth();
 
-        // The same decision the runtime makes, so the warning cannot disagree with what happens in game.
+        // The runtime owns the decision: show exactly what it published, never a second one here.
         {
-            smoothing::Inputs in;
-            in.deJitter = deJitter;
-            in.vrr = state.SCAllowTearing;
-            in.capIsOurs = config->FramerateLimit.value_or_default() > 0.0f && !state.reflexLimitsFps;
-            const auto decision = smoothing::Decide(in);
-            const std::string warning = smoothing::WarningText(decision);
+            const std::string warning = InputCommon::deJitterWarning();
             if (!warning.empty())
                 ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
 
-            if (deJitter && decision.mode == smoothing::Mode::DeJitter)
+            if (InputCommon::deJitterActive())
                 ImGui::Text("Interval: %u us", InputCommon::deJitterIntervalUs());
         }
 
         // Post-render buffer (experimental) ---------------------
         SeparatorWithHelpMarker("Post-render buffer",
-                                "Holds the finished frame briefly and presents it on a smoothed cadence. Adds\n"
-                                "latency by design: not for competitive play or with frame generation.\n"
-                                "The hold is a multiple of the frame time, capped at 50 ms.\n"
-                                "D3D12 only, experimental, off by default. VRR may interfere; turn it off if\n"
-                                "the result is uneven.");
+                                "Waits for the previous frame's cadence before presenting, so short CPU spikes\n"
+                                "do not show up as jitter. Adds latency by design: not for competitive play\n"
+                                "or with frame generation. The wait is capped at 50 ms and skipped when the\n"
+                                "game is already late. D3D12 only, experimental, off by default.");
 
         bool buffer = config->PostRenderBufferEnabled.value_or_default();
         if (ImGui::Checkbox("Enabled##post_render_buffer", &buffer))
@@ -7594,20 +7587,10 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
                                "Use Low or Medium if the FPS drops.");
 
         {
-            smoothing::Inputs in;
-            in.postRenderBuffer = buffer;
-            in.vrr = state.SCAllowTearing;
-            in.frameGeneration = config->IsFGEnabled() && state.activeFgOutput != FGOutput::NoFG;
-            in.lowLatencyActive = native::lowlatency::Running();
-            const auto lvl = smoothing::ClampLevel(config->BufferLevel.value_or_default());
-            const float capFps = config->FramerateLimit.value_or_default();
-            const double cadence = capFps > 0.0f ? 1000.0 / capFps : 1000.0 / 60.0;
-            in.bufferLatencyMs = smoothing::BudgetMs(lvl, cadence);
-            const auto decision = smoothing::Decide(in);
-            const std::string warning = smoothing::WarningText(decision);
+            const std::string warning = PostRenderBuffer().Warning();
             if (!warning.empty())
                 ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
-            if (buffer && decision.mode == smoothing::Mode::PostRenderBuffer)
+            if (PostRenderBuffer().Active())
                 ImGui::Text("Hold: %.1f ms", PostRenderBuffer().LastHoldMs());
         }
     }

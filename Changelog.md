@@ -1,9 +1,5 @@
 ## Release and Build Change Log (Newest to Oldest)
 
-## Unreleased
-* Added DeJitter: median-based smoothing of the FPS limiter's wait (Framerate page, "Smoothing"), with a live interval readout and clear notes when it cannot apply. No extra latency; inactive while Reflex controls the cap or without an FPS Limit. VRR is allowed and warns when tearing is enabled.
-* Added an experimental post-render buffer (Framerate page, D3D12 only): holds the finished frame and presents it on a smoothed cadence. Low/Medium/High/Ultra levels set the hold as a fraction of the frame time (50 ms hard cap). Adds latency by design; disabled with frame generation, allowed with a warning under VRR.
-
 ## v0.7.8
 * Everything after 0.7.7-pre9 including major FSR4, HUDfix, UI improvements, SL spoof, ASI loading support, auto game patches etc.
 * More OptiFG improvements

@@ -17,6 +17,7 @@ static int g_fail = 0;
     } while (0)
 
 using smoothing::HoldFreeClock;
+using smoothing::PresentDeadline;
 using smoothing::PresentScheduleParams;
 using smoothing::PresentScheduler;
 
@@ -42,6 +43,19 @@ int main()
         CHECK(s.Decide(5004.0, 5000.0) == PresentScheduler::Decision::Wait);
         CHECK(s.Decide(5008.0, 5000.0) == PresentScheduler::Decision::Present);
         CHECK(s.Expired(5009.0, 5000.0));
+    }
+
+    // Deadline scheduling waits toward the previous present plus one cadence, capped by the level budget,
+    // and skips when the game is already late. A fixed hold would only add latency and cost FPS.
+    {
+        CHECK(PresentDeadline::WaitUs(1000, 0, 16.667, 50.0) == 0);
+        const uint64_t wait = PresentDeadline::WaitUs(6000, 1000, 16.667, 50.0);
+        std::printf("deadline wait %.3f ms, capped wait %.3f ms\n", wait / 1000.0,
+                    PresentDeadline::WaitUs(6000, 1000, 16.667, 2.0) / 1000.0);
+        CHECK(wait > 11600 && wait < 11700);
+        CHECK(PresentDeadline::WaitUs(6000, 1000, 16.667, 2.0) == 2000);
+        CHECK(PresentDeadline::WaitUs(20000, 1000, 16.667, 50.0) == 0);
+        CHECK(PresentDeadline::WaitUs(6000, 1000, 0.0, 50.0) == 0);
     }
 
     // A one-frame hold must not feed back into the measured cadence. Present timestamps include our
