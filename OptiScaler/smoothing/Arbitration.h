@@ -10,7 +10,12 @@
 // The warning travels with the decision so the menu, the overlay and the log cannot disagree.
 namespace smoothing
 {
-enum class Mode : uint8_t { None, DeJitter, PostRenderBuffer };
+enum class Mode : uint8_t
+{
+    None,
+    DeJitter,
+    PostRenderBuffer
+};
 
 enum class Warning : uint8_t
 {

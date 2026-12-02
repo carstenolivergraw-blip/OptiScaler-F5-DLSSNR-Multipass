@@ -34,7 +34,11 @@ class HoldFreeClock
 class PresentScheduler
 {
   public:
-    enum class Decision : uint8_t { Wait, Present };
+    enum class Decision : uint8_t
+    {
+        Wait,
+        Present
+    };
 
     explicit PresentScheduler(PresentScheduleParams params = {}) : _p(params)
     {

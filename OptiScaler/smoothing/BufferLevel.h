@@ -18,7 +18,7 @@ enum class BufferLevel : uint8_t
 
 struct BufferLevelInfo
 {
-    int depth;         // frames the queue may hold (kept for the copy model; the delay model holds one)
+    int depth;           // frames the queue may hold (kept for the copy model; the delay model holds one)
     double budgetFrames; // hold budget in frames of the measured cadence
 };
 
