@@ -16,6 +16,7 @@ static int g_fail = 0;
         }                                                                                                              \
     } while (0)
 
+using smoothing::HoldFreeClock;
 using smoothing::PresentScheduleParams;
 using smoothing::PresentScheduler;
 
@@ -41,6 +42,37 @@ int main()
         CHECK(s.Decide(5004.0, 5000.0) == PresentScheduler::Decision::Wait);
         CHECK(s.Decide(5008.0, 5000.0) == PresentScheduler::Decision::Present);
         CHECK(s.Expired(5009.0, 5000.0));
+    }
+
+    // A one-frame hold must not feed back into the measured cadence. Present timestamps include our
+    // hold, so only removing the cumulative hold keeps the game's 16.667 ms interval stable. Removing
+    // just the last hold cancels out in the delta and inflates the cadence to 33 ms (the old bug).
+    {
+        HoldFreeClock clock;
+        PresentScheduleParams p;
+        p.maxLatencyMs = 50.0;
+        PresentScheduler compensated(p);
+        PresentScheduler raw(p);
+
+        double t = 1000.0;
+        double rawT = 1000.0;
+        compensated.Feed(clock.GameTime(t));
+        raw.Feed(rawT);
+
+        constexpr double gameInterval = 16.667;
+        constexpr double hold = gameInterval; // High at 60 FPS
+        for (int i = 0; i < 16; ++i)
+        {
+            t += gameInterval + hold;
+            rawT += gameInterval + hold;
+            clock.AddHold(hold);
+            compensated.Feed(clock.GameTime(t));
+            raw.Feed(rawT);
+        }
+
+        std::printf("compensated cadence %.3f ms, raw cadence %.3f ms\n", compensated.CadenceMs(), raw.CadenceMs());
+        CHECK(compensated.CadenceMs() > 16.0 && compensated.CadenceMs() < 17.5);
+        CHECK(raw.CadenceMs() > 32.0 && raw.CadenceMs() < 35.0);
     }
 
     // A 50 ms game frame is not held for 50 ms: the budget wins and the frame goes out on time.

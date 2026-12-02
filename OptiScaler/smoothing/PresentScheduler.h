@@ -17,6 +17,20 @@ struct PresentScheduleParams
     double maxIntervalMs = 1000.0;
 };
 
+// Present timestamps include the hold we add before the real Present. To measure the game's own cadence,
+// subtract the *cumulative* hold applied so far. Subtracting only the last hold cancels out in the
+// interval (both endpoints shift) and feeds the hold back into the measured cadence: with a one-frame
+// hold that has no stable point and the hold runs away to the hard cap.
+class HoldFreeClock
+{
+  public:
+    double GameTime(double nowMs) const { return nowMs - _heldMs; }
+    void AddHold(double holdMs) { _heldMs += holdMs; }
+
+  private:
+    double _heldMs = 0.0;
+};
+
 class PresentScheduler
 {
   public:

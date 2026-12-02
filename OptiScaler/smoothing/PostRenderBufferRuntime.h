@@ -43,11 +43,11 @@ class PostRenderBufferRuntime
 
         std::lock_guard lock(_mutex);
 
-        // The next present happens after our own hold, so feeding the raw timestamp would measure our
-        // delay as part of the game's cadence and push the hold up until it hits the hard cap. Feed the
-        // time the game actually spent instead, and use the same un-delayed cadence for the budget.
+        // The next present happens after our own hold, so the raw timestamp would measure our delay as
+        // game cadence. The clock removes the cumulative hold we added; subtracting only the last one
+        // would cancel out in the interval and let the hold run away to the hard cap.
         const double nowMs = static_cast<double>(nowUs) / 1000.0;
-        const double gameNowMs = nowMs - _appliedHoldMs;
+        const double gameNowMs = _clock.GameTime(nowMs);
         _sched.Feed(gameNowMs);
         const double measured = _sched.CadenceMs();
         // Until two presents have been seen there is no measured cadence: the frame is released at once.
@@ -82,13 +82,12 @@ class PostRenderBufferRuntime
         if (decision.mode != smoothing::Mode::PostRenderBuffer)
         {
             _sched.Reset();
-            _appliedHoldMs = 0.0;
             return 0;
         }
 
-        // No cadence measured yet: an unproven feature must not add latency on guesswork. The hold is
-        // applied after this call, so remember it to subtract from the next present's timestamp.
-        _appliedHoldMs = _holdMs;
+        // No cadence measured yet: an unproven feature must not add latency on guesswork. The clock
+        // accumulates the hold applied after this call so the next present measures the game's own time.
+        _clock.AddHold(_holdMs);
         return static_cast<uint64_t>(_holdMs * 1000.0);
     }
 
@@ -122,12 +121,12 @@ class PostRenderBufferRuntime
 
   private:
     mutable std::mutex _mutex;
+    smoothing::HoldFreeClock _clock;
     smoothing::PresentScheduler _sched;
     smoothing::BufferLevel _level = smoothing::BufferLevel::Low;
     smoothing::Mode _mode = smoothing::Mode::None;
     smoothing::Warning _warning = smoothing::Warning::None;
     double _holdMs = 0.0;
-    double _appliedHoldMs = 0.0;
     std::string _lastLogged;
     bool _logPending = false;
 };
