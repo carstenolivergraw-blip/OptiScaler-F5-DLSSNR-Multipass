@@ -33,6 +33,7 @@ This is a process report: which models worked on the feature, in what order, and
 | `c443c139` | 2026-12-01 18:44 | Docs: menu fix recorded in the agent report | Hy4 Flash (second pass) |
 | `9e075f84` | 2026-12-02 02:22 | Buffer: FG filter uses the live enabled state, not the startup output | Hy4 Flash (second pass) |
 | `dc9273b0` | 2026-12-02 02:44 | Buffer: hold stays inside the frame budget, unusable levels disabled | Hy4 Flash (second pass) |
+| `cca1ec6f` | 2026-12-02 03:02 | Buffer: High/Ultra allowed again, with a persistent FPS warning | Hy4 Flash (second pass) |
 
 ## 3. What each model delivered
 
@@ -74,7 +75,8 @@ This is a process report: which models worked on the feature, in what order, and
 - Validation: 4 host tests ✓, format check ✓, incremental build with `/m:10` ✓ (`BUILD_EXIT=0`; only pre-existing C4250/LNK4098 warnings). Commit `620c35e0`.
 - User feedback: the Framerate page showed two help markers (`(?)`) for the post-render buffer. Merged both tooltip texts into a single `SeparatorWithHelpMarker`, removed the second `ShowHelpMarker`, and relabeled the checkbox from "Post-render buffer" to "Enabled". Incremental build with `/m:10` passed again (`BUILD_EXIT=0`). Commit `c78b49f6`.
 - User feedback: with an FG Output selected but the FG "Active" checkbox off, the buffer still announced "disabled with frame generation" and was actually disabled. Root cause: both call sites used `state.activeFgOutput != FGOutput::NoFG`, but that field is the output applied at startup from `Config::FGOutput`, independent of `FGEnabled`. Changed both to `Config::IsFGEnabled() && state.activeFgOutput != FGOutput::NoFG`, so the live checkbox (and follow-game logic) decides. 3 host tests ✓, incremental build `/m:10` ✓ (`BUILD_EXIT=0`). Commit `9e075f84`.
-- User game test: Low and Medium worked well, but High and Ultra saturated at the 50 ms cap and dropped a 60 fps capped RDR2 session to 18 fps. Root cause: the next present happened after our own hold, so feeding the raw timestamp measured our delay as game cadence; with `k >= 1` the equation `T = base + k·T` has no stable point and the hold ran away to the cap. Fixed by subtracting the previously applied hold from the timestamp fed to the scheduler, adding `smoothing::MaxUsableLevel()` (Low/Medium fit the budget, High/Ultra do not) and clamping the runtime level so even a hand-edited ini cannot trigger the runaway. The menu now uses `BeginCombo`/`BeginDisabled`/`Selectable`/`SetTooltip` to grey out High/Ultra with: *"Too low FPS for this level: the hold would push the game below the FPS limit. Raise the FPS limit or lower your graphics settings."* 4 host tests ✓, format check ✓, incremental build `/m:10` ✓ (`BUILD_EXIT=0`). Commit `dc9273b0`.
+- User game test: Low and Medium worked well, but High and Ultra saturated at the 50 ms cap and dropped a 60 fps capped RDR2 session to 18 fps. Root cause: the next present happened after our own hold, so feeding the raw timestamp measured our delay as game cadence; with `k >= 1` the equation `T = base + k·T` has no stable point and the hold ran away to the cap. Fixed by subtracting the previously applied hold from the timestamp fed to the scheduler (commit `dc9273b0`), which stops the runaway.
+- Follow-up to `dc9273b0`: the level guard added there was too pessimistic — it disabled High/Ultra at every cap, even when the player unlocked FPS or raised the limit, and the user confirmed Medium actually keeps 60 fps (the limiter absorbs the hold while it fits in the slack). Reverted `LevelFits`/`MaxUsableLevel`, the runtime clamp and the disabled combo items; kept the cadence-feedback fix. High and Ultra are selectable again and show a persistent orange line below the Level control: *"High buffer levels hold one or two frames and can lower your FPS. Use Low or Medium if the FPS drops."* 4 host tests ✓, format check ✓, incremental build `/m:10` ✓ (`BUILD_EXIT=0`). Commit `cca1ec6f`.
 
 ## 4. Process takeaways
 
@@ -88,7 +90,7 @@ This is a process report: which models worked on the feature, in what order, and
 ## 5. Current state
 
 - Branch `feat/scaffolding-fps-smoothness` is in sync with `myfork` — nothing pending.
-- Commit chain on the branch: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66` → `b236edca` → `c78b49f6` → `c443c139` → `9e075f84` → `dc9273b0` (plus this report update). Nothing is pushed to `origin`.
+- Commit chain on the branch: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66` → `b236edca` → `c78b49f6` → `c443c139` → `9e075f84` → `dc9273b0` → `cca1ec6f` (plus this report update). Nothing is pushed to `origin`.
 - Before the FG filter fix the working tree was on `feat/auto-fps-limit` (a different feature, one local commit, untouched). Switched back to `feat/scaffolding-fps-smoothness` before applying the fix.
 - Both documents are tracked, committed and pushed: `docs/AGENT-PLAN-FPS-SMOOTHING-PR0.md` (the former PR0 scaffolding report, renamed from `AGENT-PLAN-FPS-SMOOTHING-FEATURE.md`) and this report, `docs/AGENTS-REPORT-FPS-SMOOTHNESS.md` (written in English, like the rest of the project docs).
 - Working tree is clean.
