@@ -35,6 +35,8 @@ This is a process report: which models worked on the feature, in what order, and
 | `dc9273b0` | 2026-12-02 02:44 | Buffer: hold stays inside the frame budget, unusable levels disabled | Hy4 Flash (second pass) |
 | `cca1ec6f` | 2026-12-02 03:02 | Buffer: High/Ultra allowed again, with a persistent FPS warning | Hy4 Flash (second pass) |
 | `4abc652d` | 2026-12-02 03:11 | Buffer: fix the cadence feedback (cumulative hold, not the last one) | Hy4 Flash (second pass) |
+| `8a29af45` | 2026-12-02 03:41 | Style: clang-format 20 from the target release branch | Hy4 Flash (second pass) |
+| `b1507ddd` | 2026-12-02 03:52 | Merge `origin/release/0.1.41` (fixes PR #416 merge conflict) | Hy4 Flash (second pass) |
 
 ## 3. What each model delivered
 
@@ -88,11 +90,13 @@ This is a process report: which models worked on the feature, in what order, and
 4. **PR2 cost two context limits** (ERNIE and qwen) before it was finished — it is the broadest phase (D3D12 + Present + arbitration + menu/overlay/log + tests + docs).
 5. The Interval unit bug **reappeared in PR2** and was only caught because the same model came back. That reinforces testing the conversion at the caller, not just in the pure policy.
 6. Every resumption relied on an on-disk plan, small commits, and reapplying `AGENTS.md` — that is what made it possible to finish without losing design decisions.
+7. PR #416 was opened before the final `AGENTS.md` checks were complete. The user reviewed the body manually and the agent then: ran the full Release x64 rebuild (`/t:Rebuild`, exit 0), ran the full host suite (115 passed; one empty-exit-code flake confirmed passing in isolation), applied clang-format 20 with the target branch as base, and merged `origin/release/0.1.41` into the feature branch to clear the only conflict (`tests/host_tests.txt`, resolved as the union of both new test lists). The PR became mergeable and its body was updated with the real validation results.
 
 ## 5. Current state
 
 - Branch `feat/scaffolding-fps-smoothness` is in sync with `myfork` — nothing pending.
-- Commit chain on the branch: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66` → `b236edca` → `c78b49f6` → `c443c139` → `9e075f84` → `dc9273b0` → `cca1ec6f` → `4abc652d` (plus this report update). Nothing is pushed to `origin`.
+- Commit chain on the branch: `9388d3f6` → `c805be0c` → `230a9184` → `94382a06` → `620c35e0` → `ddc83b07` → `dc9c9c66` → `b236edca` → `c78b49f6` → `c443c139` → `9e075f84` → `dc9273b0` → `cca1ec6f` → `4abc652d` → `8a29af45` → `b1507ddd` (plus this report update). Nothing is pushed to `origin` as a remote.
+- Pull request: [#416](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/pull/416) against `release/0.1.41`, manually reviewed by the user before the final body was published; mergeable after the upstream merge.
 - Before the FG filter fix the working tree was on `feat/auto-fps-limit` (a different feature, one local commit, untouched). Switched back to `feat/scaffolding-fps-smoothness` before applying the fix.
 - Both documents are tracked, committed and pushed: `docs/AGENT-PLAN-FPS-SMOOTHING-PR0.md` (the former PR0 scaffolding report, renamed from `AGENT-PLAN-FPS-SMOOTHING-FEATURE.md`) and this report, `docs/AGENTS-REPORT-FPS-SMOOTHNESS.md` (written in English, like the rest of the project docs).
 - Working tree is clean.
