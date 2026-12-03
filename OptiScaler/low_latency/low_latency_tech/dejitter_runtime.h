@@ -10,7 +10,8 @@
 #include <string>
 
 // Runtime owner of the DeJitter interval. The pure policy lives in dejitter_interval.h; this is the only
-// place that reads config, arbitrates against low latency / VRR and hands the interval to the limiter.
+// place that reads config, arbitrates against low latency and the post-render buffer, and hands the interval
+// to the limiter. It only publishes DeJitter warnings; buffer warnings belong to the buffer runtime.
 // InputCommon::update calls OnGameFrame once per game frame on one thread; readers (the menu) may come
 // from any thread, hence the mutex around the policy.
 class DeJitterRuntime
@@ -25,6 +26,9 @@ class DeJitterRuntime
         bool capIsOurs = false;
         bool lowLatencyActive = false;
         bool postRenderBuffer = false;
+        // Same gate as the buffer runtime: when the buffer cannot run, DeJitter must stay available.
+        bool bufferAvailable = true;
+        bool frameGeneration = false;
     };
 
     // One call per game frame, with the game's own frame time from FrameLimit (not a wall clock and not a
@@ -45,7 +49,9 @@ class DeJitterRuntime
     {
         smoothing::Inputs arbIn;
         arbIn.deJitter = in.enabled;
-        arbIn.postRenderBuffer = in.postRenderBuffer;
+        // Only let the buffer win when it can actually run. With frame generation it is disabled, and on
+        // an unsupported swapchain it is unavailable; in both cases DeJitter must stay available.
+        arbIn.postRenderBuffer = in.postRenderBuffer && in.bufferAvailable && !in.frameGeneration;
         arbIn.capIsOurs = in.capIsOurs && in.capFps > 0.0f;
         arbIn.lowLatencyActive = in.lowLatencyActive;
         const auto decision = smoothing::Decide(arbIn);
@@ -98,6 +104,10 @@ class DeJitterRuntime
     std::string Warning() const
     {
         std::lock_guard lock(_mutex);
+        // A buffer warning must never be printed in the DeJitter block (or logged as "DeJitter:"):
+        // the buffer runtime owns its own text and latency value.
+        if (!smoothing::IsDeJitterWarning(_warning))
+            return {};
         return smoothing::WarningText({ _mode, _warning, 0.0 });
     }
 

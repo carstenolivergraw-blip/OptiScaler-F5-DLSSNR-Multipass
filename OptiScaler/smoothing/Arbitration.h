@@ -28,6 +28,19 @@ enum class Warning : uint8_t
     DeJitterChangesPacing
 };
 
+// Each runtime publishes only its own warnings: the buffer must not print "DeJitter is inactive" and
+// DeJitter must not print "Buffer active", whatever mode the shared decision returned.
+constexpr bool IsDeJitterWarning(Warning warning)
+{
+    return warning == Warning::DeJitterInactiveReflexCap || warning == Warning::DeJitterChangesPacing;
+}
+
+constexpr bool IsBufferWarning(Warning warning)
+{
+    return warning == Warning::BufferDisabledWithFrameGen || warning == Warning::BufferCancelsLowLatency ||
+           warning == Warning::BufferAddsLatency;
+}
+
 struct Inputs
 {
     bool deJitter = false;

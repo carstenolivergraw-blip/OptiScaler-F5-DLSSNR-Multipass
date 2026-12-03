@@ -1,6 +1,7 @@
 // Host check of low_latency/low_latency_tech/dejitter_runtime.h: the runtime hands an interval to the
-// limiter only when it owns the cap and smoothing is on; Reflex/driver, VRR, the post-render buffer and
-// a missing cap leave the caller's own interval alone. No device or game is involved.
+// limiter only when it owns the cap and smoothing is on; Reflex/driver and a missing cap leave the caller's
+// interval alone. A buffer that can run wins the arbitration; one that cannot must not silence DeJitter.
+// No device or game is involved.
 // cl /std:c++20 /EHsc /W4 /IOptiScaler tests\dejitter_runtime_smoke.cpp
 #include "../OptiScaler/low_latency/low_latency_tech/dejitter_runtime.h"
 
@@ -82,6 +83,30 @@ int main()
         in.postRenderBuffer = true;
         CHECK(Feed(rt, t, in, 8) == 0);
         CHECK(!rt.Active());
+        // Buffer warnings belong to the buffer runtime, never to the DeJitter block or its log line.
+        CHECK(rt.Warning().empty());
+    }
+    {
+        // Buffer requested but unavailable on this API: DeJitter stays active, no buffer warning leaks.
+        DeJitterRuntime rt;
+        uint64_t t = 1000000;
+        auto in = Active();
+        in.postRenderBuffer = true;
+        in.bufferAvailable = false;
+        CHECK(Feed(rt, t, in, 16) != 0);
+        CHECK(rt.Active());
+        CHECK(rt.Warning().empty());
+    }
+    {
+        // Same when frame generation is running: the buffer is off, DeJitter is not.
+        DeJitterRuntime rt;
+        uint64_t t = 1000000;
+        auto in = Active();
+        in.postRenderBuffer = true;
+        in.frameGeneration = true;
+        CHECK(Feed(rt, t, in, 16) != 0);
+        CHECK(rt.Active());
+        CHECK(rt.Warning().empty());
     }
     {
         DeJitterRuntime rt;

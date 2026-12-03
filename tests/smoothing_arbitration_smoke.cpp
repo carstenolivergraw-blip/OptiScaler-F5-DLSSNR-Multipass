@@ -26,6 +26,14 @@ using smoothing::WarningText;
 
 int main()
 {
+    // Warning ownership: neither runtime prints the other option's text.
+    CHECK(!smoothing::IsBufferWarning(Warning::DeJitterInactiveReflexCap));
+    CHECK(!smoothing::IsBufferWarning(Warning::DeJitterChangesPacing));
+    CHECK(!smoothing::IsDeJitterWarning(Warning::BufferAddsLatency));
+    CHECK(!smoothing::IsDeJitterWarning(Warning::BufferCancelsLowLatency));
+    CHECK(smoothing::IsBufferWarning(Warning::BufferDisabledWithFrameGen));
+    CHECK(smoothing::IsDeJitterWarning(Warning::DeJitterChangesPacing));
+
     {
         const Decision d = Decide(Inputs{});
         CHECK(d.mode == Mode::None && d.warning == Warning::None && d.addedLatencyMs == 0.0);
@@ -62,6 +70,7 @@ int main()
         const Decision d = Decide(in);
         CHECK(d.mode == Mode::PostRenderBuffer && d.warning == Warning::BufferCancelsLowLatency);
         CHECK(d.addedLatencyMs == 8.0);
+        CHECK(WarningText(d).find("8.0 ms") != std::string::npos);
         CHECK(WarningText(d).find("cancels Reflex/XeLL/Anti-Lag latency reduction") != std::string::npos);
     }
 

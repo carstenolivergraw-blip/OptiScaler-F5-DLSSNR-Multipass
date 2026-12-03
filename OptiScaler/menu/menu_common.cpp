@@ -2888,7 +2888,11 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                                        InputCommon::deJitterIntervalUs());
                     const std::string warning = InputCommon::deJitterWarning();
                     if (!warning.empty())
-                        ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
+                    {
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.8f, 0.f, 1.f));
+                        ImGui::TextWrapped("%s", warning.c_str());
+                        ImGui::PopStyleColor();
+                    }
                 }
 
                 if (PostRenderBuffer().Active())
@@ -2897,7 +2901,11 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                                        PostRenderBuffer().LastHoldMs());
                     const std::string warning = PostRenderBuffer().Warning();
                     if (!warning.empty())
-                        ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
+                    {
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.8f, 0.f, 1.f));
+                        ImGui::TextWrapped("%s", warning.c_str());
+                        ImGui::PopStyleColor();
+                    }
                 }
 
                 constexpr auto delayBetweenPollsMs = 500;
@@ -7531,9 +7539,11 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         }
 
         // Smoothing ---------------------
-        SeparatorWithHelpMarker("Smoothing", "DeJitter smooths the interval the FPS limit waits. It adds no extra\n"
-                                             "latency, but only works while OptiScaler owns the frame cap.\n"
-                                             "VRR can interfere: a warning appears when tearing is allowed.");
+        SeparatorWithHelpMarker("Smoothing",
+                                "Two independent options for a steadier frame cadence, both off by default.\n"
+                                "DeJitter smooths the FPS limit's wait without adding latency.\n"
+                                "The post-render buffer waits before presenting and adds latency by design.\n"
+                                "Each option has its own control and note below.");
 
         bool deJitter = config->DeJitterEnabled.value_or_default();
         if (ImGui::Checkbox("DeJitter##smoothing", &deJitter))
@@ -7555,7 +7565,11 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         {
             const std::string warning = InputCommon::deJitterWarning();
             if (!warning.empty())
-                ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.8f, 0.f, 1.f));
+                ImGui::TextWrapped("%s", warning.c_str());
+                ImGui::PopStyleColor();
+            }
 
             if (InputCommon::deJitterActive())
                 ImGui::Text("Interval: %u us", InputCommon::deJitterIntervalUs());
@@ -7589,7 +7603,11 @@ void MenuCommon::RenderFramerateSettings(RenderMenuContext& ctx)
         {
             const std::string warning = PostRenderBuffer().Warning();
             if (!warning.empty())
-                ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s", warning.c_str());
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.8f, 0.f, 1.f));
+                ImGui::TextWrapped("%s", warning.c_str());
+                ImGui::PopStyleColor();
+            }
             if (PostRenderBuffer().Active())
                 ImGui::Text("Hold: %.1f ms", PostRenderBuffer().LastHoldMs());
         }

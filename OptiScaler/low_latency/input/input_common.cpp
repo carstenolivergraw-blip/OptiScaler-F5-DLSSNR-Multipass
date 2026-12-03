@@ -1666,6 +1666,13 @@ void InputCommon::update()
         dj.lowLatencyActive = current_tech != nullptr && activeOutput != LowLatencyMode::None &&
                               activeOutput != LowLatencyMode::FpsLimiter;
         dj.postRenderBuffer = config->PostRenderBufferEnabled.value_or_default();
+        // The same gate the buffer runtime uses: on an unsupported swapchain, or with frame generation,
+        // the buffer cannot win the arbitration, so DeJitter stays available.
+        dj.bufferAvailable = State::Instance().swapchainApi == API::DX12 &&
+                             State::Instance().swapchainInteropApi == SwapchainInteropApi::None &&
+                             !IdentifyGpu::getPrimaryGpu().usesDxvk;
+        dj.frameGeneration = (config->IsFGEnabled() && State::Instance().activeFgOutput != FGOutput::NoFG) ||
+                             State::Instance().dlssgInputGameRequest.load(std::memory_order_relaxed).enabled;
         // FrameLimit measures the game's own frame time; feeding a post-wait timestamp would make the
         // median chase its own sleep. Publishing the interval back to FrameLimit makes the toggle immediate.
         FrameLimit::SetSmoothedIntervalUs(deJitterRuntime.OnGameFrameTime(FrameLimit::LastGameFrameUs(), dj));

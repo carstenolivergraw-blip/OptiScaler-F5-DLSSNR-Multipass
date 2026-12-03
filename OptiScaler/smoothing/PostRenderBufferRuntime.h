@@ -72,6 +72,9 @@ class PostRenderBufferRuntime
 
         const double budgetMs = smoothing::BudgetMs(level, cadence);
         in.bufferLatencyMs = budgetMs;
+        // Stable level budget for the menu warning: the instantaneous hold can be 0 on a late frame
+        // or before cadence is measured, which would make the warning read "0.0 ms".
+        _budgetMs = budgetMs;
 
         const auto decision = smoothing::Decide(in);
         _mode = decision.mode;
@@ -83,8 +86,9 @@ class PostRenderBufferRuntime
                                     : 0ULL;
         _holdMs = static_cast<double>(holdUs) / 1000.0;
 
-        // Log the first warning and each change, never every frame (the menu keeps it visible meanwhile).
-        const std::string text = smoothing::WarningText(decision);
+        // Log the first buffer warning and each change, never every frame and never a DeJitter warning.
+        const std::string text =
+            smoothing::IsBufferWarning(decision.warning) ? smoothing::WarningText(decision) : std::string {};
         if (text != _lastLogged)
         {
             _lastLogged = text;
@@ -120,7 +124,9 @@ class PostRenderBufferRuntime
     std::string Warning() const
     {
         std::lock_guard lock(_mutex);
-        return smoothing::WarningText({ _mode, _warning, _holdMs });
+        if (!smoothing::IsBufferWarning(_warning))
+            return {};
+        return smoothing::WarningText({ _mode, _warning, _budgetMs });
     }
 
     // One-shot log hook for the present thread: returns the current warning once after each change.
@@ -141,6 +147,7 @@ class PostRenderBufferRuntime
     smoothing::Mode _mode = smoothing::Mode::None;
     smoothing::Warning _warning = smoothing::Warning::None;
     double _holdMs = 0.0;
+    double _budgetMs = 0.0;
     uint64_t _lastPresentUs = 0;
     std::string _lastLogged;
     bool _logPending = false;
