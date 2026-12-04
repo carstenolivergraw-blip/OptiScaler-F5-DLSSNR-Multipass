@@ -55,6 +55,7 @@
 #include "DlssNr_FinishedReady.h"
 #include <dlssnr/DlssNr_OpticalMotion.h>
 #include <dlssnr/DlssNr_FinishedDx11Rules.h>
+#include <dlssnr/DlssNr_FinishedVkRules.h>
 #include <native/NativeLowLatencyRule.h>
 #include <dlssnr/DlssNr_StreamlinePicture.h>
 #include <dlssnr/DlssNr_GameDefaults.h>
@@ -6155,18 +6156,20 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         const auto tuning = PassTuning(cfg, pass);
 
         MakeModelWritable(passOutput);
-        // ViT reuse of the NVIDIA model: tell the NvAPI wrapper which feature this is, whether it starts over, how often to compute the bottleneck,
-        // and the frame slot (successfulDispatches counts NR frames and is constant across one frame's passes, so all passes compute on the
-        // same frame and all reuse on the next; see DlssNrVitReuse.h for why the passes must not be offset)
-        // While detail reuse runs, full frames are every other frame: a ViT slot keyed to them would compute only
-        // every fourth game frame (or never, on the odd parity), so the bottleneck is computed every time.
-        // The edit cache likewise: the model runs one frame in N.
-        // Copy mode (DlssNrVitReuse.h): the plain set always reuses through our own copy of the ViT output. A Vulkan game
-        // reaching this through the D3D12 bridge (IFeature_VkwDx12) uses it for the fp8 set too: on the native Vulkan path
-        // the kept result was overwritten between frames (dark scenes flashed), and the copy does not depend on it staying.
+        // ViT reuse of the NVIDIA model: tell the NvAPI wrapper which feature this is, whether it starts over, how
+        // often to compute the bottleneck, and the frame slot (successfulDispatches counts NR frames and is constant
+        // across one frame's passes, so all passes compute on the same frame and all reuse on the next; see
+        // DlssNrVitReuse.h for why the passes must not be offset). While detail reuse runs, full frames are every other
+        // frame: a ViT slot keyed to them would compute only every fourth game frame (or never, on the odd parity), so
+        // the bottleneck is computed every time. The edit cache likewise: the model runs one frame in N. Copy mode
+        // (DlssNrVitReuse.h): the plain set always reuses through our own copy of the ViT output. A Vulkan game
+        // reaching this through the D3D12 bridge (IFeature_VkwDx12) uses it for the fp8 set too: on the native Vulkan
+        // path the kept result was overwritten between frames (dark scenes flashed), and the copy does not depend on it
+        // staying. D3D12 games use it for the fp8 set only when [DlssNr] VitReuseCopyFp8 asks (TechvibeCoder07, PR
+        // #364).
         const bool vitEveryFrame = reusePlan.active || cachePlan.runs;
         const unsigned copySets =
-            DlssNrVitReuse::kCopyPlain | (State::Instance().api == Vulkan ? DlssNrVitReuse::kCopyFp8 : 0u);
+            DlssNrVitReuse::CopySets(State::Instance().api == Vulkan, cfg.DlssNrVitReuseCopyFp8.value_or_default());
         DlssNrNative::BeginEvaluate(passFeature, passReset,
                                     vitEveryFrame ? 1u : std::clamp(cfg.DlssNrVitEvery.value_or_default(), 1u, 2u),
                                     vitEveryFrame ? 1u : std::clamp(cfg.DlssNrVitEveryPlain.value_or_default(), 1u, 2u),
@@ -7201,6 +7204,9 @@ void RetryAfterFailure()
 // Picture pass shares this pass's model on a D3D11 game (DLSS on 12) and on the Vulkan bridge, and must not release it
 // while this placement uses it (UpscalerSeamUsedMs)
 std::atomic<double> g_seamUsedMs { 0.0 };
+// When Finished Picture last ran NR at the present of a Vulkan game on the frame generation bridge
+// (NoteFinishedPresentRan)
+std::atomic<double> g_presentFpRanMs { 0.0 };
 
 void EvaluateInternal(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* params, bool beforeUpscale,
                       ID3D12CommandQueue* timingQueue, bool rayReconstruction, unsigned long long submissionEpoch,
@@ -7433,6 +7439,17 @@ void EvaluateInternal(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* p
             Late::Cancel();
             return;
         }
+        // A Vulkan game on the frame generation bridge ("Bridge, game's upscaler"): this is its DLSS on the bridge's
+        // D3D12 device. Its guides were taken on the game's Vulkan command buffer before the call
+        // (IFeature_VkwDx12::Evaluate, dlssnr/DlssNr_FinishedVk.h) and NR runs at the game's present, before the bridge
+        // hands the picture to frame generation (native/NativeDriverVk.cpp): nothing at this seam
+        if (State::Instance().api == API::Vulkan &&
+            State::Instance().swapchainInteropApi == SwapchainInteropApi::VkwDx12)
+        {
+            DeferredSr::Cancel();
+            Late::Cancel();
+            return;
+        }
         if (timingQueue || State::Instance().swapchainInteropApi != SwapchainInteropApi::None)
         {
             DeferredSr::Cancel();
@@ -7468,6 +7485,15 @@ void EvaluateInternal(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* p
         return;
     }
     Late::Cancel();
+    // Just switched from Finished Picture on the Vulkan bridge: its last list (on the bridge's queue, not this one) may
+    // still use the pass, so this placement waits until it has settled (no GPU wait between the two queues)
+    if (cfg.DlssNrEnabled.value_or_default() && State::Instance().swapchainInteropApi == SwapchainInteropApi::VkwDx12 &&
+        FinishedVkRules::OtherPlacementSettling(Util::MillisecondsNow(),
+                                                g_presentFpRanMs.load(std::memory_order_relaxed)))
+    {
+        DeferredSr::Cancel();
+        return;
+    }
     if (cfg.DlssNrEnabled.value_or_default())
         g_seamUsedMs.store(Util::MillisecondsNow(), std::memory_order_relaxed);
     if (!cfg.DlssNrEnabled.value_or_default() || !cfg.DlssNrDeferredDlss.value_or_default() || rayReconstruction)
@@ -7882,6 +7908,17 @@ void EvaluateBeforeUpscale(ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Paramet
                            uint32_t gameFeature)
 {
     EvaluateInternal(cmdList, params, true, timingQueue, rayReconstruction, submissionEpoch, gameFeature);
+}
+
+// The same reads EvaluateInternal makes to place the pass: Finished Picture takes it to the present, Deferred DLSS
+// (not for Ray Reconstruction) runs its own, Run before SR puts it before the upscaler (not for Ray Reconstruction)
+bool RunsAfterUpscaleInList(bool rayReconstruction)
+{
+    const Config& cfg = *Config::Instance();
+
+    return cfg.DlssNrEnabled.value_or_default() && !FinishedPictureEffective() &&
+           !(cfg.DlssNrDeferredDlss.value_or_default() && !rayReconstruction) &&
+           !(cfg.DlssNrRunBeforeSr.value_or_default() && !rayReconstruction);
 }
 
 // The pass. Resources in, nothing read from anywhere the caller cannot see.
@@ -8415,6 +8452,7 @@ void Shutdown()
 }
 
 double UpscalerSeamUsedMs() { return g_seamUsedMs.load(std::memory_order_relaxed); }
+void NoteFinishedPresentRan() { g_presentFpRanMs.store(Util::MillisecondsNow(), std::memory_order_relaxed); }
 
 void MarkNrListSingleSubmit(ID3D12GraphicsCommandList* cmd)
 {
