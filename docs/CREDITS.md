@@ -92,6 +92,22 @@ merged as #386), whose sensor readers come from Optiscaler-Venom by LorenzoKy.
 The integration into this fork's layers, the HDR colour rework of the Adjustments, the security rework of the hardware rows
 (bounded, read-only sensor readers; the AMD CPU metrics reader removed) and the review fixes are this fork's own.
 
+## Contributions by @dacampsss (December 2026)
+
+Three more features are @dacampsss's (Daltro Augusto) work, kept on their own branches and released together from
+`main` as an unofficial build ahead of the upstream pull requests:
+
+- **GPU and CPU clocks in the FPS overlay**: the clock rows sit on the hardware rows of [PR #368](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/pull/368)
+  whose sensor readers come from Optiscaler-Venom by LorenzoKy. The NVML, NVAPI (public `NvAPI_GPU_GetAllClockFrequencies`),
+  ADL PMLog, HWiNFO64 and MSI Afterburner readings, the one-line labels and the bounded, read-only reader rules are
+  this fork's own.
+- **FPS smoothing**: DeJitter (the FPS limiter's wait follows the median of recent game frames) and the experimental
+  post-render buffer (`OptiScaler/smoothing/`, `OptiScaler/low_latency/low_latency_tech/dejitter_*.h`). Both are
+  written here from the standard jitter-buffer and deadline method; no third-party code is used. The arbitration
+  between them, low latency and frame generation, the frame-budget guard and the host tests are this fork's own.
+- **Fake HDR** (the SDR look pass above): running it on D3D12, D3D11, the D3D11-on-D3D12 and Vulkan-on-D3D12 bridges,
+  on native Optical F5Low, and in display space for linear game images is this fork's integration work.
+
 ## Inter font
 
 The menu's Modern style uses [Inter](https://github.com/rsms/inter) by Rasmus Andersson and the Inter Project
