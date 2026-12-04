@@ -4,7 +4,9 @@
 # Tests that make a device use WARP (no GPU on the runner). Run ./tools/run_host_tests.ps1 -All to
 # see which other tests already pass and can be added.
 
+baba_sharpen_gpu
 deferred_module_scan_smoke
+di_filter_smoke
 drs_caller_rule_smoke
 dxvk_output_order_smoke
 exe_tls_callbacks_smoke
@@ -44,10 +46,12 @@ nr_exposure_found_blend_smoke
 nr_exposure_match_smoke
 nr_exposure_meter_smoke
 nr_exposure_scan_record_smoke
+nr_exposure_scan_gate_smoke
 nr_exposure_scan_shape_smoke
 nr_exposure_state_smoke
 nr_finished_gate_smoke
 nr_finished_queue_smoke
+nr_finished_dx11_rules_smoke
 nr_finished_vk_rules_smoke
 nr_follow_game_smoke
 nr_game_scale_smoke
@@ -100,6 +104,7 @@ relative_path_rule_smoke
 retired_features_smoke
 sdr_to_hdr_plan_smoke
 sdr_to_hdr_rules_smoke
+sharpen_deferred_barriers_gpu
 status_page_rules_smoke
 swapchain_create_rule_smoke
 ue_low_latency_input_smoke

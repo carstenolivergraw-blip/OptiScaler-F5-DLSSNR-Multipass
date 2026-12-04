@@ -50,6 +50,7 @@ inline constexpr std::string_view kKeptKeys[] = {
     // reuse
     "VitEvery",
     "VitEveryPlain",
+    "VitReuseCopyFp8",
     "DetailReuse",
     "DetailReuseSteady",
     "DetailReuseFill",
@@ -178,11 +179,15 @@ inline constexpr std::string_view kKeptKeys[] = {
     "NativeDepthOffsetY",
     "NativeMotionProfile",
     "NativeMotionProfileCustom",
+    "NativeMotionFill",
     "NativeUpscalerPass",
     "NativeLowLatencyBoost",
     "NativeLowLatencyDxvkGameThread",
     // the game's: edge compression, laid out for its picture
     "SpatialCompression",
+    "SpatialSmoothCurve",
+    "SpatialAutoAdjustCenter",
+    "SpatialAreaPacking",
     "SpatialCenterX",
     "SpatialCenterY",
     "SpatialWorkX",
