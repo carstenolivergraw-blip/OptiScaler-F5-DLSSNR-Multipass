@@ -141,6 +141,10 @@ void RenderBridgeNeeded(::Config* config, uint32_t fgOutput);
 // toast per session points to the Optical F5Low page. [Menu] F5LowHint=false silences it.
 void UpdateF5LowHint(::Config* config);
 
+// The NR profile key: loads the profile after the one loaded last (OptiScaler\NRProfiles, in name order, wrapping round).
+// Returns the profile's name, or a short reason when none could be loaded.
+std::string LoadNextProfile(::Config* config, bool& ok);
+
 // Once per frame: one toast per session when the game draws several views into one picture (a multi-monitor layout) and NR
 // stood down for it, pointing to where the view is picked (Neural Rendering > Input).
 void UpdateMultiViewHint(::Config* config);

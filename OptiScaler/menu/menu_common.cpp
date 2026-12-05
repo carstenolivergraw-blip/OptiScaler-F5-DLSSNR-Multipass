@@ -255,6 +255,7 @@ static float lastMenuScale = 0.0f;
 static CustomOptional<uint32_t> comboPreset { 0 };
 static int lastKey = 0;
 static bool inputDlssNr = false;
+static bool inputNrProfile = false;
 static bool inputHdrCompare = false;
 static bool capturingKey = false;
 
@@ -395,6 +396,8 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
                       "Menu key pressed, will be switching FPS mode");
         CheckShortcut(config->DlssNrToggleKey.value_or_default(), inputDlssNr,
                       "Neural Rendering key pressed, will be toggling the pass");
+        CheckShortcut(config->DlssNrProfileKey.value_or_default(), inputNrProfile,
+                      "NR profile key pressed, will be loading the next profile");
         CheckShortcut(config->HdrCompareKey.value_or_default(), inputHdrCompare,
                       "HDR compare key pressed, will be flipping Convert");
     }
@@ -1981,6 +1984,19 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
             ImGuiToast toast { ImGuiToastType::Info, 2000 };
             toast.setTitle("DLSS Neural Rendering");
             toast.setContent(config->DlssNrEnabled.value_or_default() ? "On" : "Off");
+            ImGui::InsertNotification(toast);
+        }
+
+        if (inputNrProfile)
+        {
+            inputNrProfile = false;
+            bool ok = false;
+            const std::string name = DlssNr::LoadNextProfile(config, ok);
+            LOG_INFO("NR profile key: {}", name);
+
+            ImGuiToast toast { ok ? ImGuiToastType::Info : ImGuiToastType::Warning, 2000 };
+            toast.setTitle("NR Profile");
+            toast.setContent("%s", name.c_str());
             ImGui::InsertNotification(toast);
         }
 
@@ -9886,6 +9902,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         static auto fgEnable = Keybind("Frame Generation", 13);
         static auto dlssNrToggle = Keybind("Neural Rendering", 14);
         static auto hdrCompare = Keybind("HDR compare", 15);
+        static auto nrProfile = Keybind("Next NR profile", 16);
 
         menu.Render(config->ShortcutKey);
         fpsOverlay.Render(config->FpsShortcutKey);
@@ -9893,6 +9910,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         fgEnable.Render(config->FGShortcutKey);
         dlssNrToggle.Render(config->DlssNrToggleKey);
         hdrCompare.Render(config->HdrCompareKey);
+        nrProfile.Render(config->DlssNrProfileKey);
     }
 }
 

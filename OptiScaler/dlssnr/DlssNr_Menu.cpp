@@ -6460,6 +6460,44 @@ static void RenderPostAdjustSection(Config* config)
         "adjustments, like the LUTs, reach up to paper white; anything brighter is graded as paper white.");
 }
 
+// The NR profile key ([DlssNr] ProfileKey): the profile after the one this key loaded last, in the folder's name order,
+// wrapping round (the first one after a start). Loaded as the Load button does.
+std::string LoadNextProfile(::Config* config, bool& ok)
+{
+    static std::string last;
+    ok = false;
+
+    const std::vector<ProfileEntry> profiles = ScanProfileFolder();
+    if (profiles.empty())
+        return "No profiles in OptiScaler\\NRProfiles";
+
+    size_t index = 0;
+    for (size_t i = 0; i < profiles.size(); ++i)
+    {
+        if (DlssNrProfiles::EqualNoCase(profiles[i].name, last))
+        {
+            index = (i + 1) % profiles.size();
+            break;
+        }
+    }
+
+    const ProfileEntry& pick = profiles[index];
+    const bool finishedBefore = config->DlssNrFinishedPicture.value_or_default();
+    std::string error;
+    std::string lutNote;
+
+    if (!config->LoadDlssNrProfile(pick.path, error, lutNote))
+        return "Could not load " + pick.name + ": " + error;
+
+    if (finishedBefore && !config->DlssNrFinishedPicture.value_or_default())
+        RetryNr();
+    DlssNr::ExposureScan::LoadAnchors(config->DlssNrScanAnchors.value_or_default());
+
+    last = pick.name;
+    ok = true;
+    return lutNote.empty() ? pick.name : pick.name + " (" + lutNote + ")";
+}
+
 void RenderF5LutCard(Config* config, float menuResScale)
 {
     // Its own page, so the card starts open.

@@ -1358,6 +1358,7 @@ void Config::ReadDlssNr()
                                           ? std::clamp(DlssNrDetailReuseSigmaFloor.value(), 0.0f, 1.0f)
                                           : 0.01f;
     DlssNrToggleKey.set_from_config(readInt("DlssNr", "ToggleKey"));
+    DlssNrProfileKey.set_from_config(readInt("DlssNr", "ProfileKey"));
     DlssNrTransferStrength.set_from_config(readFloat("DlssNr", "TransferStrength"));
     DlssNrColourStrength.set_from_config(readFloat("DlssNr", "ColourStrength"));
     DlssNrReplaceDetailStrength.set_from_config(readFloat("DlssNr", "ReplaceDetailStrength"));
@@ -1665,6 +1666,8 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
     {
         auto toggle = c.DlssNrToggleKey.value_for_config();
         out.SetValue("DlssNr", "ToggleKey", GetIntValue(toggle, toggle > 0).c_str());
+        auto profileKey = c.DlssNrProfileKey.value_for_config();
+        out.SetValue("DlssNr", "ProfileKey", GetIntValue(profileKey, profileKey > 0).c_str());
     }
     out.SetValue("DlssNr", "TransferStrength",
                  GetFloatValue(c.DlssNrTransferStrength.value_for_config()).c_str());

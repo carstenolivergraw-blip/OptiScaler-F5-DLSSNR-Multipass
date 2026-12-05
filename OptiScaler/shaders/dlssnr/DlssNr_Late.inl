@@ -732,6 +732,74 @@ static FinishedPick SelectFinishedInput(ID3D12CommandQueue* queue, const D3D12_R
 
 // The caller holds g_nrMutex. Handoff callers read all swapchain metadata before entering
 // this lock: Streamline can hold its own lock while submitting commands that take g_nrMutex.
+// Sharpening after NR on the finished picture: its own RCAS (the upscaler's belongs to a feature that is not here) and
+// a scratch the result is written to. A frame that cannot sharpen is left as NR made it.
+static std::unique_ptr<RCAS_Dx12> g_finishedRcas;
+static Late::ComPtr<ID3D12Resource> g_finishedSharpOut;
+
+static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, ID3D12Resource* motion,
+                                   ID3D12Resource* depth, const DlssNrFrameInfo& frame, const D3D12_RESOURCE_DESC& desc,
+                                   bool hdr)
+{
+    if (cmd == nullptr || picture == nullptr || motion == nullptr)
+        return;
+
+    if (!g_finishedRcas)
+        g_finishedRcas = std::make_unique<RCAS_Dx12>("RCAS finished picture", Late::device.Get());
+    if (!g_finishedRcas || !g_finishedRcas->IsInit())
+        return;
+
+    if (g_finishedSharpOut && (g_finishedSharpOut->GetDesc().Width != desc.Width ||
+                               g_finishedSharpOut->GetDesc().Height != desc.Height ||
+                               g_finishedSharpOut->GetDesc().Format != desc.Format))
+        g_finishedSharpOut.Reset();
+    if (!g_finishedSharpOut)
+        g_finishedSharpOut.Attach(CreateScratch(Late::device.Get(), desc.Format, (unsigned) desc.Width, desc.Height));
+    if (!g_finishedSharpOut ||
+        !g_finishedRcas->CreateBufferResource(Late::device.Get(), picture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))
+    {
+        static bool said = false;
+        if (!std::exchange(said, true))
+            LOG_INFO("Sharpening after NR on the finished picture: its buffers could not be made, the picture is left "
+                     "as NR made it");
+        return;
+    }
+
+    RcasConstants constants {};
+    constants.Sharpness = Config::Instance()->Sharpness.value_or_default();
+    constants.MvScaleX = frame.MvScaleX;
+    constants.MvScaleY = frame.MvScaleY;
+    constants.DepthIsLinear = false;
+    constants.DepthIsReversed = frame.DepthInverted;
+    constants.CameraNear = Config::Instance()->FsrCameraNear.value_or_default();
+    constants.CameraFar = Config::Instance()->FsrCameraFar.value_or_default();
+    constants.IsHdr = hdr;
+
+    // NR's result into the sharpening's input
+    g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
+    Barrier(cmd, picture, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    cmd->CopyResource(g_finishedRcas->Buffer(), picture);
+    g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+    if (g_finishedRcas->Dispatch(cmd, g_finishedRcas->Buffer(), motion, constants, g_finishedSharpOut.Get(), depth))
+    {
+        // The sharpened picture back into the swapchain image
+        Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        cmd->CopyResource(picture, g_finishedSharpOut.Get());
+        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+        Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+        static bool said = false;
+        if (!std::exchange(said, true))
+            LOG_INFO("Sharpening after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
+    }
+    else
+    {
+        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+    }
+}
+
 static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queue, DXGI_COLOR_SPACE_TYPE colorSpace,
                                bool gameFrameHandoff, const D3D12_RESOURCE_DESC& desc, uint64_t snapshot)
 {
@@ -996,6 +1064,15 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
             RecordPqEncode(cmd, slot.linear.Get(), color.Get(), D3D12_RESOURCE_STATE_PRESENT, slot.encoded.Get(),
                            conversion, true);
         }
+        // Sharpening after Neural Rendering on the finished picture ([Sharpness] AfterNeuralRendering with [CAS]
+        // Enabled): the shader picked on the Image page (RCAS, depth aware, Neural) runs on NR's result, which the
+        // pass left in the picture (PRESENT). The picture is read through a copy and written back from a scratch, as
+        // a swapchain image may not allow unordered access. Not on the PQ path (the picture is encoded again there).
+        if (!pq && colorReady && g_nr.successfulDispatches > before &&
+            Config::Instance()->DlssNrApplyModel.value_or_default() &&
+            Config::Instance()->SharpenAfterNr.value_or_default() &&
+            Config::Instance()->RcasEnabled.value_or_default())
+            SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb);
         Barrier(cmd, slot.motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         if (slot.depth) Barrier(cmd, slot.depth.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     }

@@ -203,6 +203,7 @@ inline constexpr std::string_view kLeftOutKeys[] = {
     // the player's own
     "Enabled",
     "ToggleKey",
+    "ProfileKey",
     "DisplayPaperWhiteNits",
     // the rig's, not the look: which view of a multi-monitor layout NR works on
     "MultiViewScreens",
