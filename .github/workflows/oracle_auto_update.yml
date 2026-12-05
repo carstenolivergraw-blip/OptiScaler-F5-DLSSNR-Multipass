@@ -92,7 +92,7 @@ jobs:
         $version = "v$majorVersion.$minorVersion.$hotfixVersion-pre$buildVersion"
         
         # Get the current date in a specific format (e.g., YYYYMMDD)
-        $date = Get-Date -Format "yyyyMMdd"
+        $date = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Date).ToUniversalTime(), "W. Europe Standard Time").ToString("yyyy-MM-dd_HH-mm")
         
         # Construct the output filename with version and date
         $outputFileName = "OptiScaler_${version}_Oracle_FakeHDR_auto_${date}"
