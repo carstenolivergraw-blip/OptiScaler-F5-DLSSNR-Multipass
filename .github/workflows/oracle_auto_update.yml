@@ -1,0 +1,160 @@
+# Weekly (and on demand): takes dacampsss' newest main, puts this repository's own changes from the oracle-fakehdr
+# branch on top (Intrinsic 4K-Oracle, profile keys, sharpening after NR, this CI) and builds it.
+# Nothing new upstream: stops quietly. A conflict: the run fails red and nothing is built or pushed.
+name: Auto-Update Oracle + Fake HDR
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SOLUTION_FILE_PATH: .
+  BUILD_CONFIGURATION: Release
+  UPSTREAM: https://github.com/dacampsss/OptiScaler-F5-DLSSNR-Multipass.git
+
+jobs:
+  update:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: oracle-fakehdr
+        fetch-depth: 0
+        submodules: 'true'
+
+    - name: Put our changes on dacampsss' newest main
+      id: merge
+      shell: bash
+      run: |
+        git config user.name "oracle-auto-update"
+        git config user.email "actions@users.noreply.github.com"
+        git remote add upstream "$UPSTREAM"
+        git fetch --no-tags upstream main
+        base=$(tr -d '[:space:]' < .github/oracle-base.txt)
+        new=$(git rev-parse upstream/main)
+        echo "Our base: $base / upstream now: $new"
+        if [ "$base" = "$new" ]; then
+          echo "Nothing new upstream."
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        git checkout -B oracle-auto "$new"
+        if ! git cherry-pick "$base..origin/oracle-fakehdr"; then
+          echo "::error::Unsere Aenderungen passen nicht automatisch auf die neue dacampsss-Version (Konflikt). Es wurde nichts gebaut."
+          git cherry-pick --abort || true
+          exit 1
+        fi
+        echo "$new" > .github/oracle-base.txt
+        git commit -am "Auto-update: base $new" || true
+        git submodule update --init --recursive
+        echo "skip=false" >> "$GITHUB_OUTPUT"
+
+    - if: steps.merge.outputs.skip != 'true'
+      name: Extract Version
+      id: get_version
+      working-directory: ${{ github.workspace }}
+      shell: powershell
+      run: |
+        # Ensure the file exists before proceeding
+        $resourceFile = ".\OptiScaler\resource.h"
+        if (-Not (Test-Path $resourceFile)) {
+            Write-Error "File not found: $resourceFile"
+            exit 1
+        }
+        
+        # Helper function to extract the first matching line for a version component
+        function Get-Version-Component {
+            param (
+                [string]$pattern,
+                [string]$replacement
+            )
+            # Use Select-String and take only the first match
+            $line = Get-Content $resourceFile | Select-String -Pattern $pattern | Select-Object -First 1
+            if ($line) {
+                return ($line.Line -replace $replacement).Trim()
+            } else {
+                Write-Error "Pattern not found: $pattern"
+                exit 1
+            }
+        }
+        
+        # Extract version components (only the first match for each pattern)
+        $majorVersion = Get-Version-Component 'VER_MAJOR_VERSION' '#define VER_MAJOR_VERSION\s+'
+        $minorVersion = Get-Version-Component 'VER_MINOR_VERSION' '#define VER_MINOR_VERSION\s+'
+        $hotfixVersion = Get-Version-Component 'VER_HOTFIX_VERSION' '#define VER_HOTFIX_VERSION\s+'
+        $buildVersion = Get-Version-Component 'VER_BUILD_NUMBER' '#define VER_BUILD_NUMBER\s+'
+        
+        # Merge into a single version string
+        $version = "v$majorVersion.$minorVersion.$hotfixVersion-pre$buildVersion"
+        
+        # Get the current date in a specific format (e.g., YYYYMMDD)
+        $date = Get-Date -Format "yyyyMMdd"
+        
+        # Construct the output filename with version and date
+        $outputFileName = "OptiScaler_${version}_Oracle_FakeHDR_auto_${date}"
+        
+        # Output the generated filename
+        Write-Output "Generated Filename: $outputFileName"
+        
+        # Write outputs to GITHUB_OUTPUT
+        "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+        "filename=$outputFileName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+        
+      continue-on-error: false
+      
+    - if: steps.merge.outputs.skip != 'true'
+      name: Debug Outputs
+      run: |
+        echo "Version: ${{ steps.get_version.outputs.version }}"
+        echo "Filename: ${{ steps.get_version.outputs.filename }}"
+        
+    - if: steps.merge.outputs.skip != 'true'
+      name: Rebuild NR spatial shader blobs
+      shell: cmd
+      run: call OptiScaler\shaders\dlssnr\precompile\build_spatial.bat
+
+    - if: steps.merge.outputs.skip != 'true'
+      name: Rebuild Superior Scaling and Oracle shader blobs
+      shell: powershell
+      run: |
+        ./tools/compile_nr_interpass.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        ./tools/compile_superior_vk.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - if: steps.merge.outputs.skip != 'true'
+      name: Add MSBuild to PATH
+      uses: microsoft/setup-msbuild@v2
+
+    - if: steps.merge.outputs.skip != 'true'
+      name: Build
+      working-directory: ${{env.GITHUB_WORKSPACE}}
+      # Add additional options to the MSBuild command line here (like platform or verbosity level).
+      # See https://docs.microsoft.com/visualstudio/msbuild/msbuild-command-line-reference
+      run: msbuild /m /p:Configuration=${{env.BUILD_CONFIGURATION}} ${{env.SOLUTION_FILE_PATH}} /verbosity:minimal
+      
+    - if: steps.merge.outputs.skip != 'true'
+      name: Compress the artifact 
+      run: |
+        $zipName = "${{ steps.get_version.outputs.filename }}.7z"
+        7z a -r ${{ github.workspace }}\$zipName ${{ github.workspace }}\x64\Release\a\*.*
+
+      continue-on-error: false
+        
+    - if: steps.merge.outputs.skip != 'true'
+      uses: actions/upload-artifact@v7.0.0
+      with:
+        name: '${{ steps.get_version.outputs.filename }}'
+        path: '${{ github.workspace }}\${{ steps.get_version.outputs.filename }}.7z'
+        archive: false
+        compression-level: 0
+        if-no-files-found: error
+
+    - if: steps.merge.outputs.skip != 'true'
+      name: Keep the updated branch
+      shell: bash
+      run: git push --force origin oracle-auto
