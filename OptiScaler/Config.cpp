@@ -1359,6 +1359,12 @@ void Config::ReadDlssNr()
                                           : 0.01f;
     DlssNrToggleKey.set_from_config(readInt("DlssNr", "ToggleKey"));
     DlssNrProfileKey.set_from_config(readInt("DlssNr", "ProfileKey"));
+    DlssNrProfileBackKey.set_from_config(readInt("DlssNr", "ProfileBackKey"));
+    DlssNrDayNightAuto.set_from_config(readBool("DlssNr", "DayNightAuto"));
+    DlssNrDayNightDayProfile.set_from_config(readString("DlssNr", "DayNightDayProfile"));
+    DlssNrDayNightNightProfile.set_from_config(readString("DlssNr", "DayNightNightProfile"));
+    DlssNrDayNightThreshold.set_from_config(readFloat("DlssNr", "DayNightThreshold"));
+    DlssNrDayNightHoldSeconds.set_from_config(readFloat("DlssNr", "DayNightHoldSeconds"));
     DlssNrTransferStrength.set_from_config(readFloat("DlssNr", "TransferStrength"));
     DlssNrColourStrength.set_from_config(readFloat("DlssNr", "ColourStrength"));
     DlssNrReplaceDetailStrength.set_from_config(readFloat("DlssNr", "ReplaceDetailStrength"));
@@ -1577,6 +1583,10 @@ void Config::ReadDlssNr()
     DlssNrDisplayPaperWhiteNits.set_from_config(readFloat("DlssNr", "DisplayPaperWhiteNits"));
     DlssNrLutFile.set_from_config(readString("DlssNr", "LutFile"));
     DlssNrLutStrength.set_from_config(readFloat("DlssNr", "LutStrength"));
+    DlssNrFilmGrain.set_from_config(readFloat("DlssNr", "FilmGrain"));
+    if (DlssNrFilmGrain.has_value() && (!std::isfinite(DlssNrFilmGrain.value()) || DlssNrFilmGrain.value() < 0.0f ||
+                                        DlssNrFilmGrain.value() > 0.25f))
+        DlssNrFilmGrain = std::isfinite(DlssNrFilmGrain.value()) ? std::clamp(DlssNrFilmGrain.value(), 0.0f, 0.25f) : 0.0f;
     if (DlssNrLutStrength.has_value() && (!std::isfinite(DlssNrLutStrength.value()) ||
                                           DlssNrLutStrength.value() < 0.0f || DlssNrLutStrength.value() > 1.0f))
         DlssNrLutStrength =
@@ -1668,6 +1678,15 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "ToggleKey", GetIntValue(toggle, toggle > 0).c_str());
         auto profileKey = c.DlssNrProfileKey.value_for_config();
         out.SetValue("DlssNr", "ProfileKey", GetIntValue(profileKey, profileKey > 0).c_str());
+        auto profileBackKey = c.DlssNrProfileBackKey.value_for_config();
+        out.SetValue("DlssNr", "ProfileBackKey", GetIntValue(profileBackKey, profileBackKey > 0).c_str());
+        out.SetValue("DlssNr", "DayNightAuto", GetBoolValue(c.DlssNrDayNightAuto.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DayNightDayProfile", c.DlssNrDayNightDayProfile.value_for_config_or("auto").c_str());
+        out.SetValue("DlssNr", "DayNightNightProfile",
+                     c.DlssNrDayNightNightProfile.value_for_config_or("auto").c_str());
+        out.SetValue("DlssNr", "DayNightThreshold", GetFloatValue(c.DlssNrDayNightThreshold.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DayNightHoldSeconds",
+                     GetFloatValue(c.DlssNrDayNightHoldSeconds.value_for_config()).c_str());
     }
     out.SetValue("DlssNr", "TransferStrength",
                  GetFloatValue(c.DlssNrTransferStrength.value_for_config()).c_str());
@@ -1911,6 +1930,7 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
                  GetFloatValue(c.DlssNrDisplayPaperWhiteNits.value_for_config()).c_str());
     out.SetValue("DlssNr", "LutFile", c.DlssNrLutFile.value_for_config_or("").c_str());
     out.SetValue("DlssNr", "LutStrength", GetFloatValue(c.DlssNrLutStrength.value_for_config()).c_str());
+    out.SetValue("DlssNr", "FilmGrain", GetFloatValue(c.DlssNrFilmGrain.value_for_config()).c_str());
     // One literal line per key (not a loop): tests/nr_profiles_smoke.cpp finds the keys SaveIni writes by these names.
     out.SetValue("DlssNr", "PostLutFile1", c.DlssNrPostLutFile[0].value_for_config_or("").c_str());
     out.SetValue("DlssNr", "PostLutStrength1", GetFloatValue(c.DlssNrPostLutStrength[0].value_for_config()).c_str());
@@ -2228,6 +2248,7 @@ size_t Config::ApplyDlssNrSection(const DlssNrProfiles::Section& section)
         NR_PROFILE_FIELD("InputStyleFacesOnly", DlssNrInputStyleFacesOnly),
         NR_PROFILE_FIELD("LutFile", DlssNrLutFile),
         NR_PROFILE_FIELD("LutStrength", DlssNrLutStrength),
+        NR_PROFILE_FIELD("FilmGrain", DlssNrFilmGrain),
         NR_PROFILE_FIELD("PostLutFile1", DlssNrPostLutFile[0]),
         NR_PROFILE_FIELD("PostLutStrength1", DlssNrPostLutStrength[0]),
         NR_PROFILE_FIELD("PostLutFile2", DlssNrPostLutFile[1]),

@@ -739,9 +739,9 @@ static Late::ComPtr<ID3D12Resource> g_finishedSharpOut;
 
 static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, ID3D12Resource* motion,
                                    ID3D12Resource* depth, const DlssNrFrameInfo& frame, const D3D12_RESOURCE_DESC& desc,
-                                   bool hdr)
+                                   bool hdr, bool sharpen, float grain)
 {
-    if (cmd == nullptr || picture == nullptr || motion == nullptr)
+    if (cmd == nullptr || picture == nullptr || (sharpen && motion == nullptr) || (!sharpen && !(grain > 0.0f)))
         return;
 
     if (!g_finishedRcas)
@@ -760,39 +760,83 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
     {
         static bool said = false;
         if (!std::exchange(said, true))
-            LOG_INFO("Sharpening after NR on the finished picture: its buffers could not be made, the picture is left "
-                     "as NR made it");
+            LOG_INFO("Sharpening/film grain after NR on the finished picture: their buffers could not be made, the "
+                     "picture is left as NR made it");
         return;
     }
 
-    RcasConstants constants {};
-    constants.Sharpness = Config::Instance()->Sharpness.value_or_default();
-    constants.MvScaleX = frame.MvScaleX;
-    constants.MvScaleY = frame.MvScaleY;
-    constants.DepthIsLinear = false;
-    constants.DepthIsReversed = frame.DepthInverted;
-    constants.CameraNear = Config::Instance()->FsrCameraNear.value_or_default();
-    constants.CameraFar = Config::Instance()->FsrCameraFar.value_or_default();
-    constants.IsHdr = hdr;
-
-    // NR's result into the sharpening's input
+    // NR's result into the buffer (the first step's input)
     g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
     Barrier(cmd, picture, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
     cmd->CopyResource(g_finishedRcas->Buffer(), picture);
     g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-    if (g_finishedRcas->Dispatch(cmd, g_finishedRcas->Buffer(), motion, constants, g_finishedSharpOut.Get(), depth))
+    // Where the result is: 0 nowhere (left as it was), 1 the scratch (UNORDERED_ACCESS), 2 the buffer (UNORDERED_ACCESS)
+    int result = 0;
+
+    if (sharpen)
     {
-        // The sharpened picture back into the swapchain image
+        RcasConstants constants {};
+        constants.Sharpness = Config::Instance()->Sharpness.value_or_default();
+        constants.MvScaleX = frame.MvScaleX;
+        constants.MvScaleY = frame.MvScaleY;
+        constants.DepthIsLinear = false;
+        constants.DepthIsReversed = frame.DepthInverted;
+        constants.CameraNear = Config::Instance()->FsrCameraNear.value_or_default();
+        constants.CameraFar = Config::Instance()->FsrCameraFar.value_or_default();
+        constants.IsHdr = hdr;
+
+        if (g_finishedRcas->Dispatch(cmd, g_finishedRcas->Buffer(), motion, constants, g_finishedSharpOut.Get(), depth))
+        {
+            result = 1;
+            static bool said = false;
+            if (!std::exchange(said, true))
+                LOG_INFO("Sharpening after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
+        }
+    }
+
+    if (grain > 0.0f)
+    {
+        bool ran = false;
+        if (result == 1)
+        {
+            // The sharpened scratch in, the buffer out
+            Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            ran = g_finishedRcas->DispatchGrain(cmd, g_finishedSharpOut.Get(), g_finishedRcas->Buffer(), grain, hdr);
+            Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            if (ran)
+                result = 2;
+        }
+        else
+        {
+            ran = g_finishedRcas->DispatchGrain(cmd, g_finishedRcas->Buffer(), g_finishedSharpOut.Get(), grain, hdr);
+            if (ran)
+                result = 1;
+        }
+
+        static bool said = false;
+        if (ran && !std::exchange(said, true))
+            LOG_INFO("Film grain on the finished picture: running ({:.3f})", grain);
+    }
+
+    if (result == 1)
+    {
         Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         cmd->CopyResource(picture, g_finishedSharpOut.Get());
         Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
         Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
-        static bool said = false;
-        if (!std::exchange(said, true))
-            LOG_INFO("Sharpening after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
+    }
+    else if (result == 2)
+    {
+        g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        cmd->CopyResource(picture, g_finishedRcas->Buffer());
+        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+        g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     else
     {
@@ -1068,11 +1112,16 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
         // Enabled): the shader picked on the Image page (RCAS, depth aware, Neural) runs on NR's result, which the
         // pass left in the picture (PRESENT). The picture is read through a copy and written back from a scratch, as
         // a swapchain image may not allow unordered access. Not on the PQ path (the picture is encoded again there).
+        // Film grain ([DlssNr] FilmGrain) runs after it, on the same terms.
         if (!pq && colorReady && g_nr.successfulDispatches > before &&
-            Config::Instance()->DlssNrApplyModel.value_or_default() &&
-            Config::Instance()->SharpenAfterNr.value_or_default() &&
-            Config::Instance()->RcasEnabled.value_or_default())
-            SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb);
+            Config::Instance()->DlssNrApplyModel.value_or_default())
+        {
+            const bool sharpen = Config::Instance()->SharpenAfterNr.value_or_default() &&
+                                 Config::Instance()->RcasEnabled.value_or_default();
+            const float grain = Config::Instance()->DlssNrFilmGrain.value_or_default();
+            if (sharpen || grain > 0.0f)
+                SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb, sharpen, grain);
+        }
         Barrier(cmd, slot.motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         if (slot.depth) Barrier(cmd, slot.depth.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     }

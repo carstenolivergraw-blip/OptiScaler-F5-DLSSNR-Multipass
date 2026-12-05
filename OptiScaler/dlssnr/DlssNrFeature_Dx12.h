@@ -143,7 +143,14 @@ void UpdateF5LowHint(::Config* config);
 
 // The NR profile key: loads the profile after the one loaded last (OptiScaler\NRProfiles, in name order, wrapping round).
 // Returns the profile's name, or a short reason when none could be loaded.
-std::string LoadNextProfile(::Config* config, bool& ok);
+std::string LoadNextProfile(::Config* config, bool& ok, int step = 1);
+// Loads the NR profile with this name (the automatic day and night switch). Empty: loaded; else the reason it was not.
+std::string LoadProfileByName(::Config* config, const std::string& name);
+// The scene's exposure the day and night switch goes by (DlssNr_Dx12.cpp); 0 while there is none.
+float DayNightExposure();
+// Once per frame, with [DlssNr] DayNightAuto on: loads the day or the night profile when the scene turned day or
+// night and stayed so for DayNightHoldSeconds. Empty when nothing was switched; else what to show in a toast.
+std::string DayNightTick(::Config* config);
 
 // Once per frame: one toast per session when the game draws several views into one picture (a multi-monitor layout) and NR
 // stood down for it, pointing to where the view is picked (Neural Rendering > Input).

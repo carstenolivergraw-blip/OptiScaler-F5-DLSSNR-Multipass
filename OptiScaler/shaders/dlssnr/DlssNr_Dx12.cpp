@@ -7337,6 +7337,17 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
 
 namespace DlssNr
 {
+// The scene's exposure for the automatic day and night switch: the game's when it hands one over, else NR's own
+// metered one (both from the CPU readbacks a few frames behind). Bigger = a darker scene. 0 while there is no reading.
+float DayNightExposure()
+{
+    if (g_nr.gameExposure > 1e-8f && std::isfinite(g_nr.gameExposure))
+        return g_nr.gameExposure;
+    if (g_nr.autoExposureValue > 1e-8f && std::isfinite(g_nr.autoExposureValue))
+        return g_nr.autoExposureValue;
+    return 0.0f;
+}
+
 namespace Late { bool CaptureResidual(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*, float, bool); }
 
 // Depth of ScopedNrInList on this thread.

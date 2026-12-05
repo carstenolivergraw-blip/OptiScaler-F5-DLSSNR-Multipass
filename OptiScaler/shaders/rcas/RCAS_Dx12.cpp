@@ -9,6 +9,9 @@
 
 #include <Config.h>
 
+#include <algorithm>
+#include <wrl/client.h>
+
 bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
                              ID3D12Resource* InMotionVectors, RcasConstants InConstants, ID3D12Resource* OutResource,
                              FrameDescriptorHeap& currentHeap)
@@ -139,6 +142,109 @@ bool RCAS_Dx12::DispatchBaba(ID3D12GraphicsCommandList* InCmdList, ID3D12Resourc
     UINT dispatchHeight = (constants.OutputHeight + 15) / 16;
     InCmdList->Dispatch(dispatchWidth, dispatchHeight, 1);
 
+    return true;
+}
+
+// Fine film grain: a per-pixel, per-frame hash (triangular noise, -1..1), strongest in the midtones and kept faint in
+// the shadows and highlights. SDR adds it to the encoded value; HDR (linear scRGB) scales the colour by it.
+static const char* kGrainCode = R"(
+Texture2D<float4> Src : register(t0);
+RWTexture2D<float4> Dst : register(u0);
+cbuffer Params : register(b0)
+{
+    uint W;
+    uint H;
+    float Amount;
+    uint Frame;
+    uint IsHdr;
+    uint Pad0;
+    uint Pad1;
+    uint Pad2;
+};
+uint Hash(uint x)
+{
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H)
+        return;
+    float4 c = Src.Load(int3(id.xy, 0));
+    uint h = Hash(id.x * 1973u + Hash(id.y * 9277u + Frame * 26699u));
+    uint h2 = Hash(h ^ 0x9e3779b9u);
+    float n = (float(h & 0xffffu) + float(h2 & 0xffffu)) / 65535.0 - 1.0;
+    float luma = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+    float l = IsHdr != 0 ? saturate(luma / (luma + 0.6)) : saturate(luma);
+    float w = 0.3 + 0.7 * saturate(4.0 * l * (1.0 - l));
+    float g = n * Amount * w;
+    float3 o = IsHdr != 0 ? c.rgb * (1.0 + 2.0 * g) : c.rgb + g;
+    Dst[id.xy] = float4(max(o, 0.0), c.a);
+}
+)";
+
+struct GrainConstants
+{
+    uint32_t W;
+    uint32_t H;
+    float Amount;
+    uint32_t Frame;
+    uint32_t IsHdr;
+    uint32_t Pad[59]; // a CBV is a whole 256 bytes
+};
+static_assert(sizeof(GrainConstants) == 256);
+
+bool RCAS_Dx12::DispatchGrain(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
+                              ID3D12Resource* OutResource, float InAmount, bool InIsHdr)
+{
+    if (!_init || _device == nullptr || InCmdList == nullptr || InResource == nullptr || OutResource == nullptr ||
+        _grainFailed)
+        return false;
+
+    if (_pipelineStateGrain == nullptr)
+    {
+        Microsoft::WRL::ComPtr<ID3DBlob> blob;
+        blob.Attach(CompileShader(kGrainCode, "CSMain", "cs_5_0"));
+        if (!blob || !CreateComputeShader(_device, _rootSignature, &_pipelineStateGrain, blob.Get(), {}))
+        {
+            LOG_ERROR("[{0}] Film grain: its shader could not be made, no grain", _name);
+            _grainFailed = true;
+            _pipelineStateGrain = nullptr;
+            return false;
+        }
+    }
+
+    _counter++;
+    _counter = _counter % RCAS_NUM_OF_HEAPS;
+    FrameDescriptorHeap& currentHeap = _frameHeaps[_counter];
+
+    // All three inputs of the shared root signature get a view, the grain reads only the first
+    CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(1));
+    CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(2));
+    CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
+
+    const auto outDesc = OutResource->GetDesc();
+    GrainConstants constants {};
+    constants.W = (uint32_t) outDesc.Width;
+    constants.H = outDesc.Height;
+    constants.Amount = std::clamp(InAmount, 0.0f, 0.25f);
+    constants.Frame = ++_grainFrame;
+    constants.IsHdr = InIsHdr ? 1u : 0u;
+
+    if (!CreateConstantsBuffer(_device, currentHeap, constants, currentHeap.GetCbvCPU(0)))
+    {
+        LOG_ERROR("[{0}] Film grain: failed to create a constants buffer", _name);
+        return false;
+    }
+
+    ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
+    InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
+    InCmdList->SetComputeRootSignature(_rootSignature);
+    InCmdList->SetPipelineState(_pipelineStateGrain);
+    InCmdList->SetComputeRootDescriptorTable(0, currentHeap.GetTableGPUStart());
+    InCmdList->Dispatch((constants.W + 15) / 16, (constants.H + 15) / 16, 1);
     return true;
 }
 
@@ -279,6 +385,7 @@ RCAS_Dx12::~RCAS_Dx12()
     DeferredRelease::Release(_pipelineStateDA);
     DeferredRelease::Release(_pipelineStateDASDA);
     DeferredRelease::Release(_pipelineStateBaba);
+    DeferredRelease::Release(_pipelineStateGrain);
 
     for (int i = 0; i < RCAS_NUM_OF_HEAPS; i++)
     {

@@ -65,6 +65,7 @@
 #include <unordered_map>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
@@ -6462,21 +6463,24 @@ static void RenderPostAdjustSection(Config* config)
 
 // The NR profile key ([DlssNr] ProfileKey): the profile after the one this key loaded last, in the folder's name order,
 // wrapping round (the first one after a start). Loaded as the Load button does.
-std::string LoadNextProfile(::Config* config, bool& ok)
+static std::string g_lastProfileByKey;
+
+std::string LoadNextProfile(::Config* config, bool& ok, int step)
 {
-    static std::string last;
+    std::string& last = g_lastProfileByKey;
     ok = false;
 
     const std::vector<ProfileEntry> profiles = ScanProfileFolder();
     if (profiles.empty())
         return "No profiles in OptiScaler\\NRProfiles";
 
-    size_t index = 0;
-    for (size_t i = 0; i < profiles.size(); ++i)
+    const size_t count = profiles.size();
+    size_t index = step < 0 ? count - 1 : 0;
+    for (size_t i = 0; i < count; ++i)
     {
         if (DlssNrProfiles::EqualNoCase(profiles[i].name, last))
         {
-            index = (i + 1) % profiles.size();
+            index = step < 0 ? (i + count - 1) % count : (i + 1) % count;
             break;
         }
     }
@@ -6496,6 +6500,114 @@ std::string LoadNextProfile(::Config* config, bool& ok)
     last = pick.name;
     ok = true;
     return lutNote.empty() ? pick.name : pick.name + " (" + lutNote + ")";
+}
+
+std::string LoadProfileByName(::Config* config, const std::string& name)
+{
+    const std::vector<ProfileEntry> profiles = ScanProfileFolder();
+    for (const ProfileEntry& entry : profiles)
+    {
+        if (!DlssNrProfiles::EqualNoCase(entry.name, name))
+            continue;
+
+        const bool finishedBefore = config->DlssNrFinishedPicture.value_or_default();
+        std::string error;
+        std::string lutNote;
+        if (!config->LoadDlssNrProfile(entry.path, error, lutNote))
+            return error.empty() ? "could not load" : error;
+
+        if (finishedBefore && !config->DlssNrFinishedPicture.value_or_default())
+            RetryNr();
+        DlssNr::ExposureScan::LoadAnchors(config->DlssNrScanAnchors.value_or_default());
+        g_lastProfileByKey = entry.name;
+        return {};
+    }
+    return "no profile named " + name;
+}
+
+std::string DayNightTick(::Config* config)
+{
+    // -1 not decided yet, 0 day, 1 night
+    static int s_state = -1;
+    static int s_pending = -1;
+    static float s_lo = 0.0f, s_hi = 0.0f;
+    static bool s_seen = false;
+    static std::chrono::steady_clock::time_point s_pendingSince {};
+    static std::chrono::steady_clock::time_point s_lastSwitch {};
+
+    if (!config->DlssNrDayNightAuto.value_or_default() || !config->DlssNrEnabled.value_or_default())
+    {
+        s_state = -1;
+        s_pending = -1;
+        return {};
+    }
+
+    const float exposure = DayNightExposure();
+    if (!(exposure > 1e-8f) || !std::isfinite(exposure))
+        return {};
+
+    const float ev = std::log2(exposure);
+    if (!s_seen)
+    {
+        s_lo = s_hi = ev;
+        s_seen = true;
+    }
+    s_lo = std::min(s_lo, ev);
+    s_hi = std::max(s_hi, ev);
+
+    float border = 0.0f;
+    const float set = config->DlssNrDayNightThreshold.value_or_default();
+    if (set > 0.0f && std::isfinite(set))
+        border = std::log2(set);
+    else if (s_hi - s_lo >= 2.0f)
+        border = 0.5f * (s_lo + s_hi);
+    else
+        return {}; // still learning what this game's day and night look like
+
+    // Half an EV either side, so a scene right at the border does not flip back and forth
+    constexpr float kHysteresis = 0.5f;
+    int want = s_state;
+    if (ev > border + kHysteresis)
+        want = 1;
+    else if (ev < border - kHysteresis)
+        want = 0;
+    else if (s_state < 0)
+        want = ev > border ? 1 : 0;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (want == s_state)
+    {
+        s_pending = -1;
+        return {};
+    }
+    if (want != s_pending)
+    {
+        s_pending = want;
+        s_pendingSince = now;
+    }
+
+    const float hold = std::clamp(config->DlssNrDayNightHoldSeconds.value_or_default(), 0.0f, 600.0f);
+    // The first decision of a session waits only a moment; later ones the whole hold, and never sooner than the hold
+    // after the last switch
+    const float wait = s_state < 0 ? 2.0f : hold;
+    if (std::chrono::duration<float>(now - s_pendingSince).count() < wait)
+        return {};
+    if (s_state >= 0 && std::chrono::duration<float>(now - s_lastSwitch).count() < hold)
+        return {};
+
+    s_state = want;
+    s_pending = -1;
+    s_lastSwitch = now;
+
+    const std::string name = want == 1 ? config->DlssNrDayNightNightProfile.value_or_default()
+                                       : config->DlssNrDayNightDayProfile.value_or_default();
+    if (name.empty())
+        return {};
+
+    const std::string error = LoadProfileByName(config, name);
+    LOG_INFO("NR day/night: exposure {:.4g} (EV {:.2f}, border EV {:.2f}) -> {} {}", exposure, ev, border, name,
+             error.empty() ? "loaded" : error);
+    return error.empty() ? name : name + ": " + error;
 }
 
 void RenderF5LutCard(Config* config, float menuResScale)

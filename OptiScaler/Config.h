@@ -398,6 +398,17 @@ class Config
     CustomOptional<int> DlssNrToggleKey { UnboundKey };
     // Loads the next NR profile (OptiScaler\NRProfiles, in name order) in game. Unbound by default.
     CustomOptional<int> DlssNrProfileKey { UnboundKey };
+    // Loads the previous NR profile in game. Unbound by default.
+    CustomOptional<int> DlssNrProfileBackKey { UnboundKey };
+    // Day/night: loads DayProfile or NightProfile (OptiScaler\NRProfiles) by itself when the scene's exposure says it
+    // turned day or night, and stays there for HoldSeconds before it may switch back. Off by default.
+    // Threshold: the exposure (the game's, else NR's own metered one) from which on it is night; 0 = learn it
+    // (halfway, in EV, between the brightest and the darkest scene seen so far, once they are 2 EV apart).
+    CustomOptional<bool> DlssNrDayNightAuto { false };
+    CustomOptional<std::string> DlssNrDayNightDayProfile { "1 Tag" };
+    CustomOptional<std::string> DlssNrDayNightNightProfile { "2 Nacht" };
+    CustomOptional<float> DlssNrDayNightThreshold { 0.0f };
+    CustomOptional<float> DlssNrDayNightHoldSeconds { 20.0f };
     // HDR output: flips [HDR] Convert live (the A/B against how Windows shows the game). Unbound by default.
     CustomOptional<int> HdrCompareKey { UnboundKey };
     // The model's render preset hint: 1 Preset A (the main model), 2 Preset B (the small model, 310.9 DLLs only); 0 and
@@ -505,6 +516,9 @@ class Config
     CustomOptional<std::string> DlssNrLutFile { std::string() };
     // How much of the LUT's grade reaches the image, 0..1. Default is fully graded once a LutFile is set.
     CustomOptional<float> DlssNrLutStrength { 1.0f };
+    // Film grain on NR's finished picture (Finished Picture, not on the PQ path): 0 off .. 0.1 strong. Fine, changes
+    // every frame, strongest in the midtones. Runs after Sharpening after NR when both are on.
+    CustomOptional<float> DlssNrFilmGrain { 0.0f };
 
     // Post-NR LUT stack (memory/plans/2026-10-31-nr-lut-chain.md): up to four .cube files graded onto the picture NR
     // returns, applied in order 1..4 with their own strength each. Unlike LutFile above the model never sees this
