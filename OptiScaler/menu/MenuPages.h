@@ -22,6 +22,7 @@ enum class Page : unsigned char
     Notifications, // every toast shown so far; right after Plugins
     Status,        // what OptiScaler found and runs, for bug reports; last in the nav pane
     F5Lut,   // the LUT stack (after NR, or on the upscaler's output); shown right below the Neural Rendering group
+    Extras,  // this build's own additions in one place (cloud mode, screenshot, grain, day/night, models, Oracle)
     NrF5Low, // first under Neural Rendering: NR for a game that makes no upscaler call
     NrStatus,
     NrOptions,
@@ -50,6 +51,7 @@ inline constexpr PageInfo kPages[] = {
     { "notifications", "Notifications" },
     { "status", "Status" },
     { "f5lut", "F5LUT" },
+    { "extras", "Extras" },
     { "nr.f5low", "Optical F5Low" },
     { "nr.status", "Status & Presets" },
     { "nr.options", "NR Options" },

@@ -276,6 +276,7 @@ class MenuCommon
     static void RenderFakenvapiSettings(RenderMenuContext& ctx);
     static void RenderActiveImageSettings(RenderMenuContext& ctx);
     static void RenderF5LutSettings(RenderMenuContext& ctx);
+    static void RenderExtrasSettings(RenderMenuContext& ctx);
     static void RenderHdrOutputSettings(RenderMenuContext& ctx);
     static void RenderMagnifierSettings(RenderMenuContext& ctx);
     static void RenderQuirksSettings(RenderMenuContext& ctx);

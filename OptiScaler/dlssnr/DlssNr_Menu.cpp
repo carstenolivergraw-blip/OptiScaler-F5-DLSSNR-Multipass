@@ -6648,6 +6648,77 @@ void RenderF5LutCard(Config* config, float menuResScale)
     if (NrCard card("Adjustments##f5lutadjust", menuResScale); card.IsOpen())
         RenderPostAdjustSection(config);
 
+}
+
+void RenderExtrasCard(Config* config, float menuResScale)
+{
+    if (NrCard card("Model##extrasmodel", menuResScale); card.IsOpen())
+    {
+        static constexpr unsigned kNative[] = { 0u, 23u, 24u, 25u, 27u, 26u, 28u, 4u, 21u, 22u };
+        static constexpr const char* kNativeNames[] = {
+            "Off (NVIDIA model)",        "FP8 2xPass-in-one (RTX 40/50)", "FP8 3xPass-in-one (RTX 40/50)",
+            "INT8 Original",             "INT8 Original - Alternate",     "INT8 2xPass-in-one",
+            "INT8 2xPass-in-one - Alternate", "NVFP4 Original (RTX 50)", "NVFP4 2xPass-in-one (RTX 50)",
+            "NVFP4 3xPass-in-one (RTX 50)" };
+        const unsigned current = DlssNr::Nvfp4::Current(config->DlssNrNativeModel.value_or_default());
+        int index = 0;
+        for (int i = 0; i < IM_ARRAYSIZE(kNative); ++i)
+            if (kNative[i] == current)
+                index = i;
+        if (ImGui::Combo("wilsjo2 model##extras", &index, kNativeNames, IM_ARRAYSIZE(kNativeNames)))
+            config->DlssNrNativeModel = kNative[index];
+        HelpMarker("wilsjo2's own NR models in place of NVIDIA's (all passes). Needs the OptiScaler\\nvfp4 folder "
+                   "from his release. One that cannot run on this GPU falls back to NVIDIA's model.");
+        if (current != 0)
+        {
+            const std::string problem = DlssNr::Nvfp4::Problem();
+            if (!problem.empty())
+                ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Not running: %s", problem.c_str());
+            else if (DlssNr::Nvfp4::Running())
+                ImGui::TextDisabled("Running: %s", DlssNr::Nvfp4::ModelName(current));
+        }
+    }
+
+    if (NrCard card("Intrinsic 4K-Oracle##extrasoracle", menuResScale); card.IsOpen())
+    {
+        DeferredSlider("Stability##extras", &config->DlssNrOracleStability, 0.0f, 1.0f, 0.5f);
+        HelpMarker("Higher: calmer picture, less shimmer, more trailing on motion. Lower: the opposite. 0.5 = as built.");
+        DeferredSlider("Ghost rejection##extras", &config->DlssNrOracleGhostRejection, 0.0f, 1.0f, 0.5f);
+        HelpMarker("Higher: less ghosting behind moving things, a little more shimmer. 0.5 = as built.");
+        DeferredSlider("Sharpness##extrasoracle", &config->DlssNrSuperiorDirectSrSharpness, 0.0f, 1.0f, 0.65f);
+        DeferredSlider("Native detail##extrasoracle", &config->DlssNrSuperiorNativeDetail, 0.0f, 1.0f, 0.0f);
+    }
+
+    if (NrCard card("After Neural Rendering##extrasafter", menuResScale); card.IsOpen())
+    {
+        bool sharpen = config->SharpenAfterNr.value_or_default();
+        if (ImGui::Checkbox("Sharpen after NR##extras", &sharpen))
+            config->SharpenAfterNr = sharpen;
+        HelpMarker("Sharpens NR's finished picture again (strength: Sharpness on the Image page).");
+        bool fakeHdrAfter = config->FakeHdrAfterNr.value_or_default();
+        if (ImGui::Checkbox("Fake HDR after NR##extras", &fakeHdrAfter))
+            config->FakeHdrAfterNr = fakeHdrAfter;
+        HelpMarker("Fake HDR on NR's finished picture instead of before it (Fake HDR itself: Image page).");
+        DeferredSlider("Film grain##extras", &config->DlssNrFilmGrain, 0.0f, 0.1f, 0.0f, "%.3f");
+        HelpMarker("Fine grain on the finished picture. 0 off, 0.015 subtle, 0.03 visible.");
+    }
+
+    if (NrCard card("Day / night##extrasdaynight", menuResScale); card.IsOpen())
+    {
+        bool autoDn = config->DlssNrDayNightAuto.value_or_default();
+        if (ImGui::Checkbox("Switch profiles by day and night##extras", &autoDn))
+            config->DlssNrDayNightAuto = autoDn;
+        ImGui::TextDisabled("Day: %s   Night: %s", config->DlssNrDayNightDayProfile.value_or_default().c_str(),
+                            config->DlssNrDayNightNightProfile.value_or_default().c_str());
+        DeferredSlider("Hold (seconds)##extras", &config->DlssNrDayNightHoldSeconds, 0.0f, 120.0f, 20.0f, "%.0f");
+        DeferredSlider("Night from exposure##extras", &config->DlssNrDayNightThreshold, 0.0f, 50.0f, 0.0f, "%.3f");
+        HelpMarker("0 = learn it while playing. Otherwise the scene exposure from which on it is night.");
+        const float exposure = DlssNr::DayNightExposure();
+        ImGui::TextDisabled("Scene exposure now: %.3f", exposure);
+        if (ImGui::Button("Use now as the border##extras") && exposure > 0.0f)
+            config->DlssNrDayNightThreshold = exposure;
+    }
+
     if (NrCard card("Cloud gaming & screenshot##nrcloud", menuResScale); card.IsOpen())
     {
         bool cloud = config->DlssNrCloudMode.value_or_default();
@@ -6679,6 +6750,8 @@ void RenderF5LutCard(Config* config, float menuResScale)
         if (ImGui::Button("Take comparison screenshot"))
             DlssNr::RequestCompareShot();
     }
+
+    ImGui::TextDisabled("Keys (Keybinds): next / previous NR profile, NR comparison screenshot");
 }
 
 void RenderMenu(Config* config, float menuResScale, MenuPages::Page page)
