@@ -6719,6 +6719,30 @@ void RenderExtrasCard(Config* config, float menuResScale)
             config->DlssNrDayNightThreshold = exposure;
     }
 
+    if (NrCard card("Depth of field##extrasdof", menuResScale); card.IsOpen())
+    {
+        int mode = (int) std::min(config->DlssNrDofMode.value_or_default(), 2u);
+        const char* modes[] = { "Off", "Cutscenes only (letterbox)", "Cutscenes and play" };
+        if (ImGui::Combo("Depth of field##extrasdofmode", &mode, modes, IM_ARRAYSIZE(modes)))
+            config->DlssNrDofMode = (uint32_t) mode;
+        HelpMarker("Blurs what lies behind the focus, like a camera. The focus follows what is in the screen centre. "
+                   "Cutscenes are found by their black bars. In play the screen edges stay sharp for the HUD.");
+        ImGui::BeginDisabled(mode == 0);
+        DeferredSlider("Strength in cutscenes##extrasdof", &config->DlssNrDofStrength, 0.0f, 2.0f, 1.0f);
+        ImGui::BeginDisabled(mode < 2);
+        DeferredSlider("Strength in play##extrasdof", &config->DlssNrDofGameplayStrength, 0.0f, 2.0f, 0.3f);
+        DeferredSlider("Sharp edges (HUD)##extrasdof", &config->DlssNrDofEdgeProtect, 0.0f, 0.4f, 0.12f);
+        ImGui::EndDisabled();
+        DeferredSlider("Blur starts behind focus##extrasdof", &config->DlssNrDofStart, 0.0f, 6.0f, 1.0f);
+        HelpMarker("In steps of doubled distance: 1 = from twice as far as the focus, 2 = four times as far.");
+        DeferredSlider("Blur builds up over##extrasdof", &config->DlssNrDofRange, 0.1f, 8.0f, 2.0f);
+        DeferredSlider("Focus speed##extrasdof", &config->DlssNrDofFocusSpeed, 0.01f, 1.0f, 0.15f);
+        bool nearBlur = config->DlssNrDofNear.value_or_default();
+        if (ImGui::Checkbox("Blur the foreground too##extrasdof", &nearBlur))
+            config->DlssNrDofNear = nearBlur;
+        ImGui::EndDisabled();
+    }
+
     if (NrCard card("Cloud gaming & screenshot##nrcloud", menuResScale); card.IsOpen())
     {
         bool cloud = config->DlssNrCloudMode.value_or_default();

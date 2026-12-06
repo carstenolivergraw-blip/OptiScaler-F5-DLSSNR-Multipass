@@ -1368,6 +1368,14 @@ void Config::ReadDlssNr()
     DlssNrCloudStabilize.set_from_config(readFloat("DlssNr", "CloudStabilize"));
     DlssNrCloudThreshold.set_from_config(readFloat("DlssNr", "CloudThreshold"));
     DlssNrCloudNoGrain.set_from_config(readBool("DlssNr", "CloudNoGrain"));
+    DlssNrDofMode.set_from_config(readUInt("DlssNr", "DofMode"));
+    DlssNrDofStrength.set_from_config(readFloat("DlssNr", "DofStrength"));
+    DlssNrDofGameplayStrength.set_from_config(readFloat("DlssNr", "DofGameplayStrength"));
+    DlssNrDofStart.set_from_config(readFloat("DlssNr", "DofStart"));
+    DlssNrDofRange.set_from_config(readFloat("DlssNr", "DofRange"));
+    DlssNrDofEdgeProtect.set_from_config(readFloat("DlssNr", "DofEdgeProtect"));
+    DlssNrDofFocusSpeed.set_from_config(readFloat("DlssNr", "DofFocusSpeed"));
+    DlssNrDofNear.set_from_config(readBool("DlssNr", "DofNear"));
     DlssNrDayNightAuto.set_from_config(readBool("DlssNr", "DayNightAuto"));
     DlssNrDayNightDayProfile.set_from_config(readString("DlssNr", "DayNightDayProfile"));
     DlssNrDayNightNightProfile.set_from_config(readString("DlssNr", "DayNightNightProfile"));
@@ -1699,6 +1707,15 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "CloudStabilize", GetFloatValue(c.DlssNrCloudStabilize.value_for_config()).c_str());
         out.SetValue("DlssNr", "CloudThreshold", GetFloatValue(c.DlssNrCloudThreshold.value_for_config()).c_str());
         out.SetValue("DlssNr", "CloudNoGrain", GetBoolValue(c.DlssNrCloudNoGrain.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DofMode", GetIntValue(c.DlssNrDofMode.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DofStrength", GetFloatValue(c.DlssNrDofStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DofGameplayStrength",
+                     GetFloatValue(c.DlssNrDofGameplayStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DofStart", GetFloatValue(c.DlssNrDofStart.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DofRange", GetFloatValue(c.DlssNrDofRange.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DofEdgeProtect", GetFloatValue(c.DlssNrDofEdgeProtect.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DofFocusSpeed", GetFloatValue(c.DlssNrDofFocusSpeed.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DofNear", GetBoolValue(c.DlssNrDofNear.value_for_config()).c_str());
         out.SetValue("DlssNr", "DayNightAuto", GetBoolValue(c.DlssNrDayNightAuto.value_for_config()).c_str());
         out.SetValue("DlssNr", "DayNightDayProfile", c.DlssNrDayNightDayProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "DayNightNightProfile",

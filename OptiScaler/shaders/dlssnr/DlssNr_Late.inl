@@ -741,6 +741,11 @@ static std::unique_ptr<FakeHdr_Dx12> g_finishedFakeHdr;
 // Cloud gaming mode's last result (NON_PIXEL_SHADER_RESOURCE between frames), valid while the mode ran last frame
 static Late::ComPtr<ID3D12Resource> g_cloudHistory;
 static bool g_cloudHistoryValid = false;
+// Depth of field's eased focus: two 1x1 textures used in turn (the last written in NON_PIXEL_SHADER_RESOURCE)
+static Late::ComPtr<ID3D12Resource> g_dofFocus[2];
+static unsigned g_dofFocusIndex = 0;
+static bool g_dofValid = false;
+static bool g_dofFresh = false; // the pair was just made: the next one to write is already writable
 
 // Sharpening, Fake HDR and film grain on NR's finished picture, in that order, each one that is wanted. The picture
 // is read through a copy (the RCAS buffer) and the steps go back and forth between that buffer and a scratch; the
@@ -748,12 +753,15 @@ static bool g_cloudHistoryValid = false;
 // between frames. A step that cannot run is left out; with none run the picture stays as NR made it.
 static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, ID3D12Resource* motion,
                                    ID3D12Resource* depth, const DlssNrFrameInfo& frame, const D3D12_RESOURCE_DESC& desc,
-                                   bool hdr, bool sharpen, bool fakeHdr, bool cloud, float grain)
+                                   bool hdr, bool sharpen, bool fakeHdr, bool cloud, float grain, bool dof)
 {
     sharpen = sharpen && motion != nullptr;
+    dof = dof && depth != nullptr;
     if (!cloud)
         g_cloudHistoryValid = false;
-    if (cmd == nullptr || picture == nullptr || (!sharpen && !fakeHdr && !cloud && !(grain > 0.0f)))
+    if (!dof)
+        g_dofValid = false;
+    if (cmd == nullptr || picture == nullptr || (!sharpen && !fakeHdr && !cloud && !dof && !(grain > 0.0f)))
         return;
 
     if (!g_finishedRcas)
@@ -857,6 +865,68 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         static bool said = false;
         if (ran && !std::exchange(said, true))
             LOG_INFO("Fake HDR after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
+    }
+
+    if (dof)
+    {
+        if (!g_dofFocus[0] || !g_dofFocus[1])
+        {
+            g_dofFocus[0].Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1));
+            g_dofFocus[1].Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1));
+            // Both start in UNORDERED_ACCESS: the one read first goes to NON_PIXEL_SHADER_RESOURCE
+            if (g_dofFocus[0] && g_dofFocus[1])
+                Barrier(cmd, g_dofFocus[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            else
+                g_dofFocus[0].Reset(), g_dofFocus[1].Reset();
+            g_dofFocusIndex = 0;
+            g_dofValid = false;
+            g_dofFresh = true;
+        }
+        if (g_dofFocus[0] && g_dofFocus[1])
+        {
+            const auto* cfg = Config::Instance();
+            const unsigned prevIndex = g_dofFocusIndex, nextIndex = 1u - g_dofFocusIndex;
+            // The one written last frame's partner was read then: back to writable (a fresh pair: already is)
+            if (!g_dofFresh)
+                Barrier(cmd, g_dofFocus[nextIndex].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            RCAS_Dx12::DofSettings s;
+            s.cinemaStrength = cfg->DlssNrDofStrength.value_or_default();
+            s.gameplayStrength = cfg->DlssNrDofMode.value_or_default() >= 2u ? cfg->DlssNrDofGameplayStrength.value_or_default() : 0.0f;
+            s.start = cfg->DlssNrDofStart.value_or_default();
+            s.range = cfg->DlssNrDofRange.value_or_default();
+            s.edgeProtect = cfg->DlssNrDofEdgeProtect.value_or_default();
+            s.focusSpeed = cfg->DlssNrDofFocusSpeed.value_or_default();
+            s.nearBlur = cfg->DlssNrDofNear.value_or_default();
+            s.depthInverted = frame.DepthInverted;
+            s.isHdr = hdr;
+            s.depthX = frame.DepthSubrectBaseX;
+            s.depthY = frame.DepthSubrectBaseY;
+            s.depthW = frame.RenderSubrectWidth;
+            s.depthH = frame.RenderSubrectHeight;
+            s.reset = !g_dofValid;
+            const auto [in, out] = prepare();
+            const bool ran = g_finishedRcas->DispatchDof(cmd, in, depth, g_dofFocus[prevIndex].Get(),
+                                                         g_dofFocus[nextIndex].Get(), out, s);
+            finish(ran);
+            g_dofFresh = false;
+            if (ran)
+            {
+                g_dofFocusIndex = nextIndex;
+                g_dofValid = true;
+            }
+            else
+            {
+                // Not written: back to how it was read, so both stay NON_PIXEL_SHADER_RESOURCE between frames
+                Barrier(cmd, g_dofFocus[nextIndex].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                g_dofValid = false;
+            }
+            static bool said = false;
+            if (ran && !std::exchange(said, true))
+                LOG_INFO("Depth of field on the finished picture: running ({}x{})", desc.Width, desc.Height);
+        }
     }
 
     if (cloud)
@@ -1484,9 +1554,10 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
             const float grain = cloud && Config::Instance()->DlssNrCloudNoGrain.value_or_default()
                                     ? 0.0f
                                     : Config::Instance()->DlssNrFilmGrain.value_or_default();
-            if (sharpen || fakeHdr || cloud || grain > 0.0f)
+            const bool dof = Config::Instance()->DlssNrDofMode.value_or_default() != 0u;
+            if (sharpen || fakeHdr || cloud || dof || grain > 0.0f)
                 SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb, sharpen, fakeHdr,
-                                       cloud, grain);
+                                       cloud, grain, dof);
             else
                 g_cloudHistoryValid = false;
             CompareShot::Capture(cmd, color.Get(), desc);

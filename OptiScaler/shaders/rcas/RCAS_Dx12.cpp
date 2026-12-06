@@ -378,6 +378,217 @@ bool RCAS_Dx12::DispatchCloud(ID3D12GraphicsCommandList* InCmdList, ID3D12Resour
     return true;
 }
 
+// Depth of field. Distance from device depth without near and far: reversed depth d is proportional to 1/distance,
+// so the ratio of two distances is the inverse ratio of their depths (the usual depth: 1 - d, nearly so). Blur grows
+// with log2(distance / focus distance): "stops" behind the focus. The focus is the nearest of a few taps around the
+// screen centre, eased frame to frame (a 1x1 state texture: x focus depth, y how much the frame is letterboxed).
+static const char* kDofCode = R"(
+Texture2D<float4> Src : register(t0);
+Texture2D<float4> Depth : register(t1);
+Texture2D<float4> Focus : register(t2);
+RWTexture2D<float4> Dst : register(u0);
+cbuffer Params : register(b0)
+{
+    uint W;
+    uint H;
+    float CinemaStrength;
+    float GameplayStrength;
+    float StartStops;
+    float RangeStops;
+    float EdgeProtect;
+    float FocusSpeed;
+    uint DepthX;
+    uint DepthY;
+    uint DepthW;
+    uint DepthH;
+    uint Flags; // 1 depth inverted, 2 near blur, 4 HDR, 8 reset
+    uint Pad0;
+    uint Pad1;
+    uint Pad2;
+};
+float DepthW01(float2 uv)
+{
+    const uint2 p = uint2(DepthX, DepthY) + min(uint2(uv * float2(DepthW, DepthH)), uint2(DepthW - 1, DepthH - 1));
+    const float d = Depth.Load(int3(p, 0)).x;
+    return (Flags & 1u) != 0 ? d : 1.0 - d; // bigger = nearer
+}
+float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+bool Dark(float3 c) { return Luma((Flags & 4u) != 0 ? c / (1.0 + c) : c) < 0.02; }
+
+[numthreads(1, 1, 1)]
+void CSFocus(uint3 id : SV_DispatchThreadID)
+{
+    float w = 0.0;
+    [unroll] for (int y = -2; y <= 2; ++y)
+        [unroll] for (int x = -2; x <= 2; ++x)
+            w = max(w, DepthW01(float2(0.5 + x * 0.03, 0.5 + y * 0.04)));
+    // Letterbox: rows near the top and bottom black across the width while the middle is not
+    float bars = 1.0;
+    [unroll] for (int i = 0; i < 8; ++i)
+    {
+        const float u = (i + 0.5) / 8.0;
+        bars *= (Dark(Src.Load(int3(int(u * W), int(H * 0.03), 0)).rgb) &&
+                 Dark(Src.Load(int3(int(u * W), int(H * 0.97), 0)).rgb)) ? 1.0 : 0.0;
+    }
+    bool middleLit = false;
+    [unroll] for (int j = 0; j < 4; ++j)
+        middleLit = middleLit || !Dark(Src.Load(int3(int((j + 0.5) / 4.0 * W), int(H * 0.5), 0)).rgb);
+    bars *= middleLit ? 1.0 : 0.0;
+
+    const float4 prev = Focus.Load(int3(0, 0, 0));
+    const bool reset = (Flags & 8u) != 0 || !(prev.x > 0.0);
+    const float speed = saturate(FocusSpeed);
+    const float focus = reset ? w : exp2(lerp(log2(max(prev.x, 1e-7)), log2(max(w, 1e-7)), speed));
+    const float cinema = reset ? bars : lerp(prev.y, bars, 0.1);
+    Dst[uint2(0, 0)] = float4(max(focus, 1e-7), cinema, 0.0, 1.0);
+}
+
+float Coc(float2 uv, float focusW, float strength)
+{
+    const float w = max(DepthW01(uv), 1e-7);
+    const float stops = log2(focusW / w); // > 0 behind the focus
+    float coc = saturate((stops - StartStops) / max(RangeStops, 0.1));
+    if ((Flags & 2u) != 0)
+        coc = max(coc, saturate((-stops - StartStops) / max(RangeStops, 0.1)));
+    return coc * strength;
+}
+
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H)
+        return;
+    const float4 c4 = Src.Load(int3(id.xy, 0));
+    const float4 f = Focus.Load(int3(0, 0, 0));
+    const float cinema = saturate(f.y);
+    float strength = lerp(GameplayStrength, CinemaStrength, cinema);
+    const float2 uv = (float2(id.xy) + 0.5) / float2(W, H);
+    // In play the HUD sits at the edges and has no depth of its own: keep the edges sharp
+    const float2 e = min(uv, 1.0 - uv);
+    const float m = max(EdgeProtect, 1e-3);
+    const float edge = saturate(min(e.x, e.y * 1.3) / m - 0.5);
+    strength *= lerp(edge, 1.0, cinema);
+    const float coc = Coc(uv, f.x, strength);
+    if (coc < 0.01)
+    {
+        Dst[id.xy] = c4;
+        return;
+    }
+    const float maxRadius = H * 0.008; // about 9 pixels at 1080p
+    const float radius = coc * maxRadius;
+    float3 acc = c4.rgb;
+    float wsum = 1.0;
+    const float golden = 2.39996323;
+    [loop] for (int i = 0; i < 24; ++i)
+    {
+        const float r = sqrt((i + 0.5) / 24.0) * radius;
+        const float a = i * golden;
+        const float2 o = float2(cos(a), sin(a)) * r;
+        const int2 p = clamp(int2(float2(id.xy) + o), int2(0, 0), int2(W - 1, H - 1));
+        const float2 suv = (float2(p) + 0.5) / float2(W, H);
+        // A sharp nearer neighbour does not spread over a blurred background
+        const float sc = Coc(suv, f.x, strength) * maxRadius;
+        const float w = saturate(sc - r + 1.0);
+        acc += Src.Load(int3(p, 0)).rgb * w;
+        wsum += w;
+    }
+    Dst[id.xy] = float4(acc / wsum, c4.a);
+}
+)";
+
+struct DofConstants
+{
+    uint32_t W, H;
+    float CinemaStrength, GameplayStrength, StartStops, RangeStops, EdgeProtect, FocusSpeed;
+    uint32_t DepthX, DepthY, DepthW, DepthH;
+    uint32_t Flags, Pad0, Pad1, Pad2;
+    uint32_t Pad[48]; // a CBV is a whole 256 bytes
+};
+static_assert(sizeof(DofConstants) == 256);
+
+bool RCAS_Dx12::DispatchDof(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* InDepth,
+                            ID3D12Resource* FocusPrev, ID3D12Resource* FocusNext, ID3D12Resource* OutResource,
+                            const DofSettings& s)
+{
+    if (!_init || _device == nullptr || InCmdList == nullptr || InResource == nullptr || InDepth == nullptr ||
+        FocusPrev == nullptr || FocusNext == nullptr || OutResource == nullptr || _dofFailed)
+        return false;
+
+    if (_pipelineStateDof == nullptr || _pipelineStateDofFocus == nullptr)
+    {
+        Microsoft::WRL::ComPtr<ID3DBlob> blobFocus, blobMain;
+        blobFocus.Attach(CompileShader(kDofCode, "CSFocus", "cs_5_0"));
+        blobMain.Attach(CompileShader(kDofCode, "CSMain", "cs_5_0"));
+        if (!blobFocus || !blobMain ||
+            !CreateComputeShader(_device, _rootSignature, &_pipelineStateDofFocus, blobFocus.Get(), {}) ||
+            !CreateComputeShader(_device, _rootSignature, &_pipelineStateDof, blobMain.Get(), {}))
+        {
+            LOG_ERROR("[{0}] Depth of field: its shaders could not be made, no depth of field", _name);
+            _dofFailed = true;
+            return false;
+        }
+    }
+
+    const auto outDesc = OutResource->GetDesc();
+    const auto depthDesc = InDepth->GetDesc();
+    DofConstants c {};
+    c.W = (uint32_t) outDesc.Width;
+    c.H = outDesc.Height;
+    c.CinemaStrength = std::clamp(s.cinemaStrength, 0.0f, 2.0f);
+    c.GameplayStrength = std::clamp(s.gameplayStrength, 0.0f, 2.0f);
+    c.StartStops = std::clamp(s.start, 0.0f, 6.0f);
+    c.RangeStops = std::clamp(s.range, 0.1f, 8.0f);
+    c.EdgeProtect = std::clamp(s.edgeProtect, 0.0f, 0.4f);
+    c.FocusSpeed = std::clamp(s.focusSpeed, 0.01f, 1.0f);
+    const bool region = s.depthW > 0 && s.depthH > 0 && s.depthX + s.depthW <= depthDesc.Width &&
+                        s.depthY + s.depthH <= depthDesc.Height;
+    c.DepthX = region ? s.depthX : 0;
+    c.DepthY = region ? s.depthY : 0;
+    c.DepthW = region ? s.depthW : (uint32_t) depthDesc.Width;
+    c.DepthH = region ? s.depthH : depthDesc.Height;
+    c.Flags = (s.depthInverted ? 1u : 0u) | (s.nearBlur ? 2u : 0u) | (s.isHdr ? 4u : 0u) | (s.reset ? 8u : 0u);
+
+    // Focus
+    {
+        _counter = (_counter + 1) % RCAS_NUM_OF_HEAPS;
+        FrameDescriptorHeap& heap = _frameHeaps[_counter];
+        CreateShaderResourceView(_device, InResource, heap.GetSrvCPU(0));
+        CreateShaderResourceView(_device, InDepth, heap.GetSrvCPU(1));
+        CreateShaderResourceView(_device, FocusPrev, heap.GetSrvCPU(2));
+        CreateUnorderedAccessView(_device, FocusNext, heap.GetUavCPU(0), 0);
+        if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
+            return false;
+        ID3D12DescriptorHeap* heaps[] = { heap.GetHeapCSU() };
+        InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
+        InCmdList->SetComputeRootSignature(_rootSignature);
+        InCmdList->SetPipelineState(_pipelineStateDofFocus);
+        InCmdList->SetComputeRootDescriptorTable(0, heap.GetTableGPUStart());
+        InCmdList->Dispatch(1, 1, 1);
+    }
+    const auto toRead = CD3DX12_RESOURCE_BARRIER::Transition(FocusNext, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    InCmdList->ResourceBarrier(1, &toRead);
+
+    // Blur
+    {
+        _counter = (_counter + 1) % RCAS_NUM_OF_HEAPS;
+        FrameDescriptorHeap& heap = _frameHeaps[_counter];
+        CreateShaderResourceView(_device, InResource, heap.GetSrvCPU(0));
+        CreateShaderResourceView(_device, InDepth, heap.GetSrvCPU(1));
+        CreateShaderResourceView(_device, FocusNext, heap.GetSrvCPU(2));
+        CreateUnorderedAccessView(_device, OutResource, heap.GetUavCPU(0), 0);
+        if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
+            return false;
+        ID3D12DescriptorHeap* heaps[] = { heap.GetHeapCSU() };
+        InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
+        InCmdList->SetComputeRootSignature(_rootSignature);
+        InCmdList->SetPipelineState(_pipelineStateDof);
+        InCmdList->SetComputeRootDescriptorTable(0, heap.GetTableGPUStart());
+        InCmdList->Dispatch((c.W + 15) / 16, (c.H + 15) / 16, 1);
+    }
+    return true;
+}
+
 bool RCAS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource, D3D12_RESOURCE_STATES InState)
 {
     auto resourceFlags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -517,6 +728,8 @@ RCAS_Dx12::~RCAS_Dx12()
     DeferredRelease::Release(_pipelineStateBaba);
     DeferredRelease::Release(_pipelineStateGrain);
     DeferredRelease::Release(_pipelineStateCloud);
+    DeferredRelease::Release(_pipelineStateDofFocus);
+    DeferredRelease::Release(_pipelineStateDof);
 
     for (int i = 0; i < RCAS_NUM_OF_HEAPS; i++)
     {

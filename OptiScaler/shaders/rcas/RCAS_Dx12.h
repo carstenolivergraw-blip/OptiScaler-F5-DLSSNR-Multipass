@@ -6,7 +6,7 @@
 #include <shaders/Shader_Dx12Utils.h>
 #include <shaders/Shader_Dx12.h>
 
-#define RCAS_NUM_OF_HEAPS 12
+#define RCAS_NUM_OF_HEAPS 18
 
 class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
 {
@@ -27,6 +27,10 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     // Cloud gaming mode on NR's finished picture: compiled on first use, from source
     ID3D12PipelineState* _pipelineStateCloud = nullptr;
     bool _cloudFailed = false;
+    // Depth of field on NR's finished picture: the focus step and the blur, compiled on first use, from source
+    ID3D12PipelineState* _pipelineStateDofFocus = nullptr;
+    ID3D12PipelineState* _pipelineStateDof = nullptr;
+    bool _dofFailed = false;
 
     uint32_t InNumThreadsX = 16;
     uint32_t InNumThreadsY = 16;
@@ -54,6 +58,26 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     // tiny frame-to-frame changes. denoise, stabilize 0..1; threshold 0..0.2.
     bool DispatchCloud(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* InHistory,
                        ID3D12Resource* OutResource, float InDenoise, float InStabilize, float InThreshold, bool InIsHdr);
+
+    struct DofSettings
+    {
+        float cinemaStrength = 1.0f;   // with letterbox bars (cutscenes, dialogues)
+        float gameplayStrength = 0.3f; // without
+        float start = 1.0f;            // stops of distance behind the focus where blur begins
+        float range = 2.0f;            // stops over which it reaches full blur
+        float edgeProtect = 0.12f;     // share of the screen at each edge kept sharp in play (HUD)
+        float focusSpeed = 0.15f;      // how fast the focus follows, per frame
+        bool nearBlur = false;
+        bool depthInverted = true;
+        bool isHdr = false;
+        unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0; // the depth's valid region (0 size: whole)
+        bool reset = false;            // the focus starts over
+    };
+    // Depth of field: the focus step writes FocusNext (1x1 R32G32B32A32_FLOAT, UNORDERED_ACCESS) from FocusPrev
+    // (NON_PIXEL_SHADER_RESOURCE) and the depth; FocusNext ends as NON_PIXEL_SHADER_RESOURCE; then the blur.
+    bool DispatchDof(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* InDepth,
+                     ID3D12Resource* FocusPrev, ID3D12Resource* FocusNext, ID3D12Resource* OutResource,
+                     const DofSettings& InSettings);
 
     ID3D12Resource* Buffer() { return _buffer; }
     bool CanRender() const { return _init && _buffer != nullptr; }

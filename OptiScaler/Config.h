@@ -414,6 +414,19 @@ class Config
     CustomOptional<float> DlssNrCloudStabilize { 0.5f };
     CustomOptional<float> DlssNrCloudThreshold { 0.03f };
     CustomOptional<bool> DlssNrCloudNoGrain { true };
+    // Depth of field on NR's finished picture (D3D12, Finished Picture, with the game's depth). DofMode: 0 off, 1 only
+    // with letterbox bars (cutscenes, dialogues), 2 also in play (DofGameplayStrength, edges kept sharp for the HUD by
+    // DofEdgeProtect). The focus follows what is in the screen centre (DofFocusSpeed). DofStart / DofRange: in stops
+    // of distance behind the focus (1 = twice as far) where blur begins and how far it takes to be full. DofNear also
+    // blurs what is nearer than the focus.
+    CustomOptional<uint32_t> DlssNrDofMode { 0 };
+    CustomOptional<float> DlssNrDofStrength { 1.0f };
+    CustomOptional<float> DlssNrDofGameplayStrength { 0.3f };
+    CustomOptional<float> DlssNrDofStart { 1.0f };
+    CustomOptional<float> DlssNrDofRange { 2.0f };
+    CustomOptional<float> DlssNrDofEdgeProtect { 0.12f };
+    CustomOptional<float> DlssNrDofFocusSpeed { 0.15f };
+    CustomOptional<bool> DlssNrDofNear { false };
     // Day/night: loads DayProfile or NightProfile (OptiScaler\NRProfiles) by itself when the scene's exposure says it
     // turned day or night, and stays there for HoldSeconds before it may switch back. Off by default.
     // Threshold: the exposure (the game's, else NR's own metered one) from which on it is night; 0 = learn it
