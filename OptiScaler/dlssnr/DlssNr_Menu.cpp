@@ -6829,6 +6829,60 @@ void RenderExtrasCard(Config* config, float menuResScale)
         ImGui::EndDisabled();
     }
 
+    if (NrCard card("Realism##extrasrealism", menuResScale); card.IsOpen())
+    {
+        {
+            bool on = config->DlssNrHudProtect.value_or_default();
+            if (ImGui::Checkbox("Protect the HUD##extras", &on))
+                config->DlssNrHudProtect = on;
+            HelpMarker("Learns where the HUD is (what stays still while the world under it moves) and keeps depth of field and the effects below off it. Takes a few seconds of moving the camera to learn.");
+        }
+        ImGui::Separator();
+        {
+            bool on = config->DlssNrHaze.value_or_default();
+            if (ImGui::Checkbox("Aerial haze##extras", &on))
+                config->DlssNrHaze = on;
+            HelpMarker("Far things lose contrast and take on the colour of the sky, like real air between you and a mountain.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrHaze.value_or_default());
+        DeferredSlider("Haze strength##extras", &config->DlssNrHazeStrength, 0.0f, 1.0f, 0.35f);
+        DeferredSlider("Haze starts nearer##extras", &config->DlssNrHazeDistance, 0.0f, 1.0f, 0.5f);
+        HelpMarker("Higher: the haze begins closer to you.");
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        {
+            bool on = config->DlssNrNightVision.value_or_default();
+            if (ImGui::Checkbox("Night vision (eye)##extras", &on))
+                config->DlssNrNightVision = on;
+            HelpMarker("In the dark the eye sees less colour and a little blue. Dark parts of the picture fade toward that.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrNightVision.value_or_default());
+        DeferredSlider("Night strength##extras", &config->DlssNrNightStrength, 0.0f, 1.0f, 0.5f);
+        DeferredSlider("Up to brightness##extras", &config->DlssNrNightLevel, 0.01f, 0.5f, 0.12f);
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        {
+            bool on = config->DlssNrHalation.value_or_default();
+            if (ImGui::Checkbox("Glow around lights##extras", &on))
+                config->DlssNrHalation = on;
+            HelpMarker("A warm glow around bright lights (torches, fire, sun), as light scatters in a lens or the eye.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrHalation.value_or_default());
+        DeferredSlider("Glow strength##extras", &config->DlssNrHalationStrength, 0.0f, 1.0f, 0.25f);
+        DeferredSlider("Glow from brightness##extras", &config->DlssNrHalationThreshold, 0.3f, 0.98f, 0.8f);
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        {
+            bool on = config->DlssNrVignette.value_or_default();
+            if (ImGui::Checkbox("Vignette##extras", &on))
+                config->DlssNrVignette = on;
+            HelpMarker("Light falls off gently toward the corners, as with a real lens.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrVignette.value_or_default());
+        DeferredSlider("Vignette strength##extras", &config->DlssNrVignetteStrength, 0.0f, 1.0f, 0.15f);
+        ImGui::EndDisabled();
+    }
+
     if (NrCard card("Cloud gaming & screenshot##nrcloud", menuResScale); card.IsOpen())
     {
         bool cloud = config->DlssNrCloudMode.value_or_default();

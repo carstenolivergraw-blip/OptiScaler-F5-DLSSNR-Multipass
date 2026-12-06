@@ -1,0 +1,66 @@
+#pragma once
+
+#include <d3d12.h>
+#include <d3dx/d3dx12.h>
+#include <shaders/Shader_Dx12Utils.h>
+#include <shaders/Shader_Dx12.h>
+
+#define FINISHEDFX_NUM_OF_HEAPS 12
+
+// Realism effects on NR's finished picture (DlssNr_Late.inl): a HUD mask learned from the picture itself, aerial
+// perspective (haze by distance), night vision (colour fades in the dark), halation (glow around bright lights) and a
+// vignette, plus putting the HUD back over an effect (depth of field) that should not touch it. Four shader inputs,
+// one output; every shader is compiled on first use, from source.
+class FinishedFx_Dx12 : public Shader_Dx12
+{
+  private:
+    FrameDescriptorHeap _frameHeaps[FINISHEDFX_NUM_OF_HEAPS];
+    int _counter = 0;
+
+    ID3D12PipelineState* _hudLearn = nullptr;
+    ID3D12PipelineState* _hudRestore = nullptr;
+    ID3D12PipelineState* _realism = nullptr;
+    bool _failed = false;
+
+    bool Ensure();
+    FrameDescriptorHeap& NextHeap();
+
+  public:
+    struct HudSettings
+    {
+        float mvScaleX = 1.0f, mvScaleY = 1.0f;
+        unsigned motionX = 0, motionY = 0, motionW = 0, motionH = 0; // the motion's valid region (0 size: whole)
+        bool isHdr = false;
+        bool reset = false;
+    };
+    // Learns where the HUD is: a pixel that stays the same while the world under it moves. Mask (R32_FLOAT,
+    // UNORDERED_ACCESS) is read and written; Current and Previous are the picture now and one frame ago.
+    bool LearnHud(ID3D12GraphicsCommandList* cmd, ID3D12Resource* current, ID3D12Resource* previous,
+                  ID3D12Resource* motion, ID3D12Resource* mask, const HudSettings& s);
+
+    // Out = lerp(Effect, Before, hud mask): an effect undone where the HUD is.
+    bool RestoreHud(ID3D12GraphicsCommandList* cmd, ID3D12Resource* effect, ID3D12Resource* before,
+                    ID3D12Resource* mask, ID3D12Resource* out, bool isHdr);
+
+    struct RealismSettings
+    {
+        bool haze = false;
+        float hazeStrength = 0.35f, hazeDistance = 0.5f;
+        bool night = false;
+        float nightStrength = 0.5f, nightLevel = 0.12f;
+        bool halation = false;
+        float halationStrength = 0.25f, halationThreshold = 0.8f;
+        bool vignette = false;
+        float vignetteStrength = 0.15f;
+        bool depthInverted = true;
+        bool isHdr = false;
+        bool haveMask = false;
+        unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0;
+    };
+    // Depth may be null (no haze then); Mask may be null (no HUD protection then).
+    bool Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth, ID3D12Resource* mask,
+                 ID3D12Resource* out, const RealismSettings& s);
+
+    FinishedFx_Dx12(std::string InName, ID3D12Device* InDevice);
+    ~FinishedFx_Dx12();
+};

@@ -37,6 +37,7 @@
 #include "DlssNr_Dx12.h"
 #include <shaders/rcas/RCAS_Dx12.h>
 #include <shaders/fakehdr/FakeHdr_Dx12.h>
+#include <shaders/finishedfx/FinishedFx_Dx12.h>
 #include "DlssNr_CrossQueueGate.h"
 #include "DlssNr_SurfaceFormats.h"
 #include "DlssNr_ActiveColor.h"

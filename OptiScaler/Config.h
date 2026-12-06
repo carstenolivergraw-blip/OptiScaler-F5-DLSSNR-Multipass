@@ -430,6 +430,23 @@ class Config
     // TV profile: while the finished picture is at least TvMinWidth wide, TvProfile is loaded, below it NormalProfile
     // (the day/night switch waits while the TV profile is in force). Off by default.
     CustomOptional<bool> DlssNrTvAuto { false };
+    // Realism on NR's finished picture (D3D12, Finished Picture), each with its own switch. HudProtect learns where
+    // the HUD is (what stays still while the world under it moves) and keeps depth of field and these effects off it.
+    // Haze: aerial perspective by distance (HazeDistance: how near it starts). NightVision: colour fades and turns a
+    // little blue in the dark (NightLevel: up to which brightness). Halation: a warm glow around bright lights
+    // (HalationThreshold: from which brightness). Vignette: light falls off toward the corners.
+    CustomOptional<bool> DlssNrHudProtect { true };
+    CustomOptional<bool> DlssNrHaze { false };
+    CustomOptional<float> DlssNrHazeStrength { 0.35f };
+    CustomOptional<float> DlssNrHazeDistance { 0.5f };
+    CustomOptional<bool> DlssNrNightVision { false };
+    CustomOptional<float> DlssNrNightStrength { 0.5f };
+    CustomOptional<float> DlssNrNightLevel { 0.12f };
+    CustomOptional<bool> DlssNrHalation { false };
+    CustomOptional<float> DlssNrHalationStrength { 0.25f };
+    CustomOptional<float> DlssNrHalationThreshold { 0.8f };
+    CustomOptional<bool> DlssNrVignette { false };
+    CustomOptional<float> DlssNrVignetteStrength { 0.15f };
     CustomOptional<std::string> DlssNrTvProfile { "3 TV" };
     CustomOptional<std::string> DlssNrTvNormalProfile { "7 Perfekt" };
     CustomOptional<uint32_t> DlssNrTvMinWidth { 2560 };
