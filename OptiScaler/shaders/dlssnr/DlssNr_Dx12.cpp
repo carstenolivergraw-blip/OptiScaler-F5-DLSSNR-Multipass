@@ -4249,7 +4249,11 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
             colourFormat, depth ? guideDesc.Format : DXGI_FORMAT_UNKNOWN, motionDesc.Format);
 
     bool spatialReset = false;
-    bool spatial =
+    // wilsjo2's own models ([DlssNr] NativeModel) are given the plain picture: his pass host was made for it, and on the
+    // packed one (an FP16 surface) INT8 showed large coloured blocks
+    const bool nativeModelSelected =
+        DlssNr::Nvfp4::IsKnown(DlssNr::Nvfp4::Current(cfg.DlssNrNativeModel.value_or_default()));
+    bool spatial = !nativeModelSelected &&
         EdgeCompression::Begin(cfg, width, height, workScale, !superior, proxyBackend, spatialSignature, spatialReset);
 
     if (spatialReset)
@@ -6354,19 +6358,21 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
             }
             const float hostMvX = evalMotionW ? evalMvScaleX * float(modelWidth) / float(evalMotionW) : evalMvScaleX;
             const float hostMvY = evalMotionH ? evalMvScaleY * float(modelHeight) / float(evalMotionH) : evalMvScaleY;
-            result = NativeModel::Run(pass, nativePreset, device, cmdList, passInput,
-                                      motionUsable ? nativeMotion : nullptr, passOutput, modelWidth, modelHeight,
-                                      tuning, PassStyle(cfg, pass), hostMvX, hostMvY, passReset)
-                         ? NVSDK_NGX_Result_Success
-                         : NVSDK_NGX_Result_Fail;
-            if (result != NVSDK_NGX_Result_Success)
-                break;
-            if (pass > 0)
-                g_nr.passNeedsReset[pass] = false;
-            finalAnswer = passOutput;
-            MakeModelReadable(finalAnswer);
-            superiorCompleted = pass + 1u;
-            goto nativePassDone;
+            // A model that cannot run here (NVFP4 on an RTX 30, files missing) falls back to NVIDIA's model with the
+            // weights chosen as before, instead of failing the pass: the menu says why under "wilsjo2 model"
+            if (NativeModel::Run(pass, nativePreset, device, cmdList, passInput, motionUsable ? nativeMotion : nullptr,
+                                 passOutput, modelWidth, modelHeight, tuning, PassStyle(cfg, pass), hostMvX, hostMvY,
+                                 passReset))
+            {
+                result = NVSDK_NGX_Result_Success;
+                if (pass > 0)
+                    g_nr.passNeedsReset[pass] = false;
+                finalAnswer = passOutput;
+                MakeModelReadable(finalAnswer);
+                superiorCompleted = pass + 1u;
+                goto nativePassDone;
+            }
+            MakeModelWritable(passOutput);
         }
         {
         const bool vitEveryFrame = reusePlan.active || cachePlan.runs;
