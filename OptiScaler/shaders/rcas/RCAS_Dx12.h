@@ -32,6 +32,8 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     ID3D12PipelineState* _pipelineStateColour = nullptr;
     ID3D12PipelineState* _pipelineStateSkinMix = nullptr;
     bool _colourFailed = false, _skinMixFailed = false;
+    ID3D12PipelineState* _pipelineStateSkinMixInPlace = nullptr;
+    bool _skinMixInPlaceFailed = false;
     ID3D12PipelineState* _pipelineStateDofFocus = nullptr;
     ID3D12PipelineState* _pipelineStateDof = nullptr;
     bool _dofFailed = false;
@@ -95,6 +97,9 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     // Sharpening by skin: Out = Original + (Sharpened - Original) * (skin ? skinAmount : otherAmount)
     bool DispatchSkinMix(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* Sharpened, ID3D12Resource* Original,
                          ID3D12Resource* OutResource, float skinAmount, float otherAmount, bool isHdr);
+    // The same, written into Sharpened itself (UNORDERED_ACCESS; needs typed loads of its format from unordered access)
+    bool DispatchSkinMixInPlace(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* Sharpened,
+                                ID3D12Resource* Original, float skinAmount, float otherAmount, bool isHdr);
 
     ID3D12Resource* Buffer() { return _buffer; }
     bool CanRender() const { return _init && _buffer != nullptr; }

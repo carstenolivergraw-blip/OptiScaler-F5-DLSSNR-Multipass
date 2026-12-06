@@ -685,6 +685,31 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 }
 )";
 
+// In place: Dst holds the sharpened picture and becomes the mix; the original is read around the pixel, the sharpened
+// one only at it, so no copy is needed
+static const char* kSkinMixInPlaceCode = R"(
+Texture2D<float4> Orig : register(t0);
+RWTexture2D<float4> Dst : register(u0);
+cbuffer Params : register(b0)
+{
+    uint W; uint H; uint IsHdr; uint Pad0;
+    float SkinAmount; float OtherAmount; float Pad1; float Pad2;
+};
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    const float4 o = Orig.Load(int3(id.xy, 0));
+    const float4 s = Dst[id.xy];
+    float skin = 0.0;
+    [unroll] for (int y = -2; y <= 2; y += 2)
+        [unroll] for (int x = -2; x <= 2; x += 2)
+            skin = max(skin, SkinWeight(ToDisp(Orig.Load(int3(clamp(int2(id.xy) + int2(x, y), int2(0, 0), int2(W - 1, H - 1)), 0)).rgb, IsHdr)));
+    const float amount = lerp(OtherAmount, SkinAmount, skin);
+    Dst[id.xy] = float4(o.rgb + (s.rgb - o.rgb) * amount, o.a);
+}
+)";
+
 struct ColourConstants
 {
     uint32_t W, H, IsHdr, Pad0;
@@ -789,6 +814,48 @@ bool RCAS_Dx12::DispatchSkinMix(ID3D12GraphicsCommandList* InCmdList, ID3D12Reso
     InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
     InCmdList->SetComputeRootSignature(_rootSignature);
     InCmdList->SetPipelineState(_pipelineStateSkinMix);
+    InCmdList->SetComputeRootDescriptorTable(0, heap.GetTableGPUStart());
+    InCmdList->Dispatch((c.W + 15) / 16, (c.H + 15) / 16, 1);
+    return true;
+}
+
+bool RCAS_Dx12::DispatchSkinMixInPlace(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* Sharpened,
+                                       ID3D12Resource* Original, float skinAmount, float otherAmount, bool isHdr)
+{
+    if (!_init || _device == nullptr || InCmdList == nullptr || Sharpened == nullptr || Original == nullptr ||
+        _skinMixInPlaceFailed)
+        return false;
+    if (_pipelineStateSkinMixInPlace == nullptr)
+    {
+        Microsoft::WRL::ComPtr<ID3DBlob> blob;
+        blob.Attach(CompileWithCommon(kSkinMixInPlaceCode));
+        if (!blob || !CreateComputeShader(_device, _rootSignature, &_pipelineStateSkinMixInPlace, blob.Get(), {}))
+        {
+            LOG_ERROR("[{0}] Sharpening by skin (in place): the shader could not be made", _name);
+            _skinMixInPlaceFailed = true;
+            _pipelineStateSkinMixInPlace = nullptr;
+            return false;
+        }
+    }
+    _counter = (_counter + 1) % RCAS_NUM_OF_HEAPS;
+    FrameDescriptorHeap& heap = _frameHeaps[_counter];
+    CreateShaderResourceView(_device, Original, heap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, Original, heap.GetSrvCPU(1));
+    CreateShaderResourceView(_device, Original, heap.GetSrvCPU(2));
+    CreateUnorderedAccessView(_device, Sharpened, heap.GetUavCPU(0), 0);
+    const auto desc = Sharpened->GetDesc();
+    SkinMixConstants c {};
+    c.W = (uint32_t) desc.Width;
+    c.H = desc.Height;
+    c.IsHdr = isHdr ? 1u : 0u;
+    c.SkinAmount = std::clamp(skinAmount, 0.0f, 2.0f);
+    c.OtherAmount = std::clamp(otherAmount, 0.0f, 2.0f);
+    if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
+        return false;
+    ID3D12DescriptorHeap* heaps[] = { heap.GetHeapCSU() };
+    InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
+    InCmdList->SetComputeRootSignature(_rootSignature);
+    InCmdList->SetPipelineState(_pipelineStateSkinMixInPlace);
     InCmdList->SetComputeRootDescriptorTable(0, heap.GetTableGPUStart());
     InCmdList->Dispatch((c.W + 15) / 16, (c.H + 15) / 16, 1);
     return true;
@@ -935,6 +1002,7 @@ RCAS_Dx12::~RCAS_Dx12()
     DeferredRelease::Release(_pipelineStateCloud);
     DeferredRelease::Release(_pipelineStateColour);
     DeferredRelease::Release(_pipelineStateSkinMix);
+    DeferredRelease::Release(_pipelineStateSkinMixInPlace);
     DeferredRelease::Release(_pipelineStateDofFocus);
     DeferredRelease::Release(_pipelineStateDof);
 

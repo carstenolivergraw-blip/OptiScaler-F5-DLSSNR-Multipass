@@ -6934,6 +6934,65 @@ void RenderExtrasCard(Config* config, float menuResScale)
         ImGui::EndDisabled();
     }
 
+    if (NrCard card("Performance##extrasperf", menuResScale); card.IsOpen())
+    {
+        {
+            bool half = config->DlssNrLightHalfRes.value_or_default();
+            if (ImGui::Checkbox("Occlusion & god rays at half resolution##extras", &half))
+                config->DlssNrLightHalfRes = half;
+            HelpMarker("Ambient occlusion and god rays are soft, so they are worked out for every 2x2 block of pixels "
+                       "and brought back up along the depth: edges stay clean, the cost drops to about a quarter.");
+        }
+        {
+            bool merge = config->DlssNrMergePasses.value_or_default();
+            if (ImGui::Checkbox("Steps in place (fewer copies)##extras", &merge))
+                config->DlssNrMergePasses = merge;
+            HelpMarker("Sharpening by skin and the HUD over the depth of field write straight into the picture "
+                       "instead of through an extra copy. The picture is exactly the same.");
+        }
+        {
+            bool costs = config->DlssNrShowCosts.value_or_default();
+            if (ImGui::Checkbox("Show costs##extras", &costs))
+                config->DlssNrShowCosts = costs;
+            HelpMarker("Measures on the graphics card what each step after Neural Rendering costs, in milliseconds per "
+                       "frame. At 30 FPS a frame has 33 ms; 1 ms is about 1 FPS.");
+        }
+        if (config->DlssNrShowCosts.value_or_default())
+        {
+            static const char* names[DlssNr::kFinishedStepCount] = {
+                "Neural Rendering (DLSS 5)", "Copies in and out", "Colour ranges", "Sharpening (+ by skin)",
+                "Fake HDR", "HUD protection", "Occlusion & god rays (half res.)", "Light & detail",
+                "Depth of field", "Realism (haze, night, glow, vignette)", "Cloud gaming mode", "Debanding",
+                "Film grain" };
+            float ms[DlssNr::kFinishedStepCount] = {};
+            bool running[DlssNr::kFinishedStepCount] = {};
+            if (!DlssNr::FinishedStepCosts(ms, running, DlssNr::kFinishedStepCount))
+                ImGui::TextDisabled("Measuring... (needs the finished picture with Neural Rendering running)");
+            else if (ImGui::BeginTable("##nrcosts", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+            {
+                float after = 0.0f;
+                for (int i = 0; i < DlssNr::kFinishedStepCount; ++i)
+                {
+                    if (!running[i])
+                        continue;
+                    if (i != 0)
+                        after += ms[i];
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::TextUnformatted(names[i]);
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::Text("%.2f ms", ms[i]);
+                }
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted("All steps after NR");
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Text("%.2f ms", after);
+                ImGui::EndTable();
+            }
+        }
+    }
+
     if (NrCard card("Cloud gaming & screenshot##nrcloud", menuResScale); card.IsOpen())
     {
         bool cloud = config->DlssNrCloudMode.value_or_default();

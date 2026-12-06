@@ -760,6 +760,146 @@ static unsigned g_dofFocusIndex = 0;
 static bool g_dofValid = false;
 static bool g_dofFresh = false; // the pair was just made: the next one to write is already writable
 
+// What each step after NR costs on the GPU ([DlssNr] ShowCosts, shown in Extras): a timestamp after every step, resolved
+// into a readback ring and read back several frames later, when the GPU is long past it. Smoothed, in milliseconds.
+namespace FxTiming
+{
+constexpr int kStamps = 24;
+constexpr int kRing = 8;
+static Late::ComPtr<ID3D12QueryHeap> g_heap;
+static Late::ComPtr<ID3D12Resource> g_readback;
+static bool g_failed = false;
+static bool g_active = false; // stamps are being written into this frame's list
+static unsigned g_slot = 0;
+static int g_count[kRing] = {};
+static uint8_t g_stepOf[kRing][kStamps] = {};
+static uint64_t g_frequency = 0;
+static std::mutex g_mutex;
+static float g_ms[kFinishedStepCount] = {};
+static bool g_seen[kFinishedStepCount] = {};
+static unsigned g_framesSeen = 0;
+
+static void ReadSlot(unsigned slot)
+{
+    const int n = g_count[slot];
+    g_count[slot] = 0;
+    if (n < 2 || !g_readback || g_frequency == 0)
+        return;
+    const D3D12_RANGE range { (SIZE_T) slot * kStamps * 8, (SIZE_T) (slot * kStamps + n) * 8 };
+    void* data = nullptr;
+    if (FAILED(g_readback->Map(0, &range, &data)) || data == nullptr)
+        return;
+    const auto* ticks = reinterpret_cast<const uint64_t*>(data) + (size_t) slot * kStamps;
+    float now[kFinishedStepCount] = {};
+    bool seen[kFinishedStepCount] = {};
+    bool sane = true;
+    for (int i = 1; i < n; ++i)
+    {
+        if (ticks[i] < ticks[i - 1] || ticks[i] - ticks[i - 1] > g_frequency) // backwards, or over a second: not real
+        {
+            sane = false;
+            break;
+        }
+        const int step = g_stepOf[slot][i];
+        now[step] += (float) ((double) (ticks[i] - ticks[i - 1]) * 1000.0 / (double) g_frequency);
+        seen[step] = true;
+    }
+    const D3D12_RANGE none { 0, 0 };
+    g_readback->Unmap(0, &none);
+    if (!sane)
+        return;
+    std::lock_guard lock(g_mutex);
+    for (int s = 0; s < kFinishedStepCount; ++s)
+    {
+        if (!seen[s])
+        {
+            g_ms[s] *= 0.9f; // a step that stopped running fades out
+            if (g_ms[s] < 0.005f)
+                g_seen[s] = false;
+            continue;
+        }
+        g_ms[s] = g_seen[s] ? g_ms[s] * 0.9f + now[s] * 0.1f : now[s];
+        g_seen[s] = true;
+    }
+    ++g_framesSeen;
+}
+
+// At the start of the frame's work, before NR's own dispatch
+static void Begin(ID3D12GraphicsCommandList* cmd, ID3D12CommandQueue* queue)
+{
+    g_active = false;
+    if (!Config::Instance()->DlssNrShowCosts.value_or_default() || g_failed || cmd == nullptr || queue == nullptr ||
+        cmd->GetType() == D3D12_COMMAND_LIST_TYPE_COPY)
+        return;
+    if (!g_heap)
+    {
+        D3D12_QUERY_HEAP_DESC hd {};
+        hd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+        hd.Count = kStamps * kRing;
+        const auto rb = CD3DX12_RESOURCE_DESC::Buffer((UINT64) kStamps * kRing * 8);
+        const CD3DX12_HEAP_PROPERTIES props(D3D12_HEAP_TYPE_READBACK);
+        if (FAILED(Late::device->CreateQueryHeap(&hd, IID_PPV_ARGS(g_heap.ReleaseAndGetAddressOf()))) ||
+            FAILED(Late::device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &rb,
+                                                         D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                         IID_PPV_ARGS(g_readback.ReleaseAndGetAddressOf()))))
+        {
+            g_heap.Reset();
+            g_readback.Reset();
+            g_failed = true;
+            LOG_INFO("Costs after NR: timestamps are not available here");
+            return;
+        }
+    }
+    UINT64 f = 0;
+    if (FAILED(queue->GetTimestampFrequency(&f)) || f == 0)
+        return;
+    g_frequency = f;
+    g_slot = (g_slot + 1) % kRing;
+    ReadSlot(g_slot); // written kRing frames ago
+    g_active = true;
+    g_count[g_slot] = 1;
+    cmd->EndQuery(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_slot * kStamps);
+}
+
+// The time since the last stamp belongs to Step
+static void Mark(ID3D12GraphicsCommandList* cmd, FinishedStep step)
+{
+    if (!g_active || g_count[g_slot] >= kStamps)
+        return;
+    const int i = g_count[g_slot]++;
+    g_stepOf[g_slot][i] = (uint8_t) step;
+    cmd->EndQuery(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_slot * kStamps + i);
+}
+
+static void End(ID3D12GraphicsCommandList* cmd)
+{
+    if (!g_active)
+        return;
+    g_active = false;
+    cmd->ResolveQueryData(g_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, g_slot * kStamps, g_count[g_slot], g_readback.Get(),
+                          (UINT64) g_slot * kStamps * 8);
+}
+} // namespace FxTiming
+
+// Whether a picture of this format can be read from unordered access in a shader (steps that work in place need it)
+static bool TypedLoadOk(DXGI_FORMAT format)
+{
+    static DXGI_FORMAT known = DXGI_FORMAT_UNKNOWN;
+    static bool ok = false;
+    if (format == known)
+        return ok;
+    known = format;
+    ok = false;
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT fs { format, D3D12_FORMAT_SUPPORT1_NONE, D3D12_FORMAT_SUPPORT2_NONE };
+    if (Late::device && SUCCEEDED(Late::device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &fs, sizeof(fs))))
+        ok = (fs.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
+    LOG_INFO("Steps after NR in place: {} for format {}", ok ? "possible" : "not possible", (int) format);
+    return ok;
+}
+
+// Occlusion and god rays at half resolution ([DlssNr] LightHalfRes): (W+1)/2 x (H+1)/2, UNORDERED_ACCESS between frames
+static Late::ComPtr<ID3D12Resource> g_lightHalf;
+
 // Sharpening, Fake HDR and film grain on NR's finished picture, in that order, each one that is wanted. The picture
 // is read through a copy (the RCAS buffer) and the steps go back and forth between that buffer and a scratch; the
 // last result is copied back into the picture. Both stay in UNORDERED_ACCESS / NON_PIXEL_SHADER_RESOURCE (buffer)
@@ -812,6 +952,8 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
     Barrier(cmd, picture, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
     cmd->CopyResource(buffer, picture);
     g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    FxTiming::Mark(cmd, FinishedStep::Copies);
+    const bool inPlace = Config::Instance()->DlssNrMergePasses.value_or_default() && TypedLoadOk(desc.Format);
 
     // Where the picture is now: the buffer (readable) or the scratch (just written, UNORDERED_ACCESS)
     bool inScratch = false;
@@ -863,6 +1005,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         const auto [in, out] = prepare();
         const bool ran = g_finishedRcas->DispatchColour(cmd, in, out, cs);
         finish(ran);
+        FxTiming::Mark(cmd, FinishedStep::Colour);
         static bool said = false;
         if (ran && !std::exchange(said, true))
             LOG_INFO("Colour ranges on the finished picture: running");
@@ -885,7 +1028,40 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         finish(ran);
         // By skin: the sharpened picture (now current) and the one before it (the other target, untouched) are mixed
         // into g_skinMixOut, which then takes the place of the one before it
-        if (ran && Config::Instance()->DlssNrSharpenSkinOnly.value_or_default())
+        if (ran && Config::Instance()->DlssNrSharpenSkinOnly.value_or_default() && inPlace)
+        {
+            // In place: the sharpened picture (current) becomes the mix, the one before it is only read
+            ID3D12Resource* const sharpened = inScratch ? scratch : buffer;
+            ID3D12Resource* const before = inScratch ? buffer : scratch;
+            if (inScratch)
+            {
+                const auto uav = CD3DX12_RESOURCE_BARRIER::UAV(scratch);
+                cmd->ResourceBarrier(1, &uav);
+                g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            }
+            else
+            {
+                Barrier(cmd, scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
+            const bool mixed = g_finishedRcas->DispatchSkinMixInPlace(
+                cmd, sharpened, before, Config::Instance()->DlssNrSharpenSkinAmount.value_or_default(),
+                Config::Instance()->DlssNrSharpenOtherAmount.value_or_default(), hdr);
+            if (inScratch)
+            {
+                const auto uav = CD3DX12_RESOURCE_BARRIER::UAV(scratch);
+                cmd->ResourceBarrier(1, &uav);
+            }
+            else
+            {
+                g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                Barrier(cmd, scratch, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
+            static bool saidMix = false;
+            if (mixed && !std::exchange(saidMix, true))
+                LOG_INFO("Sharpening after NR by skin: running (in place)");
+        }
+        else if (ran && Config::Instance()->DlssNrSharpenSkinOnly.value_or_default())
         {
             if (g_skinMixOut && (g_skinMixOut->GetDesc().Width != desc.Width ||
                                  g_skinMixOut->GetDesc().Height != desc.Height ||
@@ -924,6 +1100,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
                 }
             }
         }
+        FxTiming::Mark(cmd, FinishedStep::Sharpen);
         static bool said = false;
         if (ran && !std::exchange(said, true))
             LOG_INFO("Sharpening after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
@@ -939,6 +1116,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         const auto [in, out] = prepare();
         const bool ran = g_finishedFakeHdr->Dispatch(cmd, in, out, settings);
         finish(ran);
+        FxTiming::Mark(cmd, FinishedStep::FakeHdr);
         static bool said = false;
         if (ran && !std::exchange(said, true))
             LOG_INFO("Fake HDR after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
@@ -1015,6 +1193,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             // The mask is read from here on
             Barrier(cmd, g_hudMask.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             hudMaskReadable = true;
+            FxTiming::Mark(cmd, FinishedStep::Hud);
             static bool said = false;
             if (!std::exchange(said, true))
                 LOG_INFO("HUD protection on the finished picture: learning");
@@ -1047,10 +1226,24 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             ls.depthY = frame.DepthSubrectBaseY;
             ls.depthW = frame.RenderSubrectWidth;
             ls.depthH = frame.RenderSubrectHeight;
+            // Occlusion and god rays at half resolution, brought back up by depth
+            ID3D12Resource* half = nullptr;
+            if (cfg->DlssNrLightHalfRes.value_or_default() && (ls.ao || ls.godRays) && depth != nullptr)
+            {
+                const UINT64 hw = (desc.Width + 1) / 2;
+                const UINT hh = (desc.Height + 1) / 2;
+                if (g_lightHalf && (g_lightHalf->GetDesc().Width != hw || g_lightHalf->GetDesc().Height != hh))
+                    g_lightHalf.Reset();
+                if (!g_lightHalf)
+                    g_lightHalf.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, (unsigned) hw, hh));
+                half = g_lightHalf.Get();
+            }
             const auto [in, out] = prepare();
             const bool ran = g_finishedFx->Light(cmd, in, depth, hudMaskReadable ? g_hudMask.Get() : nullptr,
-                                                 g_sunSpot.Get(), out, ls);
+                                                 g_sunSpot.Get(), out, ls, half,
+                                                 [&]() { FxTiming::Mark(cmd, FinishedStep::LightHalf); });
             finish(ran);
+            FxTiming::Mark(cmd, FinishedStep::Light);
             static bool said = false;
             if (ran && !std::exchange(said, true))
                 LOG_INFO("Ambient occlusion / clarity / god rays on the finished picture: running");
@@ -1102,16 +1295,44 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             finish(ran);
             g_dofFresh = false;
             // The HUD back over the blur: (blurred, before it) -> a third texture -> into the place of "before"
-            if (ran && hudMaskReadable && g_skinMixOut == nullptr)
+            if (ran && hudMaskReadable && inPlace)
+            {
+                // In place: the blurred picture (current) gets the HUD back from the one before it
+                ID3D12Resource* const blurred = inScratch ? scratch : buffer;
+                ID3D12Resource* const before = inScratch ? buffer : scratch;
+                if (inScratch)
+                {
+                    const auto uav = CD3DX12_RESOURCE_BARRIER::UAV(scratch);
+                    cmd->ResourceBarrier(1, &uav);
+                    g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                }
+                else
+                {
+                    Barrier(cmd, scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                    g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                }
+                g_finishedFx->RestoreHudInPlace(cmd, blurred, before, g_hudMask.Get(), hdr);
+                if (inScratch)
+                {
+                    const auto uav = CD3DX12_RESOURCE_BARRIER::UAV(scratch);
+                    cmd->ResourceBarrier(1, &uav);
+                }
+                else
+                {
+                    g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                    Barrier(cmd, scratch, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                }
+            }
+            if (ran && hudMaskReadable && !inPlace && g_skinMixOut == nullptr)
                 g_skinMixOut.Attach(CreateScratch(Late::device.Get(), desc.Format, (unsigned) desc.Width, desc.Height));
-            if (ran && hudMaskReadable && g_skinMixOut &&
+            if (ran && hudMaskReadable && !inPlace && g_skinMixOut &&
                 (g_skinMixOut->GetDesc().Width != desc.Width || g_skinMixOut->GetDesc().Height != desc.Height ||
                  g_skinMixOut->GetDesc().Format != desc.Format))
             {
                 g_skinMixOut.Reset();
                 g_skinMixOut.Attach(CreateScratch(Late::device.Get(), desc.Format, (unsigned) desc.Width, desc.Height));
             }
-            if (ran && hudMaskReadable && g_skinMixOut)
+            if (ran && hudMaskReadable && !inPlace && g_skinMixOut)
             {
                 ID3D12Resource* const blurred = inScratch ? scratch : buffer;
                 ID3D12Resource* const before = inScratch ? buffer : scratch;
@@ -1147,6 +1368,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                 g_dofValid = false;
             }
+            FxTiming::Mark(cmd, FinishedStep::Dof);
             static bool said = false;
             if (ran && !std::exchange(said, true))
                 LOG_INFO("Depth of field on the finished picture: running ({}x{})", desc.Width, desc.Height);
@@ -1182,6 +1404,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             const auto [in, out] = prepare();
             const bool ran = g_finishedFx->Realism(cmd, in, depth, hudMaskReadable ? g_hudMask.Get() : nullptr, out, rs);
             finish(ran);
+            FxTiming::Mark(cmd, FinishedStep::Realism);
             static bool said = false;
             if (ran && !std::exchange(said, true))
                 LOG_INFO("Realism effects on the finished picture: running");
@@ -1236,6 +1459,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         }
         else
             g_cloudHistoryValid = false;
+        FxTiming::Mark(cmd, FinishedStep::Cloud);
         static bool said = false;
         if (ran && !std::exchange(said, true))
             LOG_INFO("Cloud gaming mode on the finished picture: running ({}x{})", desc.Width, desc.Height);
@@ -1252,6 +1476,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
                                                   Config::Instance()->DlssNrDebandRadius.value_or_default(), hdr,
                                                   ++g_debandFrame);
             finish(ran);
+            FxTiming::Mark(cmd, FinishedStep::Deband);
             static bool said = false;
             if (ran && !std::exchange(said, true))
                 LOG_INFO("Debanding on the finished picture: running");
@@ -1263,6 +1488,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         const auto [in, out] = prepare();
         const bool ran = g_finishedRcas->DispatchGrain(cmd, in, out, grain, hdr);
         finish(ran);
+        FxTiming::Mark(cmd, FinishedStep::Grain);
         static bool said = false;
         if (ran && !std::exchange(said, true))
             LOG_INFO("Film grain on the finished picture: running ({:.3f})", grain);
@@ -1288,6 +1514,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+    FxTiming::Mark(cmd, FinishedStep::Copies);
 }
 
 // Comparison screenshot ([DlssNr] CompareShotKey): the key shows the comparison with labels for a few frames, the
@@ -1542,6 +1769,17 @@ static void Submitted(ID3D12Fence* fence, uint64_t value)
 } // namespace CompareShot
 
 void RequestCompareShot() { CompareShot::g_request = true; }
+
+bool FinishedStepCosts(float* ms, bool* running, int count)
+{
+    std::lock_guard lock(FxTiming::g_mutex);
+    for (int i = 0; i < count && i < kFinishedStepCount; ++i)
+    {
+        ms[i] = FxTiming::g_ms[i];
+        running[i] = FxTiming::g_seen[i];
+    }
+    return FxTiming::g_framesSeen > 0;
+}
 
 void FinishedPictureSize(unsigned& width, unsigned& height)
 {
@@ -1813,8 +2051,10 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
                 frame.OutputArrivalState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
             }
         }
+        FxTiming::Begin(cmd, Late::RealQueue(queue));
         if (colorReady)
             g_compose->Dispatch(cmd, nrColor, slot.depth.Get(), motion, nrColor, frame, queue);
+        FxTiming::Mark(cmd, FinishedStep::Nr);
         if (pq && colorReady && g_nr.successfulDispatches > before && Config::Instance()->DlssNrApplyModel.value_or_default())
         {
             RecordPqEncode(cmd, slot.linear.Get(), color.Get(), D3D12_RESOURCE_STATE_PRESENT, slot.encoded.Get(),
@@ -1863,6 +2103,7 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
                 g_cloudHistoryValid = false;
             CompareShot::Capture(cmd, color.Get(), desc);
         }
+        FxTiming::End(cmd);
         Barrier(cmd, slot.motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         if (slot.depth) Barrier(cmd, slot.depth.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     }

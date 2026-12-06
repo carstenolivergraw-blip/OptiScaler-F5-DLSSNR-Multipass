@@ -5,6 +5,7 @@
 #include <Config.h>
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <string>
 #include <wrl/client.h>
@@ -73,6 +74,20 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     if (id.x >= W || id.y >= H) return;
     const float h = HudWeight(id.xy, T2);
     Dst[id.xy] = lerp(T0.Load(int3(id.xy, 0)), T1.Load(int3(id.xy, 0)), h);
+}
+)";
+
+// In place: Dst holds the effect and gets the HUD back from T1 (before it) where the mask T2 says so. Every pixel is
+// read and written by its own thread only, so no copy is needed.
+const char* kHudRestoreInPlace = R"(
+RWTexture2D<float4> Dst : register(u0);
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    const float h = HudWeight(id.xy, T2);
+    if (h <= 0.0) return;
+    Dst[id.xy] = lerp(Dst[id.xy], T1.Load(int3(id.xy, 0)), h);
 }
 )";
 
@@ -212,14 +227,113 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 }
 )";
 
-// T0 colour, T1 depth, T2 mask, T3 sun. A: ao on, strength, radius, -; B: clarity on, strength, figures only, -;
-// C: rays on, strength, length, -
-const char* kLight = R"(
-RWTexture2D<float4> Dst : register(u0);
+// Ambient occlusion and god rays as amounts: occlusion 0..1, rays as the light to add. Shared by the full-resolution
+// light pass and the half-resolution one. T0 colour, T1 depth, T3 sun.
+const char* kLightParts = R"(
 float DepthNear(float2 uv)
 {
     const float d = T1.Load(int3(Reg(uv), 0)).x;
     return (Flags & 2u) != 0 ? d : 1.0 - d;
+}
+float Occlusion(float2 uv, float noise)
+{
+    const float wc = DepthNear(uv);
+    if (wc <= 1e-7) return 0.0;
+    const float rpx = lerp(0.008, 0.045, saturate(A2)) * H;
+    float occ = 0.0;
+    [unroll] for (int i = 0; i < 6; ++i)
+    {
+        const float a = (i + noise) * 0.5235988; // spread over half a turn
+        const float r = (0.35 + 0.65 * frac(noise + i * 0.618)) * rpx;
+        const float2 o = float2(cos(a), sin(a)) * r / float2(W, H);
+        const float w1 = DepthNear(saturate(uv + o));
+        const float w2 = DepthNear(saturate(uv - o));
+        // relative nearness: (z_c - z_s) / z_c = 1 - w_c / w_s
+        const float n1 = w1 > 1e-7 ? 1.0 - wc / w1 : -1.0;
+        const float n2 = w2 > 1e-7 ? 1.0 - wc / w2 : -1.0;
+        const float n = min(n1, n2);
+        occ += saturate(n * 12.0) * (1.0 - smoothstep(0.2, 0.45, max(n1, n2)));
+    }
+    return occ / 6.0;
+}
+float Rays(float2 uv, float noise)
+{
+    const float4 sun = T3.Load(int3(0, 0, 0));
+    if (!(sun.w > 0.5 && sun.z > 0.0)) return 0.0;
+    const float2 toSun = sun.xy - uv;
+    const int steps = 24;
+    const float2 stepUv = toSun * lerp(0.3, 1.0, saturate(C2)) / steps;
+    float2 p = uv + stepUv * noise;
+    float rays = 0.0;
+    float decay = 1.0;
+    float skySteps = 0.0;
+    [loop] for (int i = 0; i < steps; ++i)
+    {
+        const float3 s = Disp(T0.Load(int3(int(saturate(p.x) * (W - 1)), int(saturate(p.y) * (H - 1)), 0)).rgb);
+        const bool sky = DepthNear(saturate(p)) < 1e-6;
+        rays += sky ? saturate((Luma(s) - 0.6) / 0.4) * decay : 0.0;
+        skySteps += sky ? 1.0 : 0.0;
+        decay *= 0.95;
+        p += stepUv;
+    }
+    rays /= steps;
+    // Shafts only where light comes through gaps: open sky all the way (or no sky at all) gives none
+    const float f = skySteps / steps;
+    rays *= saturate(4.0 * f * (1.0 - f));
+    // and not on the sky itself, only in the air in front of things
+    rays *= DepthNear(uv) < 1e-6 ? 0.15 : 1.0;
+    const float dist = length(toSun * float2(float(W) / float(H), 1.0));
+    const float fall = saturate(1.0 - dist * 0.8);
+    return rays * fall * sun.z * saturate(C1) * 1.5;
+}
+)";
+
+// Half resolution: one value per 2x2 block. Half (u0): occlusion, rays, depth (DepthNear), -
+const char* kLightHalf = R"(
+RWTexture2D<float4> Half : register(u0);
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    const uint hw = (W + 1) / 2, hh = (H + 1) / 2;
+    if (id.x >= hw || id.y >= hh) return;
+    const float2 uv = saturate((float2(id.xy) * 2.0 + 1.0) / float2(W, H));
+    const float noise = frac(52.9829189 * frac(dot(float2(id.xy), float2(0.06711056, 0.00583715))));
+    const float occ = A0 > 0.5 ? Occlusion(uv, noise) : 0.0;
+    const float rays = C0 > 0.5 ? Rays(uv, noise) : 0.0;
+    Half[id.xy] = float4(occ, rays, DepthNear(uv), 0.0);
+}
+)";
+
+// T0 colour, T1 depth, T2 mask, T3 sun (or, Flags 16, the half-resolution occlusion and rays). A: ao on, strength,
+// radius, -; B: clarity on, strength, figures only, -; C: rays on, strength, length, -
+const char* kLight = R"(
+RWTexture2D<float4> Dst : register(u0);
+// The half-resolution values at this pixel: the four nearest, each by its distance and by how alike its depth is,
+// so a value never bleeds across an edge (a figure against the sky keeps a clean outline)
+float2 FromHalf(uint2 px, float wc)
+{
+    const int hw = int((W + 1) / 2), hh = int((H + 1) / 2);
+    const float2 hp = (float2(px) + 0.5) * 0.5 - 0.5;
+    const int2 b = int2(floor(hp));
+    const float2 f = hp - float2(b);
+    float2 sum = 0.0;
+    float wsum = 0.0;
+    float2 nearest = 0.0;
+    float best = -1.0;
+    [unroll] for (int y = 0; y <= 1; ++y)
+        [unroll] for (int x = 0; x <= 1; ++x)
+        {
+            const int2 q = clamp(b + int2(x, y), int2(0, 0), int2(hw - 1, hh - 1));
+            const float4 s = T3.Load(int3(q, 0));
+            const float bw = (x == 1 ? f.x : 1.0 - f.x) * (y == 1 ? f.y : 1.0 - f.y);
+            const float rel = abs(s.z - wc) / max(max(s.z, wc), 1e-7);
+            const float w = bw * exp(-rel * 24.0) + 1e-6 * bw;
+            sum += s.xy * w;
+            wsum += w;
+            const float like = 1.0 - rel;
+            if (like > best) { best = like; nearest = s.xy; }
+        }
+    return wsum > 1e-5 ? sum / wsum : nearest;
 }
 float SkinWeight(float3 d)
 {
@@ -242,32 +356,18 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float keep = (Flags & 8u) != 0 ? HudWeight(id.xy, T2) : 0.0;
     const float noise = frac(52.9829189 * frac(dot(float2(id.xy), float2(0.06711056, 0.00583715))));
 
-    // Ambient occlusion: pairs of opposite samples; a crease darkens only where both sides come nearer than the
-    // centre, so a plain slope does not grey itself
-    if (A0 > 0.5)
+    // Ambient occlusion (pairs of opposite samples: a crease darkens only where both sides come nearer than the
+    // centre, so a plain slope does not grey itself) and god rays; at half resolution when Flags 16 says so
+    float2 parts = 0.0;
+    if (A0 > 0.5 || C0 > 0.5)
     {
-        const float wc = DepthNear(uv);
-        if (wc > 1e-7)
-        {
-            const float rpx = lerp(0.008, 0.045, saturate(A2)) * H;
-            float occ = 0.0;
-            [unroll] for (int i = 0; i < 6; ++i)
-            {
-                const float a = (i + noise) * 0.5235988; // spread over half a turn
-                const float r = (0.35 + 0.65 * frac(noise + i * 0.618)) * rpx;
-                const float2 o = float2(cos(a), sin(a)) * r / float2(W, H);
-                const float w1 = DepthNear(saturate(uv + o));
-                const float w2 = DepthNear(saturate(uv - o));
-                // relative nearness: (z_c - z_s) / z_c = 1 - w_c / w_s
-                const float n1 = w1 > 1e-7 ? 1.0 - wc / w1 : -1.0;
-                const float n2 = w2 > 1e-7 ? 1.0 - wc / w2 : -1.0;
-                const float n = min(n1, n2);
-                occ += saturate(n * 12.0) * (1.0 - smoothstep(0.2, 0.45, max(n1, n2)));
-            }
-            occ /= 6.0;
-            d *= 1.0 - saturate(A1) * occ * 0.85;
-        }
+        if ((Flags & 16u) != 0)
+            parts = FromHalf(id.xy, DepthNear(uv));
+        else
+            parts = float2(A0 > 0.5 ? Occlusion(uv, noise) : 0.0, C0 > 0.5 ? Rays(uv, noise) : 0.0);
     }
+    if (A0 > 0.5)
+        d *= 1.0 - saturate(A1) * parts.x * 0.85;
 
     // Clarity: local contrast of mid-sized detail, strongest in the midtones
     if (B0 > 0.5)
@@ -287,39 +387,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         d += (Disp(c4.rgb) - blur) * saturate(B1) * mid * where;
     }
 
-    // God rays: march toward the brightest sky and gather the bright sky on the way
+    // God rays: marched toward the brightest sky, gathering the bright sky on the way (Rays)
     if (C0 > 0.5)
-    {
-        const float4 sun = T3.Load(int3(0, 0, 0));
-        if (sun.w > 0.5 && sun.z > 0.0)
-        {
-            const float2 toSun = sun.xy - uv;
-            const int steps = 24;
-            const float2 stepUv = toSun * lerp(0.3, 1.0, saturate(C2)) / steps;
-            float2 p = uv + stepUv * noise;
-            float rays = 0.0;
-            float decay = 1.0;
-            float skySteps = 0.0;
-            [loop] for (int i = 0; i < steps; ++i)
-            {
-                const float3 s = Disp(T0.Load(int3(int(saturate(p.x) * (W - 1)), int(saturate(p.y) * (H - 1)), 0)).rgb);
-                const bool sky = DepthNear(saturate(p)) < 1e-6;
-                rays += sky ? saturate((Luma(s) - 0.6) / 0.4) * decay : 0.0;
-                skySteps += sky ? 1.0 : 0.0;
-                decay *= 0.95;
-                p += stepUv;
-            }
-            rays /= steps;
-            // Shafts only where light comes through gaps: open sky all the way (or no sky at all) gives none
-            const float f = skySteps / steps;
-            rays *= saturate(4.0 * f * (1.0 - f));
-            // and not on the sky itself, only in the air in front of things
-            rays *= DepthNear(uv) < 1e-6 ? 0.15 : 1.0;
-            const float dist = length(toSun * float2(float(W) / float(H), 1.0));
-            const float fall = saturate(1.0 - dist * 0.8);
-            d += rays * fall * sun.z * saturate(C1) * float3(1.0, 0.93, 0.8) * 1.5;
-        }
-    }
+        d += parts.y * float3(1.0, 0.93, 0.8);
 
     d = lerp(saturate(d), original, keep);
     Dst[id.xy] = float4(FromDisp(d), c4.a);
@@ -387,6 +457,8 @@ FinishedFx_Dx12::~FinishedFx_Dx12()
         return;
     DeferredRelease::Release(_hudLearn);
     DeferredRelease::Release(_hudRestore);
+    DeferredRelease::Release(_hudRestoreInPlace);
+    DeferredRelease::Release(_lightHalf);
     DeferredRelease::Release(_realism);
     DeferredRelease::Release(_sunFind);
     DeferredRelease::Release(_light);
@@ -399,17 +471,18 @@ bool FinishedFx_Dx12::Ensure()
 {
     if (!_init || _device == nullptr || _failed)
         return false;
-    if (_hudLearn && _hudRestore && _realism && _sunFind && _light && _deband)
+    if (_hudLearn && _hudRestore && _hudRestoreInPlace && _realism && _sunFind && _light && _lightHalf && _deband)
         return true;
-    const auto make = [&](ID3D12PipelineState** pso, const std::string& body)
+    const auto make = [&](ID3D12PipelineState** pso, const std::string& body, bool lightParts = false)
     {
-        const std::string source = std::string(kCommon) + kHudWeight + body;
+        const std::string source = std::string(kCommon) + kHudWeight + (lightParts ? kLightParts : "") + body;
         Microsoft::WRL::ComPtr<ID3DBlob> blob;
         blob.Attach(CompileShader(source.c_str(), "CSMain", "cs_5_0"));
         return blob && CreateComputeShader(_device, _rootSignature, pso, blob.Get(), {});
     };
-    if (!make(&_hudLearn, kHudLearn) || !make(&_hudRestore, kHudRestore) || !make(&_realism, kRealism) ||
-        !make(&_sunFind, kSunFind) || !make(&_light, kLight) || !make(&_deband, kDeband))
+    if (!make(&_hudLearn, kHudLearn) || !make(&_hudRestore, kHudRestore) ||
+        !make(&_hudRestoreInPlace, kHudRestoreInPlace) || !make(&_realism, kRealism) || !make(&_sunFind, kSunFind) ||
+        !make(&_light, kLight, true) || !make(&_lightHalf, kLightHalf, true) || !make(&_deband, kDeband))
     {
         LOG_ERROR("[{0}] Realism effects: the shaders could not be made", _name);
         _failed = true;
@@ -488,6 +561,28 @@ bool FinishedFx_Dx12::RestoreHud(ID3D12GraphicsCommandList* cmd, ID3D12Resource*
     return true;
 }
 
+bool FinishedFx_Dx12::RestoreHudInPlace(ID3D12GraphicsCommandList* cmd, ID3D12Resource* effect, ID3D12Resource* before,
+                                        ID3D12Resource* mask, bool isHdr)
+{
+    if (!cmd || !effect || !before || !mask || !Ensure())
+        return false;
+    FrameDescriptorHeap& heap = NextHeap();
+    CreateShaderResourceView(_device, before, heap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, before, heap.GetSrvCPU(1));
+    CreateShaderResourceView(_device, mask, heap.GetSrvCPU(2));
+    CreateShaderResourceView(_device, before, heap.GetSrvCPU(3));
+    CreateUnorderedAccessView(_device, effect, heap.GetUavCPU(0), 0);
+    const auto desc = effect->GetDesc();
+    FxConstants c {};
+    c.W = (uint32_t) desc.Width;
+    c.H = desc.Height;
+    c.Flags = isHdr ? 1u : 0u;
+    if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
+        return false;
+    Bind(cmd, _rootSignature, _hudRestoreInPlace, heap, c.W, c.H);
+    return true;
+}
+
 bool FinishedFx_Dx12::Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth,
                               ID3D12Resource* mask, ID3D12Resource* out, const RealismSettings& s)
 {
@@ -538,7 +633,8 @@ bool FinishedFx_Dx12::Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in
 }
 
 bool FinishedFx_Dx12::Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth,
-                            ID3D12Resource* mask, ID3D12Resource* sun, ID3D12Resource* out, const LightSettings& s)
+                            ID3D12Resource* mask, ID3D12Resource* sun, ID3D12Resource* out, const LightSettings& s,
+                            ID3D12Resource* half, const std::function<void()>& afterHalf)
 {
     if (!cmd || !in || !out || !Ensure())
         return false;
@@ -574,6 +670,14 @@ bool FinishedFx_Dx12::Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, 
     c.C[1] = clamp01(s.godRaysStrength);
     c.C[2] = clamp01(s.godRaysLength);
 
+    // Half resolution for occlusion and rays: the half texture must be (W+1)/2 x (H+1)/2, in UNORDERED_ACCESS
+    bool useHalf = half != nullptr && depth != nullptr && (c.A[0] > 0.5f || c.C[0] > 0.5f);
+    if (useHalf)
+    {
+        const auto hd = half->GetDesc();
+        useHalf = hd.Width == (c.W + 1) / 2 && hd.Height == (c.H + 1) / 2;
+    }
+
     if (rays)
     {
         FrameDescriptorHeap& heap = NextHeap();
@@ -595,15 +699,43 @@ bool FinishedFx_Dx12::Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, 
         cmd->ResourceBarrier(1, &toRead);
     }
 
+    if (useHalf)
+    {
+        FrameDescriptorHeap& heap = NextHeap();
+        CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
+        CreateShaderResourceView(_device, depth, heap.GetSrvCPU(1));
+        CreateShaderResourceView(_device, in, heap.GetSrvCPU(2));
+        CreateShaderResourceView(_device, rays ? sun : in, heap.GetSrvCPU(3));
+        CreateUnorderedAccessView(_device, half, heap.GetUavCPU(0), 0);
+        if (CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
+        {
+            Bind(cmd, _rootSignature, _lightHalf, heap, (c.W + 1) / 2, (c.H + 1) / 2);
+            const auto toRead = CD3DX12_RESOURCE_BARRIER::Transition(half, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            cmd->ResourceBarrier(1, &toRead);
+            c.Flags |= 16u;
+        }
+        else
+            useHalf = false;
+    }
+    if (afterHalf)
+        afterHalf();
+
     FrameDescriptorHeap& heap = NextHeap();
     CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
     CreateShaderResourceView(_device, depth ? depth : in, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(2));
-    CreateShaderResourceView(_device, rays ? sun : in, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, useHalf ? half : (rays ? sun : in), heap.GetSrvCPU(3));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const bool ok = CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0));
     if (ok)
         Bind(cmd, _rootSignature, _light, heap, c.W, c.H);
+    if (useHalf)
+    {
+        const auto back = CD3DX12_RESOURCE_BARRIER::Transition(half, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        cmd->ResourceBarrier(1, &back);
+    }
     if (rays)
     {
         const auto back = CD3DX12_RESOURCE_BARRIER::Transition(sun, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,

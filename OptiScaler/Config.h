@@ -462,6 +462,11 @@ class Config
     CustomOptional<bool> DlssNrDeband { false };
     CustomOptional<float> DlssNrDebandStrength { 0.5f };
     CustomOptional<float> DlssNrDebandRadius { 0.5f };
+    // Performance: what each step after NR costs (Extras), occlusion and god rays at half resolution, and steps that
+    // write their result in place instead of through a copy
+    CustomOptional<bool> DlssNrShowCosts { false };
+    CustomOptional<bool> DlssNrLightHalfRes { true };
+    CustomOptional<bool> DlssNrMergePasses { true };
     CustomOptional<std::string> DlssNrTvProfile { "3 TV" };
     CustomOptional<std::string> DlssNrTvNormalProfile { "7 Perfekt" };
     CustomOptional<uint32_t> DlssNrTvMinWidth { 2560 };

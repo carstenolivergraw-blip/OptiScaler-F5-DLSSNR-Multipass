@@ -1,6 +1,7 @@
 #pragma once
 
 #include <d3d12.h>
+#include <functional>
 #include <d3dx/d3dx12.h>
 #include <shaders/Shader_Dx12Utils.h>
 #include <shaders/Shader_Dx12.h>
@@ -19,6 +20,8 @@ class FinishedFx_Dx12 : public Shader_Dx12
 
     ID3D12PipelineState* _hudLearn = nullptr;
     ID3D12PipelineState* _hudRestore = nullptr;
+    ID3D12PipelineState* _hudRestoreInPlace = nullptr;
+    ID3D12PipelineState* _lightHalf = nullptr;
     ID3D12PipelineState* _realism = nullptr;
     ID3D12PipelineState* _sunFind = nullptr;
     ID3D12PipelineState* _light = nullptr;
@@ -40,6 +43,11 @@ class FinishedFx_Dx12 : public Shader_Dx12
     // UNORDERED_ACCESS) is read and written; Current and Previous are the picture now and one frame ago.
     bool LearnHud(ID3D12GraphicsCommandList* cmd, ID3D12Resource* current, ID3D12Resource* previous,
                   ID3D12Resource* motion, ID3D12Resource* mask, const HudSettings& s);
+
+    // Effect = lerp(Effect, Before, hud mask) in place: Effect in UNORDERED_ACCESS, Before and Mask readable. Needs
+    // typed loads of Effect's format from unordered access (TypedLoadOk).
+    bool RestoreHudInPlace(ID3D12GraphicsCommandList* cmd, ID3D12Resource* effect, ID3D12Resource* before,
+                           ID3D12Resource* mask, bool isHdr);
 
     // Out = lerp(Effect, Before, hud mask): an effect undone where the HUD is.
     bool RestoreHud(ID3D12GraphicsCommandList* cmd, ID3D12Resource* effect, ID3D12Resource* before,
@@ -80,8 +88,11 @@ class FinishedFx_Dx12 : public Shader_Dx12
     };
     // Ambient occlusion, clarity and god rays. Sun (1x1 R32G32B32A32_FLOAT, UNORDERED_ACCESS) is where the brightest
     // sky is, found first; it ends as UNORDERED_ACCESS again. Depth is needed for occlusion and rays.
+    // Half (R16G16B16A16_FLOAT, (W+1)/2 x (H+1)/2, UNORDERED_ACCESS, may be null): occlusion and rays are worked out
+    // per 2x2 block there and brought back up by depth, so edges stay clean. AfterHalf runs between the two passes.
     bool Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth, ID3D12Resource* mask,
-               ID3D12Resource* sun, ID3D12Resource* out, const LightSettings& s);
+               ID3D12Resource* sun, ID3D12Resource* out, const LightSettings& s, ID3D12Resource* half = nullptr,
+               const std::function<void()>& afterHalf = {});
 
     // Debanding: smooth steps in gradients (sky, fog, dark ramps), with a fine dither
     bool Deband(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* out, float strength, float radius,

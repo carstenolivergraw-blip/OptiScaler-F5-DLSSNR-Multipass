@@ -1401,6 +1401,9 @@ void Config::ReadDlssNr()
     DlssNrDeband.set_from_config(readBool("DlssNr", "Deband"));
     DlssNrDebandStrength.set_from_config(readFloat("DlssNr", "DebandStrength"));
     DlssNrDebandRadius.set_from_config(readFloat("DlssNr", "DebandRadius"));
+    DlssNrShowCosts.set_from_config(readBool("DlssNr", "ShowCosts"));
+    DlssNrLightHalfRes.set_from_config(readBool("DlssNr", "LightHalfRes"));
+    DlssNrMergePasses.set_from_config(readBool("DlssNr", "MergePasses"));
     DlssNrTvProfile.set_from_config(readString("DlssNr", "TvProfile"));
     DlssNrTvNormalProfile.set_from_config(readString("DlssNr", "TvNormalProfile"));
     DlssNrTvMinWidth.set_from_config(readUInt("DlssNr", "TvMinWidth"));
@@ -1780,6 +1783,9 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "Deband", GetBoolValue(c.DlssNrDeband.value_for_config()).c_str());
         out.SetValue("DlssNr", "DebandStrength", GetFloatValue(c.DlssNrDebandStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "DebandRadius", GetFloatValue(c.DlssNrDebandRadius.value_for_config()).c_str());
+        out.SetValue("DlssNr", "ShowCosts", GetBoolValue(c.DlssNrShowCosts.value_for_config()).c_str());
+        out.SetValue("DlssNr", "LightHalfRes", GetBoolValue(c.DlssNrLightHalfRes.value_for_config()).c_str());
+        out.SetValue("DlssNr", "MergePasses", GetBoolValue(c.DlssNrMergePasses.value_for_config()).c_str());
         out.SetValue("DlssNr", "TvProfile", c.DlssNrTvProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "TvNormalProfile", c.DlssNrTvNormalProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "TvMinWidth", GetIntValue(c.DlssNrTvMinWidth.value_for_config()).c_str());

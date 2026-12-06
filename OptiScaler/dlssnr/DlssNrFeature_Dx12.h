@@ -156,6 +156,14 @@ std::string DayNightTick(::Config* config);
 // The comparison screenshot key: shows the comparison for a few frames and saves the finished picture as a PNG
 // (DlssNr_Late.inl). TakeCompareShotMessage: what to show in a toast once, empty when nothing new.
 void RequestCompareShot();
+// What each step after NR costs on the GPU ([DlssNr] ShowCosts), smoothed, in milliseconds; Running: measured lately.
+// False until the first measurement.
+enum class FinishedStep : int
+{
+    Nr = 0, Copies, Colour, Sharpen, FakeHdr, Hud, LightHalf, Light, Dof, Realism, Cloud, Deband, Grain,
+};
+inline constexpr int kFinishedStepCount = 13;
+bool FinishedStepCosts(float* ms, bool* running, int count);
 // The finished picture's size as last seen (0 before the first), for the TV profile.
 void FinishedPictureSize(unsigned& width, unsigned& height);
 // Once per frame with [DlssNr] TvAuto: loads TvProfile / TvNormalProfile when the picture's width crosses TvMinWidth.
