@@ -165,7 +165,10 @@ float DepthNear(float2 uv)
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
     float2 acc = 0.0;
+    float2 acc2 = 0.0;
     float wsum = 0.0;
+    float skyLuma = 0.0;
+    float skyCount = 0.0;
     float3 colour = 0.0;
     [loop] for (int y = 0; y < 18; ++y)
     {
@@ -175,16 +178,37 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             const float3 c = Disp(T0.Load(int3(int(uv.x * W), int(uv.y * H), 0)).rgb);
             const bool sky = DepthNear(uv) < 1e-6;
             const float l = Luma(c);
-            const float w = sky ? pow(saturate((l - 0.75) / 0.25), 2.0) : 0.0;
+            const float w = sky ? pow(saturate((l - 0.8) / 0.2), 3.0) : 0.0;
+            if (sky) { skyLuma += l; skyCount += 1.0; }
             acc += uv * w;
+            acc2 += uv * uv * w;
             colour += c * w;
             wsum += w;
         }
     }
+    // A sun is a small bright spot that stands out of the sky around it; a bright overcast sky is wide and even
+    float4 now = float4(0.5, 0.5, 0.0, 0.0);
     if (wsum > 0.05)
-        Sun[uint2(0, 0)] = float4(acc / wsum, saturate(wsum / 6.0), 1.0);
-    else
-        Sun[uint2(0, 0)] = float4(0.5, 0.5, 0.0, 0.0);
+    {
+        const float2 mean = acc / wsum;
+        const float2 var = max(acc2 / wsum - mean * mean, 0.0);
+        const float spread = sqrt(var.x + var.y);              // in screen fractions
+        const float compact = saturate(1.0 - spread / 0.12);
+        const float standOut = skyCount > 0.0 ? saturate((1.0 - skyLuma / skyCount) * 3.0) : 0.0;
+        now = float4(mean, saturate(wsum / 6.0) * compact * standOut, 1.0);
+    }
+    // Follow softly: the position and strength ease toward this frame's, so turning does not make it jump
+    const float4 prev = Sun[uint2(0, 0)];
+    const bool prevValid = prev.w > 0.5 && all(isfinite(prev));
+    float4 o = now;
+    if (prevValid && (Flags & 4u) == 0)
+    {
+        const float k = now.w > 0.5 ? 0.12 : 0.08;
+        o.xy = now.w > 0.5 ? lerp(prev.xy, now.xy, k) : prev.xy;
+        o.z = lerp(prev.z, now.z, k);
+        o.w = o.z > 0.002 ? 1.0 : 0.0;
+    }
+    Sun[uint2(0, 0)] = o;
 }
 )";
 
@@ -275,15 +299,22 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             float2 p = uv + stepUv * noise;
             float rays = 0.0;
             float decay = 1.0;
+            float skySteps = 0.0;
             [loop] for (int i = 0; i < steps; ++i)
             {
                 const float3 s = Disp(T0.Load(int3(int(saturate(p.x) * (W - 1)), int(saturate(p.y) * (H - 1)), 0)).rgb);
                 const bool sky = DepthNear(saturate(p)) < 1e-6;
                 rays += sky ? saturate((Luma(s) - 0.6) / 0.4) * decay : 0.0;
+                skySteps += sky ? 1.0 : 0.0;
                 decay *= 0.95;
                 p += stepUv;
             }
             rays /= steps;
+            // Shafts only where light comes through gaps: open sky all the way (or no sky at all) gives none
+            const float f = skySteps / steps;
+            rays *= saturate(4.0 * f * (1.0 - f));
+            // and not on the sky itself, only in the air in front of things
+            rays *= DepthNear(uv) < 1e-6 ? 0.15 : 1.0;
             const float dist = length(toSun * float2(float(W) / float(H), 1.0));
             const float fall = saturate(1.0 - dist * 0.8);
             d += rays * fall * sun.z * saturate(C1) * float3(1.0, 0.93, 0.8) * 1.5;
