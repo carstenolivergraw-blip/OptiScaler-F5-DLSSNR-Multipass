@@ -369,6 +369,34 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     if (A0 > 0.5)
         d *= 1.0 - saturate(A1) * parts.x * 0.85;
 
+    // Indirect light (A3 strength): colour bounced off lit surfaces nearby at about the same distance, so a sunny
+    // meadow tints the shade beside it; strongest in the shade, little on what is bright already
+    if (A3 > 0.0)
+    {
+        const float wc = DepthNear(uv);
+        if (wc > 1e-7)
+        {
+            const float rpx = 0.03 * H;
+            float3 bounce = 0.0;
+            float wsum = 0.0;
+            [unroll] for (int i = 0; i < 8; ++i)
+            {
+                const float a = (i + noise) * 0.7853982;
+                const float r = (0.3 + 0.7 * frac(noise + i * 0.618)) * rpx;
+                const float2 suv = saturate(uv + float2(cos(a), sin(a)) * r / float2(W, H));
+                const float ws = DepthNear(suv);
+                const float rel = ws > 1e-7 ? abs(1.0 - wc / ws) : 1.0;
+                const float w = saturate(1.0 - rel / 0.25);
+                const float3 s = Disp(T0.Load(int3(int(suv.x * (W - 1)), int(suv.y * (H - 1)), 0)).rgb);
+                bounce += s * Luma(s) * w;
+                wsum += w;
+            }
+            bounce /= max(wsum, 1.0);
+            const float shade = 1.0 - smoothstep(0.35, 0.85, Luma(d));
+            d += bounce * (d + 0.05) * saturate(A3) * 0.6 * shade;
+        }
+    }
+
     // Clarity: local contrast of mid-sized detail, strongest in the midtones
     if (B0 > 0.5)
     {
@@ -390,6 +418,138 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     // God rays: marched toward the brightest sky, gathering the bright sky on the way (Rays)
     if (C0 > 0.5)
         d += parts.y * float3(1.0, 0.93, 0.8);
+
+    d = lerp(saturate(d), original, keep);
+    Dst[id.xy] = float4(FromDisp(d), c4.a);
+}
+)";
+
+// Calmer fine detail. T0 now, T1 this pass's last result, T2 motion vectors (A0, A1 their scale; Reg their region),
+// T3 HUD mask (Flags 8). A2 shimmer strength (0 off; Flags 4: no history yet), B0 highlight calming strength (0 off).
+// Shimmer: fine detail is held over frames where nothing moves, the last result clamped to the neighbourhood now (so
+// nothing smears); a lone highlight far brighter than all around it is pulled toward its surroundings.
+const char* kStable = R"(
+RWTexture2D<float4> Dst : register(u0);
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    const float4 c4 = T0.Load(int3(id.xy, 0));
+    float3 c = Disp(c4.rgb);
+    const float3 original = c;
+    float3 mn = c, mx = c, sum = 0.0, around = 0.0;
+    [unroll] for (int y = -1; y <= 1; ++y)
+        [unroll] for (int x = -1; x <= 1; ++x)
+        {
+            const float3 s = Disp(T0.Load(int3(clamp(int2(id.xy) + int2(x, y), int2(0, 0), int2(W - 1, H - 1)), 0)).rgb);
+            mn = min(mn, s);
+            mx = max(mx, s);
+            sum += s;
+            if (x != 0 || y != 0) around = max(around, s);
+        }
+    const float3 mean = sum / 9.0;
+
+    if (B0 > 0.0)
+    {
+        const float l = Luma(c);
+        const float la = Luma(around);
+        const float lone = saturate((l - la * 1.15 - 0.02) / max(l, 1e-3) * 4.0);
+        c = lerp(c, max(around, mean), lone * saturate(B0) * 0.7);
+    }
+
+    if (A2 > 0.0 && (Flags & 4u) == 0)
+    {
+        const float2 uv = (float2(id.xy) + 0.5) / float2(W, H);
+        const float2 mvPx = T2.Load(int3(Reg(uv), 0)).xy * float2(A0, A1);
+        const float2 puv = uv + mvPx / float2(RegW, RegH);
+        if (all(puv >= 0.0) && all(puv <= 1.0) && all(isfinite(puv)))
+        {
+            const int2 q = clamp(int2(puv * float2(W, H)), int2(0, 0), int2(W - 1, H - 1));
+            const float3 h = clamp(Disp(T1.Load(int3(q, 0)).rgb), mn, mx);
+            const float detail = saturate(Luma(mx - mn) * 6.0);
+            const float still = 1.0 - saturate(length(mvPx) / 1.5);
+            c = lerp(c, h, saturate(A2) * 0.75 * still * detail);
+        }
+    }
+
+    if ((Flags & 8u) != 0)
+        c = lerp(c, original, HudWeight(id.xy, T3));
+    Dst[id.xy] = float4(FromDisp(saturate(c)), c4.a);
+}
+)";
+
+// Eye adaptation, measured: T0 colour; U0 (1x1): adapted log2 brightness, the gain now, the brightness now, valid.
+// A0 strength, A1 speed; Flags 4 starts over.
+const char* kEyeMeasure = R"(
+RWTexture2D<float4> Adapt : register(u0);
+[numthreads(1, 1, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    float acc = 0.0;
+    float n = 0.0;
+    [loop] for (int y = 0; y < 18; ++y)
+    {
+        [loop] for (int x = 0; x < 32; ++x)
+        {
+            const float2 uv = (float2(x, y) + 0.5) / float2(32.0, 18.0);
+            const float l = Luma(Disp(T0.Load(int3(int(uv.x * W), int(uv.y * H), 0)).rgb));
+            const float2 q = uv - 0.5;
+            const float w = 1.0 + 1.5 * saturate(1.0 - dot(q, q) * 4.0); // the middle counts more, as for the eye
+            acc += log2(max(l, 1e-3)) * w;
+            n += w;
+        }
+    }
+    const float now = acc / n;
+    const float4 prev = Adapt[uint2(0, 0)];
+    const bool ok = prev.w > 0.5 && all(isfinite(prev)) && (Flags & 4u) == 0;
+    const float adapted = ok ? lerp(prev.x, now, lerp(0.01, 0.12, saturate(A1))) : now;
+    // Still set for the old light: brighter than before dazzles a little, darker than before shows less for a while
+    const float gain = exp2(clamp((now - adapted) * saturate(A0) * 0.8, -1.0, 1.0));
+    Adapt[uint2(0, 0)] = float4(adapted, gain, now, 1.0);
+}
+)";
+
+// T0 colour, T1 motion vectors (A0, A1 their scale; Reg their region), T2 HUD mask (Flags 8), T3 eye (1x1, Flags 16).
+// A2 motion blur strength (0 off).
+const char* kFinish = R"(
+RWTexture2D<float4> Dst : register(u0);
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    const float4 c4 = T0.Load(int3(id.xy, 0));
+    const float2 uv = (float2(id.xy) + 0.5) / float2(W, H);
+    float3 d = Disp(c4.rgb);
+    const float3 original = d;
+    const float keep = (Flags & 8u) != 0 ? HudWeight(id.xy, T2) : 0.0;
+
+    // Motion blur: along this pixel's own motion, half of it, as a film camera's shutter
+    if (A2 > 0.0)
+    {
+        const float2 mvPx = T1.Load(int3(Reg(uv), 0)).xy * float2(A0, A1);
+        float2 v = mvPx / float2(RegW, RegH) * saturate(A2) * 0.5;
+        const float len = length(v * float2(W, H));
+        if (len > 1.0 && isfinite(len))
+        {
+            v *= min(1.0, 0.03 * W / len);
+            const float noise = frac(52.9829189 * frac(dot(float2(id.xy), float2(0.06711056, 0.00583715))));
+            float3 acc = d;
+            [unroll] for (int i = 0; i < 8; ++i)
+            {
+                const float2 p = saturate(uv + v * ((i + noise) / 8.0 - 0.5));
+                acc += Disp(T0.Load(int3(int(p.x * (W - 1)), int(p.y * (H - 1)), 0)).rgb);
+            }
+            d = acc / 9.0;
+        }
+    }
+
+    // Eye adaptation: the gain worked out from how far the light moved from what the eye is set for
+    if ((Flags & 16u) != 0)
+    {
+        const float g = T3.Load(int3(0, 0, 0)).y;
+        if (isfinite(g) && g > 0.0)
+            d = d * g / (1.0 + (g - 1.0) * d);
+    }
 
     d = lerp(saturate(d), original, keep);
     Dst[id.xy] = float4(FromDisp(d), c4.a);
@@ -459,6 +619,9 @@ FinishedFx_Dx12::~FinishedFx_Dx12()
     DeferredRelease::Release(_hudRestore);
     DeferredRelease::Release(_hudRestoreInPlace);
     DeferredRelease::Release(_lightHalf);
+    DeferredRelease::Release(_stable);
+    DeferredRelease::Release(_eyeMeasure);
+    DeferredRelease::Release(_finish);
     DeferredRelease::Release(_realism);
     DeferredRelease::Release(_sunFind);
     DeferredRelease::Release(_light);
@@ -471,7 +634,8 @@ bool FinishedFx_Dx12::Ensure()
 {
     if (!_init || _device == nullptr || _failed)
         return false;
-    if (_hudLearn && _hudRestore && _hudRestoreInPlace && _realism && _sunFind && _light && _lightHalf && _deband)
+    if (_hudLearn && _hudRestore && _hudRestoreInPlace && _realism && _sunFind && _light && _lightHalf && _deband &&
+        _stable && _eyeMeasure && _finish)
         return true;
     const auto make = [&](ID3D12PipelineState** pso, const std::string& body, bool lightParts = false)
     {
@@ -482,7 +646,8 @@ bool FinishedFx_Dx12::Ensure()
     };
     if (!make(&_hudLearn, kHudLearn) || !make(&_hudRestore, kHudRestore) ||
         !make(&_hudRestoreInPlace, kHudRestoreInPlace) || !make(&_realism, kRealism) || !make(&_sunFind, kSunFind) ||
-        !make(&_light, kLight, true) || !make(&_lightHalf, kLightHalf, true) || !make(&_deband, kDeband))
+        !make(&_light, kLight, true) || !make(&_lightHalf, kLightHalf, true) || !make(&_deband, kDeband) ||
+        !make(&_stable, kStable) || !make(&_eyeMeasure, kEyeMeasure) || !make(&_finish, kFinish))
     {
         LOG_ERROR("[{0}] Realism effects: the shaders could not be made", _name);
         _failed = true;
@@ -669,6 +834,7 @@ bool FinishedFx_Dx12::Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, 
     c.C[0] = rays ? 1.0f : 0.0f;
     c.C[1] = clamp01(s.godRaysStrength);
     c.C[2] = clamp01(s.godRaysLength);
+    c.A[3] = (s.indirect && depth) ? clamp01(s.indirectStrength) : 0.0f;
 
     // Half resolution for occlusion and rays: the half texture must be (W+1)/2 x (H+1)/2, in UNORDERED_ACCESS
     bool useHalf = half != nullptr && depth != nullptr && (c.A[0] > 0.5f || c.C[0] > 0.5f);
@@ -770,4 +936,116 @@ bool FinishedFx_Dx12::Deband(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
         return false;
     Bind(cmd, _rootSignature, _deband, heap, c.W, c.H);
     return true;
+}
+
+// The region of a motion texture its vectors cover (0 size: all of it)
+static void MotionRegion(FxConstants& c, ID3D12Resource* motion, unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    if (!motion)
+    {
+        c.RegW = c.W;
+        c.RegH = c.H;
+        return;
+    }
+    const auto md = motion->GetDesc();
+    const bool region = w > 0 && h > 0 && x + w <= md.Width && y + h <= md.Height;
+    c.RegX = region ? x : 0;
+    c.RegY = region ? y : 0;
+    c.RegW = region ? w : (uint32_t) md.Width;
+    c.RegH = region ? h : md.Height;
+}
+
+bool FinishedFx_Dx12::Stabilize(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* history,
+                                ID3D12Resource* motion, ID3D12Resource* mask, ID3D12Resource* out,
+                                const StableSettings& s)
+{
+    if (!cmd || !in || !out || !Ensure())
+        return false;
+    FrameDescriptorHeap& heap = NextHeap();
+    const bool shimmer = s.shimmer && history && motion;
+    CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, shimmer ? history : in, heap.GetSrvCPU(1));
+    CreateShaderResourceView(_device, shimmer ? motion : in, heap.GetSrvCPU(2));
+    CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(3));
+    CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
+    const auto desc = out->GetDesc();
+    FxConstants c {};
+    c.W = (uint32_t) desc.Width;
+    c.H = desc.Height;
+    c.Flags = (s.isHdr ? 1u : 0u) | (shimmer ? 0u : 4u) | ((s.haveMask && mask) ? 8u : 0u);
+    MotionRegion(c, shimmer ? motion : nullptr, s.motionX, s.motionY, s.motionW, s.motionH);
+    auto clamp01 = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
+    c.A[0] = s.mvScaleX;
+    c.A[1] = s.mvScaleY;
+    c.A[2] = s.shimmer ? clamp01(s.shimmerStrength) : 0.0f;
+    c.B[0] = s.specular ? clamp01(s.specularStrength) : 0.0f;
+    if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
+        return false;
+    Bind(cmd, _rootSignature, _stable, heap, c.W, c.H);
+    return true;
+}
+
+bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* motion,
+                             ID3D12Resource* mask, ID3D12Resource* adapt, ID3D12Resource* out,
+                             const FinishSettings& s)
+{
+    if (!cmd || !in || !out || !Ensure())
+        return false;
+    const auto desc = out->GetDesc();
+    auto clamp01 = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
+    const bool blur = s.motionBlur && motion;
+    const bool eye = s.eye && adapt;
+    if (!blur && !eye)
+        return false;
+
+    FxConstants c {};
+    c.W = (uint32_t) desc.Width;
+    c.H = desc.Height;
+    c.Flags = (s.isHdr ? 1u : 0u) | ((s.haveMask && mask) ? 8u : 0u) | (eye ? 16u : 0u);
+    MotionRegion(c, blur ? motion : nullptr, s.motionX, s.motionY, s.motionW, s.motionH);
+    c.A[0] = s.mvScaleX;
+    c.A[1] = s.mvScaleY;
+    c.A[2] = blur ? clamp01(s.motionBlurStrength) : 0.0f;
+
+    if (eye)
+    {
+        FxConstants e = c;
+        e.Flags = (s.isHdr ? 1u : 0u) | (s.eyeReset ? 4u : 0u);
+        e.A[0] = clamp01(s.eyeStrength);
+        e.A[1] = clamp01(s.eyeSpeed);
+        FrameDescriptorHeap& heap = NextHeap();
+        CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
+        CreateShaderResourceView(_device, in, heap.GetSrvCPU(1));
+        CreateShaderResourceView(_device, in, heap.GetSrvCPU(2));
+        CreateShaderResourceView(_device, in, heap.GetSrvCPU(3));
+        CreateUnorderedAccessView(_device, adapt, heap.GetUavCPU(0), 0);
+        if (!CreateConstantsBuffer(_device, heap, e, heap.GetCbvCPU(0)))
+            return false;
+        ID3D12DescriptorHeap* heaps[] = { heap.GetHeapCSU() };
+        cmd->SetDescriptorHeaps(_countof(heaps), heaps);
+        cmd->SetComputeRootSignature(_rootSignature);
+        cmd->SetPipelineState(_eyeMeasure);
+        cmd->SetComputeRootDescriptorTable(0, heap.GetTableGPUStart());
+        cmd->Dispatch(1, 1, 1);
+        const auto toRead = CD3DX12_RESOURCE_BARRIER::Transition(adapt, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        cmd->ResourceBarrier(1, &toRead);
+    }
+
+    FrameDescriptorHeap& heap = NextHeap();
+    CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, blur ? motion : in, heap.GetSrvCPU(1));
+    CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(2));
+    CreateShaderResourceView(_device, eye ? adapt : in, heap.GetSrvCPU(3));
+    CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
+    const bool ok = CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0));
+    if (ok)
+        Bind(cmd, _rootSignature, _finish, heap, c.W, c.H);
+    if (eye)
+    {
+        const auto back = CD3DX12_RESOURCE_BARRIER::Transition(adapt, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        cmd->ResourceBarrier(1, &back);
+    }
+    return ok;
 }

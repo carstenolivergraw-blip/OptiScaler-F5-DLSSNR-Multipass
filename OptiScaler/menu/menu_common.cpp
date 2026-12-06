@@ -14,6 +14,7 @@
 #include <ctime>
 
 #include <dlssnr/DlssNr.h>
+#include <dlssnr/DlssNrFeature_Dx12.h>
 #include <dlssnr/DlssNr_VulkanRoute.h>
 #include <native/VirtualUpscalerDriver.h>
 #include <native/NativeLowLatency.h>
@@ -2737,6 +2738,21 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                 lines.push_back({ StrFmt("Upscale: %ux%u -> %ux%u (%.2fx)", currentFeature->RenderWidth(),
                                          currentFeature->RenderHeight(), currentFeature->TargetWidth(),
                                          currentFeature->TargetHeight(), ratio) });
+            }
+
+            // NR's own costs ([DlssNr] CostsInFpsOverlay): DLSS 5 and all steps after it, as Extras measures them
+            if (config->DlssNrCostsInFpsOverlay.value_or_default())
+            {
+                float ms[DlssNr::kFinishedStepCount] = {};
+                bool running[DlssNr::kFinishedStepCount] = {};
+                if (DlssNr::FinishedStepCosts(ms, running, DlssNr::kFinishedStepCount))
+                {
+                    float after = 0.0f;
+                    for (int i = 1; i < DlssNr::kFinishedStepCount; ++i)
+                        if (running[i])
+                            after += ms[i];
+                    lines.push_back({ StrFmt("DLSS 5: %5.2f ms | Effects: %5.2f ms", ms[0], after) });
+                }
             }
 
             if (overlayType >= FpsOverlay_Detailed)

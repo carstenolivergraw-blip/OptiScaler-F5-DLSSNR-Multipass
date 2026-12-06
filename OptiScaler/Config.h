@@ -467,6 +467,20 @@ class Config
     CustomOptional<bool> DlssNrShowCosts { false };
     CustomOptional<bool> DlssNrLightHalfRes { true };
     CustomOptional<bool> DlssNrMergePasses { true };
+    // More realism and calmer detail after NR (Extras): motion blur, eye adaptation, indirect light, shimmer and
+    // highlight calming; the costs in the FPS overlay
+    CustomOptional<bool> DlssNrMotionBlur { false };
+    CustomOptional<float> DlssNrMotionBlurStrength { 0.35f };
+    CustomOptional<bool> DlssNrEyeAdapt { false };
+    CustomOptional<float> DlssNrEyeAdaptStrength { 0.4f };
+    CustomOptional<float> DlssNrEyeAdaptSpeed { 0.3f };
+    CustomOptional<bool> DlssNrIndirectLight { false };
+    CustomOptional<float> DlssNrIndirectStrength { 0.3f };
+    CustomOptional<bool> DlssNrShimmer { false };
+    CustomOptional<float> DlssNrShimmerStrength { 0.5f };
+    CustomOptional<bool> DlssNrSpecularCalm { false };
+    CustomOptional<float> DlssNrSpecularStrength { 0.5f };
+    CustomOptional<bool> DlssNrCostsInFpsOverlay { false };
     CustomOptional<std::string> DlssNrTvProfile { "3 TV" };
     CustomOptional<std::string> DlssNrTvNormalProfile { "7 Perfekt" };
     CustomOptional<uint32_t> DlssNrTvMinWidth { 2560 };

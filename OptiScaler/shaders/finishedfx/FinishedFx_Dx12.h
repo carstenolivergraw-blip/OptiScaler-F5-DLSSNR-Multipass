@@ -22,6 +22,9 @@ class FinishedFx_Dx12 : public Shader_Dx12
     ID3D12PipelineState* _hudRestore = nullptr;
     ID3D12PipelineState* _hudRestoreInPlace = nullptr;
     ID3D12PipelineState* _lightHalf = nullptr;
+    ID3D12PipelineState* _stable = nullptr;
+    ID3D12PipelineState* _eyeMeasure = nullptr;
+    ID3D12PipelineState* _finish = nullptr;
     ID3D12PipelineState* _realism = nullptr;
     ID3D12PipelineState* _sunFind = nullptr;
     ID3D12PipelineState* _light = nullptr;
@@ -81,6 +84,8 @@ class FinishedFx_Dx12 : public Shader_Dx12
         bool clarityFiguresOnly = false;
         bool godRays = false;
         float godRaysStrength = 0.3f, godRaysLength = 0.5f;
+        bool indirect = false;
+        float indirectStrength = 0.3f;
         bool depthInverted = true;
         bool isHdr = false;
         bool haveMask = false;
@@ -97,6 +102,39 @@ class FinishedFx_Dx12 : public Shader_Dx12
     // Debanding: smooth steps in gradients (sky, fog, dark ramps), with a fine dither
     bool Deband(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* out, float strength, float radius,
                 bool isHdr, unsigned frame);
+
+    struct StableSettings
+    {
+        bool shimmer = false;
+        float shimmerStrength = 0.5f;
+        bool specular = false;
+        float specularStrength = 0.5f;
+        float mvScaleX = 1.0f, mvScaleY = 1.0f;
+        unsigned motionX = 0, motionY = 0, motionW = 0, motionH = 0;
+        bool isHdr = false;
+        bool haveMask = false;
+    };
+    // Calmer fine detail (shimmer) and highlights. History: this pass's last result (readable), null when there is none
+    // yet; then only the highlights are calmed.
+    bool Stabilize(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* history,
+                   ID3D12Resource* motion, ID3D12Resource* mask, ID3D12Resource* out, const StableSettings& s);
+
+    struct FinishSettings
+    {
+        bool motionBlur = false;
+        float motionBlurStrength = 0.35f;
+        bool eye = false;
+        float eyeStrength = 0.4f, eyeSpeed = 0.3f;
+        bool eyeReset = false;
+        float mvScaleX = 1.0f, mvScaleY = 1.0f;
+        unsigned motionX = 0, motionY = 0, motionW = 0, motionH = 0;
+        bool isHdr = false;
+        bool haveMask = false;
+    };
+    // Motion blur and eye adaptation. Adapt: 1x1 R32G32B32A32_FLOAT in UNORDERED_ACCESS, kept between frames; it ends
+    // in UNORDERED_ACCESS again. False when neither can run.
+    bool Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* motion, ID3D12Resource* mask,
+                ID3D12Resource* adapt, ID3D12Resource* out, const FinishSettings& s);
 
     FinishedFx_Dx12(std::string InName, ID3D12Device* InDevice);
     ~FinishedFx_Dx12();

@@ -17,6 +17,7 @@
 
 
 #include <Config.h>
+#include <SimpleIni.h>
 #include <State.h>
 #include <Util.h>
 #include <menu/menu_common.h>
@@ -6554,6 +6555,57 @@ std::string LoadProfileByName(::Config* config, const std::string& name)
     return "no profile named " + name;
 }
 
+// The settings changed since the last profile was loaded (by key or by day/night; else the day profile) are written
+// into the day and the night profile, each file keeping all its other lines
+static std::string SaveChangesToDayNight(::Config* config)
+{
+    const std::vector<ProfileEntry> profiles = ScanProfileFolder();
+    const auto find = [&](const std::string& name) -> const ProfileEntry*
+    {
+        for (const ProfileEntry& entry : profiles)
+            if (DlssNrProfiles::EqualNoCase(entry.name, name))
+                return &entry;
+        return nullptr;
+    };
+    const std::string dayName = config->DlssNrDayNightDayProfile.value_or_default();
+    const std::string nightName = config->DlssNrDayNightNightProfile.value_or_default();
+    const ProfileEntry* day = find(dayName);
+    const ProfileEntry* night = find(nightName);
+    if (!day || !night)
+        return "Day or night profile not found (" + dayName + " / " + nightName + ").";
+    const ProfileEntry* base = g_lastProfileByKey.empty() ? nullptr : find(g_lastProfileByKey);
+    if (!base)
+        base = day;
+
+    const DlssNrProfiles::Section now = config->DlssNrSnapshot();
+    std::vector<std::pair<std::string, std::string>> changed;
+    for (const auto& [key, value] : now)
+    {
+        const auto it = base->file.settings.find(key);
+        if (it == base->file.settings.end() || it->second != value)
+            changed.emplace_back(key, value);
+    }
+    if (changed.empty())
+        return "Nothing changed since " + base->name + " was loaded.";
+
+    for (const ProfileEntry* target : { day, night })
+    {
+        CSimpleIniA file;
+        if (file.LoadFile(target->path.c_str()) != SI_OK)
+            return "Could not read " + target->name + ".";
+        for (const auto& [key, value] : changed)
+            file.SetValue("DlssNr", key.c_str(), value.c_str());
+        if (file.SaveFile(target->path.c_str()) != SI_OK)
+            return "Could not write " + target->name + ".";
+    }
+    std::string list;
+    for (size_t i = 0; i < changed.size() && i < 6; ++i)
+        list += (i ? ", " : "") + changed[i].first;
+    if (changed.size() > 6)
+        list += ", ...";
+    return "Saved " + std::to_string(changed.size()) + " change(s) into " + dayName + " and " + nightName + ": " + list;
+}
+
 // -1 not decided yet, 0 normal, 1 TV
 static int s_tvState = -1;
 
@@ -6803,6 +6855,13 @@ void RenderExtrasCard(Config* config, float menuResScale)
         ImGui::TextDisabled("Scene exposure now: %.3f", exposure);
         if (ImGui::Button("Use now as the border##extras") && exposure > 0.0f)
             config->DlssNrDayNightThreshold = exposure;
+        static std::string savedBoth;
+        if (ImGui::Button("Save my changes into day and night profile##extras"))
+            savedBoth = SaveChangesToDayNight(config);
+        HelpMarker("What you changed since the last profile was loaded (resolution, a slider) is written into both "
+                   "the day and the night profile. Everything else in them stays as it is, so each keeps its own look.");
+        if (!savedBoth.empty())
+            ImGui::TextWrapped("%s", savedBoth.c_str());
     }
 
     if (NrCard card("Depth of field##extrasdof", menuResScale); card.IsOpen())
@@ -6923,6 +6982,17 @@ void RenderExtrasCard(Config* config, float menuResScale)
         ImGui::EndDisabled();
         ImGui::Separator();
         {
+            bool on = config->DlssNrIndirectLight.value_or_default();
+            if (ImGui::Checkbox("Indirect light##extras", &on))
+                config->DlssNrIndirectLight = on;
+            HelpMarker("Light bounces: a sunny meadow tints the shade beside it a little green, a red wall warms what "
+                       "stands next to it. Strongest in the shade. From the depth.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrIndirectLight.value_or_default());
+        DeferredSlider("Indirect strength##extras", &config->DlssNrIndirectStrength, 0.0f, 1.0f, 0.3f);
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        {
             bool on = config->DlssNrDeband.value_or_default();
             if (ImGui::Checkbox("Debanding##extras", &on))
                 config->DlssNrDeband = on;
@@ -6931,6 +7001,57 @@ void RenderExtrasCard(Config* config, float menuResScale)
         ImGui::BeginDisabled(!config->DlssNrDeband.value_or_default());
         DeferredSlider("Debanding strength##extras", &config->DlssNrDebandStrength, 0.0f, 1.0f, 0.5f);
         DeferredSlider("Debanding radius##extras", &config->DlssNrDebandRadius, 0.0f, 1.0f, 0.5f);
+        ImGui::EndDisabled();
+    }
+
+    if (NrCard card("Motion & eye##extrasmotion", menuResScale); card.IsOpen())
+    {
+        {
+            bool on = config->DlssNrMotionBlur.value_or_default();
+            if (ImGui::Checkbox("Motion blur##extras", &on))
+                config->DlssNrMotionBlur = on;
+            HelpMarker("A light blur along movement, as a film camera has: at 30 FPS turning and riding look smoother. "
+                       "What moves with the camera (your character) stays sharp; the HUD too.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrMotionBlur.value_or_default());
+        DeferredSlider("Blur strength##extras", &config->DlssNrMotionBlurStrength, 0.0f, 1.0f, 0.35f);
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        {
+            bool on = config->DlssNrEyeAdapt.value_or_default();
+            if (ImGui::Checkbox("Eye adaptation##extras", &on))
+                config->DlssNrEyeAdapt = on;
+            HelpMarker("Like your eyes: out of a dark cave into daylight it dazzles for a moment and then settles; into "
+                       "the dark you see less at first and more after a while.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrEyeAdapt.value_or_default());
+        DeferredSlider("Adaptation strength##extras", &config->DlssNrEyeAdaptStrength, 0.0f, 1.0f, 0.4f);
+        DeferredSlider("Adaptation speed##extras", &config->DlssNrEyeAdaptSpeed, 0.0f, 1.0f, 0.3f);
+        ImGui::EndDisabled();
+    }
+
+    if (NrCard card("Calm detail##extrascalm", menuResScale); card.IsOpen())
+    {
+        {
+            bool on = config->DlssNrShimmer.value_or_default();
+            if (ImGui::Checkbox("Less shimmer##extras", &on))
+                config->DlssNrShimmer = on;
+            HelpMarker("Grass, fences and branches in the distance stop flickering: fine detail is held steady over a "
+                       "few frames where nothing moves. Real movement stays sharp.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrShimmer.value_or_default());
+        DeferredSlider("Shimmer calming##extras", &config->DlssNrShimmerStrength, 0.0f, 1.0f, 0.5f);
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        {
+            bool on = config->DlssNrSpecularCalm.value_or_default();
+            if (ImGui::Checkbox("Calm highlights##extras", &on))
+                config->DlssNrSpecularCalm = on;
+            HelpMarker("Tiny bright sparkles on metal, water and wet stone that jump from pixel to pixel are softened "
+                       "into their surroundings.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrSpecularCalm.value_or_default());
+        DeferredSlider("Highlight calming##extras", &config->DlssNrSpecularStrength, 0.0f, 1.0f, 0.5f);
         ImGui::EndDisabled();
     }
 
@@ -6957,13 +7078,20 @@ void RenderExtrasCard(Config* config, float menuResScale)
             HelpMarker("Measures on the graphics card what each step after Neural Rendering costs, in milliseconds per "
                        "frame. At 30 FPS a frame has 33 ms; 1 ms is about 1 FPS.");
         }
+        {
+            bool inOverlay = config->DlssNrCostsInFpsOverlay.value_or_default();
+            if (ImGui::Checkbox("Costs in the FPS overlay##extras", &inOverlay))
+                config->DlssNrCostsInFpsOverlay = inOverlay;
+            HelpMarker("Adds one line to the FPS overlay (its key toggles it): what DLSS 5 and all steps after it cost "
+                       "now, without opening the menu.");
+        }
         if (config->DlssNrShowCosts.value_or_default())
         {
             static const char* names[DlssNr::kFinishedStepCount] = {
                 "Neural Rendering (DLSS 5)", "Copies in and out", "Colour ranges", "Sharpening (+ by skin)",
                 "Fake HDR", "HUD protection", "Occlusion & god rays (half res.)", "Light & detail",
-                "Depth of field", "Realism (haze, night, glow, vignette)", "Cloud gaming mode", "Debanding",
-                "Film grain" };
+                "Shimmer & highlights", "Depth of field", "Realism (haze, night, glow, vignette)",
+                "Motion blur & eye", "Cloud gaming mode", "Debanding", "Film grain" };
             float ms[DlssNr::kFinishedStepCount] = {};
             bool running[DlssNr::kFinishedStepCount] = {};
             if (!DlssNr::FinishedStepCosts(ms, running, DlssNr::kFinishedStepCount))

@@ -828,7 +828,9 @@ static void ReadSlot(unsigned slot)
 static void Begin(ID3D12GraphicsCommandList* cmd, ID3D12CommandQueue* queue)
 {
     g_active = false;
-    if (!Config::Instance()->DlssNrShowCosts.value_or_default() || g_failed || cmd == nullptr || queue == nullptr ||
+    if (!(Config::Instance()->DlssNrShowCosts.value_or_default() ||
+          Config::Instance()->DlssNrCostsInFpsOverlay.value_or_default()) ||
+        g_failed || cmd == nullptr || queue == nullptr ||
         cmd->GetType() == D3D12_COMMAND_LIST_TYPE_COPY)
         return;
     if (!g_heap)
@@ -899,6 +901,12 @@ static bool TypedLoadOk(DXGI_FORMAT format)
 
 // Occlusion and god rays at half resolution ([DlssNr] LightHalfRes): (W+1)/2 x (H+1)/2, UNORDERED_ACCESS between frames
 static Late::ComPtr<ID3D12Resource> g_lightHalf;
+// Calmer detail ([DlssNr] Shimmer): its last result (NON_PIXEL_SHADER_RESOURCE between frames), valid while it ran
+static Late::ComPtr<ID3D12Resource> g_stableHistory;
+static bool g_stableValid = false;
+// Eye adaptation ([DlssNr] EyeAdapt): 1x1, UNORDERED_ACCESS between frames; valid while it ran last frame
+static Late::ComPtr<ID3D12Resource> g_eyeAdapt;
+static bool g_eyeValid = false;
 
 // Sharpening, Fake HDR and film grain on NR's finished picture, in that order, each one that is wanted. The picture
 // is read through a copy (the RCAS buffer) and the steps go back and forth between that buffer and a scratch; the
@@ -907,7 +915,7 @@ static Late::ComPtr<ID3D12Resource> g_lightHalf;
 static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, ID3D12Resource* motion,
                                    ID3D12Resource* depth, const DlssNrFrameInfo& frame, const D3D12_RESOURCE_DESC& desc,
                                    bool hdr, bool sharpen, bool fakeHdr, bool cloud, float grain, bool dof,
-                                   bool colour, bool realism, bool light, bool deband)
+                                   bool colour, bool realism, bool light, bool deband, bool stable, bool finishFx)
 {
     sharpen = sharpen && motion != nullptr;
     dof = dof && depth != nullptr;
@@ -915,8 +923,13 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         g_cloudHistoryValid = false;
     if (!dof)
         g_dofValid = false;
+    if (!stable)
+        g_stableValid = false;
+    if (!finishFx || !Config::Instance()->DlssNrEyeAdapt.value_or_default())
+        g_eyeValid = false;
     if (cmd == nullptr || picture == nullptr ||
-        (!sharpen && !fakeHdr && !cloud && !dof && !colour && !realism && !light && !deband && !(grain > 0.0f)))
+        (!sharpen && !fakeHdr && !cloud && !dof && !colour && !realism && !light && !deband && !(grain > 0.0f) &&
+         !stable && !finishFx))
         return;
 
     if (!g_finishedRcas)
@@ -1124,8 +1137,8 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
 
     // The HUD mask: learned from this frame and the last one where the world moves (game motion vectors)
     bool hudMaskReadable = false;
-    const bool hudWanted = Config::Instance()->DlssNrHudProtect.value_or_default() && (dof || realism || light) &&
-                           motion != nullptr;
+    const bool hudWanted = Config::Instance()->DlssNrHudProtect.value_or_default() &&
+                           (dof || realism || light || stable || finishFx) && motion != nullptr;
     if (!hudWanted)
         g_hudPrevValid = false;
     if (hudWanted)
@@ -1219,6 +1232,8 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             ls.godRays = cfg->DlssNrGodRays.value_or_default() && g_sunSpot;
             ls.godRaysStrength = cfg->DlssNrGodRaysStrength.value_or_default();
             ls.godRaysLength = cfg->DlssNrGodRaysLength.value_or_default();
+            ls.indirect = cfg->DlssNrIndirectLight.value_or_default();
+            ls.indirectStrength = cfg->DlssNrIndirectStrength.value_or_default();
             ls.depthInverted = frame.DepthInverted;
             ls.isHdr = hdr;
             ls.haveMask = hudMaskReadable;
@@ -1247,6 +1262,78 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             static bool said = false;
             if (ran && !std::exchange(said, true))
                 LOG_INFO("Ambient occlusion / clarity / god rays on the finished picture: running");
+        }
+    }
+
+    // Calmer fine detail and highlights, before the blur of the depth of field
+    if (stable)
+    {
+        if (!g_finishedFx)
+            g_finishedFx = std::make_unique<FinishedFx_Dx12>("Finished picture realism", Late::device.Get());
+        const auto* cfg = Config::Instance();
+        const bool shimmer = cfg->DlssNrShimmer.value_or_default() && motion != nullptr;
+        if (shimmer)
+        {
+            if (g_stableHistory && (g_stableHistory->GetDesc().Width != desc.Width ||
+                                    g_stableHistory->GetDesc().Height != desc.Height ||
+                                    g_stableHistory->GetDesc().Format != desc.Format))
+            {
+                g_stableHistory.Reset();
+                g_stableValid = false;
+            }
+            if (!g_stableHistory)
+            {
+                g_stableHistory.Attach(CreateScratch(Late::device.Get(), desc.Format, (unsigned) desc.Width, desc.Height));
+                if (g_stableHistory)
+                    Barrier(cmd, g_stableHistory.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                g_stableValid = false;
+            }
+        }
+        if (g_finishedFx && g_finishedFx->IsInit())
+        {
+            FinishedFx_Dx12::StableSettings ss;
+            ss.shimmer = shimmer;
+            ss.shimmerStrength = cfg->DlssNrShimmerStrength.value_or_default();
+            ss.specular = cfg->DlssNrSpecularCalm.value_or_default();
+            ss.specularStrength = cfg->DlssNrSpecularStrength.value_or_default();
+            ss.mvScaleX = frame.MvScaleX;
+            ss.mvScaleY = frame.MvScaleY;
+            ss.motionX = frame.MotionSubrectBaseX;
+            ss.motionY = frame.MotionSubrectBaseY;
+            ss.motionW = frame.MotionVectorsLowResolution ? frame.RenderSubrectWidth : 0u;
+            ss.motionH = frame.MotionVectorsLowResolution ? frame.RenderSubrectHeight : 0u;
+            ss.isHdr = hdr;
+            ss.haveMask = hudMaskReadable;
+            const auto [in, out] = prepare();
+            const bool ran = g_finishedFx->Stabilize(cmd, in, (shimmer && g_stableValid) ? g_stableHistory.Get() : nullptr,
+                                                     motion, hudMaskReadable ? g_hudMask.Get() : nullptr, out, ss);
+            finish(ran);
+            // This frame's result is the next one's history
+            if (ran && shimmer && g_stableHistory)
+            {
+                ID3D12Resource* const current = inScratch ? scratch : buffer;
+                if (inScratch)
+                    Barrier(cmd, scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                else
+                    g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                Barrier(cmd, g_stableHistory.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_DEST);
+                cmd->CopyResource(g_stableHistory.Get(), current);
+                Barrier(cmd, g_stableHistory.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                if (inScratch)
+                    Barrier(cmd, scratch, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                else
+                    g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                g_stableValid = true;
+            }
+            else
+                g_stableValid = false;
+            FxTiming::Mark(cmd, FinishedStep::Stable);
+            static bool said = false;
+            if (ran && !std::exchange(said, true))
+                LOG_INFO("Shimmer / highlight calming on the finished picture: running");
         }
     }
 
@@ -1410,6 +1497,50 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
                 LOG_INFO("Realism effects on the finished picture: running");
         }
     }
+    // Motion blur and eye adaptation, last of the look
+    if (finishFx)
+    {
+        if (!g_finishedFx)
+            g_finishedFx = std::make_unique<FinishedFx_Dx12>("Finished picture realism", Late::device.Get());
+        const auto* cfg = Config::Instance();
+        const bool eye = cfg->DlssNrEyeAdapt.value_or_default();
+        if (eye && !g_eyeAdapt)
+        {
+            g_eyeAdapt.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1));
+            g_eyeValid = false;
+        }
+        if (g_finishedFx && g_finishedFx->IsInit())
+        {
+            FinishedFx_Dx12::FinishSettings fs;
+            fs.motionBlur = cfg->DlssNrMotionBlur.value_or_default() && motion != nullptr;
+            fs.motionBlurStrength = cfg->DlssNrMotionBlurStrength.value_or_default();
+            fs.eye = eye && g_eyeAdapt;
+            fs.eyeStrength = cfg->DlssNrEyeAdaptStrength.value_or_default();
+            fs.eyeSpeed = cfg->DlssNrEyeAdaptSpeed.value_or_default();
+            fs.eyeReset = !g_eyeValid;
+            fs.mvScaleX = frame.MvScaleX;
+            fs.mvScaleY = frame.MvScaleY;
+            fs.motionX = frame.MotionSubrectBaseX;
+            fs.motionY = frame.MotionSubrectBaseY;
+            fs.motionW = frame.MotionVectorsLowResolution ? frame.RenderSubrectWidth : 0u;
+            fs.motionH = frame.MotionVectorsLowResolution ? frame.RenderSubrectHeight : 0u;
+            fs.isHdr = hdr;
+            fs.haveMask = hudMaskReadable;
+            if (fs.motionBlur || fs.eye)
+            {
+                const auto [in, out] = prepare();
+                const bool ran = g_finishedFx->Finish(cmd, in, motion, hudMaskReadable ? g_hudMask.Get() : nullptr,
+                                                      g_eyeAdapt.Get(), out, fs);
+                finish(ran);
+                g_eyeValid = ran && fs.eye;
+                FxTiming::Mark(cmd, FinishedStep::Finish);
+                static bool said = false;
+                if (ran && !std::exchange(said, true))
+                    LOG_INFO("Motion blur / eye adaptation on the finished picture: running");
+            }
+        }
+    }
+
     if (hudMaskReadable)
         Barrier(cmd, g_hudMask.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
@@ -2094,11 +2225,14 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
             const bool realism = c->DlssNrHaze.value_or_default() || c->DlssNrNightVision.value_or_default() ||
                                  c->DlssNrHalation.value_or_default() || c->DlssNrVignette.value_or_default();
             const bool light = c->DlssNrAmbientOcclusion.value_or_default() || c->DlssNrClarity.value_or_default() ||
-                               c->DlssNrGodRays.value_or_default();
+                               c->DlssNrGodRays.value_or_default() || c->DlssNrIndirectLight.value_or_default();
+            const bool stable = c->DlssNrShimmer.value_or_default() || c->DlssNrSpecularCalm.value_or_default();
+            const bool finishFx = c->DlssNrMotionBlur.value_or_default() || c->DlssNrEyeAdapt.value_or_default();
             const bool deband = c->DlssNrDeband.value_or_default();
-            if (sharpen || fakeHdr || cloud || dof || colour || realism || light || deband || grain > 0.0f)
+            if (sharpen || fakeHdr || cloud || dof || colour || realism || light || deband || grain > 0.0f || stable ||
+                finishFx)
                 SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb, sharpen, fakeHdr,
-                                       cloud, grain, dof, colour, realism, light, deband);
+                                       cloud, grain, dof, colour, realism, light, deband, stable, finishFx);
             else
                 g_cloudHistoryValid = false;
             CompareShot::Capture(cmd, color.Get(), desc);
