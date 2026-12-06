@@ -904,6 +904,16 @@ static Late::ComPtr<ID3D12Resource> g_lightHalf;
 // Calmer detail ([DlssNr] Shimmer): its last result (NON_PIXEL_SHADER_RESOURCE between frames), valid while it ran
 static Late::ComPtr<ID3D12Resource> g_stableHistory;
 static bool g_stableValid = false;
+// Auto-look ([DlssNr] AutoLook): the master switch of every automatic effect, and its level (0 subtle, 1 normal,
+// 2 strong) as a factor on their strengths
+static bool AutoOn() { return Config::Instance()->DlssNrAutoLook.value_or_default(); }
+static float AutoMul()
+{
+    const uint32_t level = Config::Instance()->DlssNrAutoLookLevel.value_or_default();
+    return level == 0 ? 0.6f : level >= 2 ? 1.4f : 1.0f;
+}
+static float AutoScaled(float v) { return std::clamp(v * AutoMul(), 0.0f, 1.0f); }
+
 // The look key ([DlssNr] LookToggleKey): every step after NR left out while set
 static std::atomic<bool> g_lookBypass { false };
 void ToggleLookBypass() { g_lookBypass = !g_lookBypass; }
@@ -930,12 +940,13 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         g_dofValid = false;
     if (!stable)
         g_stableValid = false;
-    const bool sceneMeasure = Config::Instance()->DlssNrEyeAdapt.value_or_default() ||
-                              Config::Instance()->DlssNrAutoContrast.value_or_default() ||
-                              Config::Instance()->DlssNrPerception.value_or_default() ||
-                              Config::Instance()->DlssNrColourAdapt.value_or_default() ||
-                              Config::Instance()->DlssNrSkyGlare.value_or_default() ||
-                              Config::Instance()->DlssNrIndoorMode.value_or_default();
+    const bool sceneMeasure = AutoOn() && (Config::Instance()->DlssNrEyeAdapt.value_or_default() ||
+                                           Config::Instance()->DlssNrAutoContrast.value_or_default() ||
+                                           Config::Instance()->DlssNrPerception.value_or_default() ||
+                                           Config::Instance()->DlssNrColourAdapt.value_or_default() ||
+                                           Config::Instance()->DlssNrSkyGlare.value_or_default() ||
+                                           Config::Instance()->DlssNrIndoorMode.value_or_default() ||
+                                           Config::Instance()->DlssNrSceneAuto.value_or_default());
     if (!finishFx || !sceneMeasure)
         g_eyeValid = false;
     if (cmd == nullptr || picture == nullptr ||
@@ -1361,6 +1372,9 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             ss.byDistance = cfg->DlssNrSharpByDistance.value_or_default();
             ss.byMotion = cfg->DlssNrSharpByMotion.value_or_default();
             ss.strength = cfg->DlssNrSharpAdaptStrength.value_or_default();
+            // Fit to the picture: a big picture (a TV, scaled up) takes a little more sharpness, a small one less
+            if (AutoOn() && cfg->DlssNrAutoDisplay.value_or_default())
+                ss.strength *= 0.8f + 0.4f * std::clamp((float(desc.Height) - 900.0f) / 540.0f, 0.0f, 1.0f);
             ss.mvScaleX = frame.MvScaleX;
             ss.mvScaleY = frame.MvScaleY;
             ss.motionX = frame.MotionSubrectBaseX;
@@ -1536,11 +1550,14 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             rs.depthY = frame.DepthSubrectBaseY;
             rs.depthW = frame.RenderSubrectWidth;
             rs.depthH = frame.RenderSubrectHeight;
-            const bool indoor = cfg->DlssNrIndoorMode.value_or_default() && g_eyeAdapt && g_eyeValid;
-            rs.indoorStrength = indoor ? cfg->DlssNrIndoorStrength.value_or_default() : 0.0f;
+            const bool measured = AutoOn() && g_eyeAdapt && g_eyeValid;
+            const bool indoor = measured && cfg->DlssNrIndoorMode.value_or_default();
+            const bool scene = measured && cfg->DlssNrSceneAuto.value_or_default();
+            rs.indoorStrength = indoor ? AutoScaled(cfg->DlssNrIndoorStrength.value_or_default()) : 0.0f;
+            rs.sceneStrength = scene ? AutoScaled(cfg->DlssNrSceneStrength.value_or_default()) : 0.0f;
             const auto [in, out] = prepare();
             const bool ran = g_finishedFx->Realism(cmd, in, depth, hudMaskReadable ? g_hudMask.Get() : nullptr, out, rs,
-                                                   indoor ? g_eyeAdapt.Get() : nullptr);
+                                                   (indoor || scene) ? g_eyeAdapt.Get() : nullptr);
             finish(ran);
             FxTiming::Mark(cmd, FinishedStep::Realism);
             static bool said = false;
@@ -1554,10 +1571,10 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         if (!g_finishedFx)
             g_finishedFx = std::make_unique<FinishedFx_Dx12>("Finished picture realism", Late::device.Get());
         const auto* cfg = Config::Instance();
-        const bool eye = cfg->DlssNrEyeAdapt.value_or_default();
+        const bool eye = cfg->DlssNrEyeAdapt.value_or_default() && AutoOn();
         if (sceneMeasure && !g_eyeAdapt)
         {
-            g_eyeAdapt.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 4, 1));
+            g_eyeAdapt.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 5, 1));
             g_eyeValid = false;
         }
         if (g_finishedFx && g_finishedFx->IsInit())
@@ -1566,26 +1583,34 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.motionBlur = cfg->DlssNrMotionBlur.value_or_default() && motion != nullptr;
             fs.motionBlurStrength = cfg->DlssNrMotionBlurStrength.value_or_default();
             fs.eye = eye && g_eyeAdapt;
-            fs.autoContrast = cfg->DlssNrAutoContrast.value_or_default() && g_eyeAdapt;
-            fs.autoContrastStrength = cfg->DlssNrAutoContrastStrength.value_or_default();
-            fs.perception = cfg->DlssNrPerception.value_or_default() && g_eyeAdapt;
-            fs.perceptionStrength = cfg->DlssNrPerceptionStrength.value_or_default();
-            fs.colourAdapt = cfg->DlssNrColourAdapt.value_or_default() && g_eyeAdapt;
-            fs.colourAdaptStrength = cfg->DlssNrColourAdaptStrength.value_or_default();
-            fs.skyGlare = cfg->DlssNrSkyGlare.value_or_default() && g_eyeAdapt;
-            fs.skyGlareStrength = cfg->DlssNrSkyGlareStrength.value_or_default();
+            const bool autoOn = AutoOn() && g_eyeAdapt;
+            fs.autoContrast = cfg->DlssNrAutoContrast.value_or_default() && autoOn;
+            fs.autoContrastStrength = AutoScaled(cfg->DlssNrAutoContrastStrength.value_or_default());
+            fs.perception = cfg->DlssNrPerception.value_or_default() && autoOn;
+            fs.perceptionStrength = AutoScaled(cfg->DlssNrPerceptionStrength.value_or_default());
+            fs.colourAdapt = cfg->DlssNrColourAdapt.value_or_default() && autoOn;
+            fs.colourAdaptStrength = AutoScaled(cfg->DlssNrColourAdaptStrength.value_or_default());
+            fs.skyGlare = cfg->DlssNrSkyGlare.value_or_default() && autoOn;
+            fs.skyGlareStrength = AutoScaled(cfg->DlssNrSkyGlareStrength.value_or_default());
+            fs.scene = cfg->DlssNrSceneAuto.value_or_default() && autoOn;
+            fs.sceneStrength = AutoScaled(cfg->DlssNrSceneStrength.value_or_default());
+            // Fit to the picture: a small picture (a laptop) wants less edge softness, a big one (a TV) all of it
+            const float fit = (AutoOn() && cfg->DlssNrAutoDisplay.value_or_default())
+                                  ? std::clamp((float(desc.Height) - 900.0f) / 540.0f, 0.0f, 1.0f)
+                                  : 1.0f;
             fs.softEdges = cfg->DlssNrSoftEdges.value_or_default();
-            fs.softEdgesStrength = cfg->DlssNrSoftEdgesStrength.value_or_default();
+            fs.softEdgesStrength = cfg->DlssNrSoftEdgesStrength.value_or_default() * (0.7f + 0.3f * fit);
             fs.skinLight = cfg->DlssNrSkinLight.value_or_default();
             fs.skinLightStrength = cfg->DlssNrSkinLightStrength.value_or_default();
-            fs.indoor = cfg->DlssNrIndoorMode.value_or_default() && g_eyeAdapt;
-            fs.indoorStrength = cfg->DlssNrIndoorStrength.value_or_default();
+            fs.indoor = cfg->DlssNrIndoorMode.value_or_default() && autoOn;
+            fs.indoorStrength = AutoScaled(cfg->DlssNrIndoorStrength.value_or_default());
             fs.depthInverted = frame.DepthInverted;
             fs.depthX = frame.DepthSubrectBaseX;
             fs.depthY = frame.DepthSubrectBaseY;
             fs.depthW = frame.RenderSubrectWidth;
             fs.depthH = frame.RenderSubrectHeight;
-            fs.eyeStrength = cfg->DlssNrEyeAdaptStrength.value_or_default();
+            fs.eyeStrength = AutoScaled(cfg->DlssNrEyeAdaptStrength.value_or_default());
+            fs.eyeNatural = cfg->DlssNrAutoEyeSpeed.value_or_default();
             fs.eyeSpeed = cfg->DlssNrEyeAdaptSpeed.value_or_default();
             fs.eyeReset = !g_eyeValid;
             fs.mvScaleX = frame.MvScaleX;
@@ -1597,14 +1622,14 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.isHdr = hdr;
             fs.haveMask = hudMaskReadable;
             if (fs.motionBlur || fs.eye || fs.autoContrast || fs.perception || fs.colourAdapt || fs.skyGlare ||
-                fs.softEdges || fs.skinLight || fs.indoor)
+                fs.softEdges || fs.skinLight || fs.indoor || fs.scene)
             {
                 const auto [in, out] = prepare();
                 const bool ran = g_finishedFx->Finish(cmd, in, motion, hudMaskReadable ? g_hudMask.Get() : nullptr,
                                                       g_eyeAdapt.Get(), out, fs, depth);
                 finish(ran);
                 g_eyeValid = ran && (fs.eye || fs.autoContrast || fs.perception || fs.colourAdapt || fs.skyGlare ||
-                                     fs.indoor);
+                                     fs.indoor || fs.scene);
                 FxTiming::Mark(cmd, FinishedStep::Finish);
                 static bool said = false;
                 if (ran && !std::exchange(said, true))
@@ -2300,6 +2325,7 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
                                c->DlssNrGodRays.value_or_default() || c->DlssNrIndirectLight.value_or_default();
             const bool stable = c->DlssNrShimmer.value_or_default() || c->DlssNrSpecularCalm.value_or_default();
             const bool finishFx = c->DlssNrMotionBlur.value_or_default() || c->DlssNrEyeAdapt.value_or_default() ||
+                                  c->DlssNrSceneAuto.value_or_default() ||
                                   c->DlssNrAutoContrast.value_or_default() || c->DlssNrPerception.value_or_default() ||
                                   c->DlssNrColourAdapt.value_or_default() || c->DlssNrSkyGlare.value_or_default() ||
                                   c->DlssNrSoftEdges.value_or_default() || c->DlssNrSkinLight.value_or_default() ||

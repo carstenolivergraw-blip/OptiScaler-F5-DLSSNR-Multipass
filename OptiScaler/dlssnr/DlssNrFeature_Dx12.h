@@ -167,6 +167,9 @@ inline constexpr int kFinishedStepCount = 16;
 // The look key: every step after NR off (to compare) and on again
 void ToggleLookBypass();
 bool LookBypassed();
+// Once per frame with [DlssNr] AutoQuality: moves Model resolution to hold the game's frame rate. Empty when nothing
+// changed; else what to show in a toast.
+std::string AutoQualityTick(::Config* config, float baseFps);
 bool FinishedStepCosts(float* ms, bool* running, int count);
 // The finished picture's size as last seen (0 before the first), for the TV profile.
 void FinishedPictureSize(unsigned& width, unsigned& height);

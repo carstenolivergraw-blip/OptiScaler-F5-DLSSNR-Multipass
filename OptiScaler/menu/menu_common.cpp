@@ -1997,6 +1997,28 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
             ImGui::InsertNotification(toast);
         }
 
+        {
+            // The game's own frame rate: the last frames' average, generated frames left out
+            const auto& times = State::Instance().frameTimes;
+            float baseFps = 0.0f;
+            if (times.size() >= 30)
+            {
+                double sum = 0.0;
+                for (size_t i = times.size() - 30; i < times.size(); ++i)
+                    sum += times[i];
+                baseFps = sum > 0.0 ? float(30.0 * 1000.0 / sum) : 0.0f;
+                if (auto* fg = State::Instance().CurrentFG(); fg != nullptr && fg->IsGenerating())
+                    baseFps /= float(fg->GetInterpolatedFrameCount() + 1);
+            }
+            if (const std::string q = DlssNr::AutoQualityTick(config, baseFps); !q.empty())
+            {
+                ImGuiToast toast { ImGuiToastType::Info, 1500 };
+                toast.setTitle("NR Auto quality");
+                toast.setContent("%s", q.c_str());
+                ImGui::InsertNotification(toast);
+            }
+        }
+
         if (const std::string tv = DlssNr::TvTick(config); !tv.empty())
         {
             ImGuiToast toast { ImGuiToastType::Info, 2000 };

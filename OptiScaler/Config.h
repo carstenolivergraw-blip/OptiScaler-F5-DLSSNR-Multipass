@@ -504,6 +504,18 @@ class Config
     CustomOptional<bool> DlssNrIndoorMode { false };
     CustomOptional<float> DlssNrIndoorStrength { 0.6f };
     CustomOptional<int> DlssNrLookToggleKey { UnboundKey };
+    // Automatic: one master switch with three levels for every automatic effect; the kind of scene; fit to the
+    // picture size; the eye fast into light and slow into dark; Model resolution held to a frame rate
+    CustomOptional<bool> DlssNrAutoLook { false };
+    CustomOptional<uint32_t> DlssNrAutoLookLevel { 1 };
+    CustomOptional<bool> DlssNrSceneAuto { false };
+    CustomOptional<float> DlssNrSceneStrength { 0.6f };
+    CustomOptional<bool> DlssNrAutoDisplay { false };
+    CustomOptional<bool> DlssNrAutoEyeSpeed { false };
+    CustomOptional<bool> DlssNrAutoQuality { false };
+    CustomOptional<float> DlssNrAutoQualityFps { 30.0f };
+    CustomOptional<float> DlssNrAutoQualityMin { 0.67f };
+    CustomOptional<float> DlssNrAutoQualityMax { 0.85f };
     CustomOptional<std::string> DlssNrTvProfile { "3 TV" };
     CustomOptional<std::string> DlssNrTvNormalProfile { "7 Perfekt" };
     CustomOptional<uint32_t> DlssNrTvMinWidth { 2560 };

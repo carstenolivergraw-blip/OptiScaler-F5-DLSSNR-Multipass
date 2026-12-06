@@ -147,6 +147,13 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                 if (sky.w > 0.5 && isfinite(sky.z))
                     haze *= 1.0 - saturate(sky.z) * saturate(A3);
             }
+            // The scene: more air over a desert, less in fog (the game has its own) and among trees
+            if ((Flags & 256u) != 0 && B3 > 0.0)
+            {
+                const float4 sc = T3.Load(int3(4, 0, 0));
+                if (all(isfinite(sc)))
+                    haze *= max(0.0, 1.0 + saturate(B3) * (0.4 * saturate(sc.y) - 0.4 * saturate(sc.z) - 0.2 * saturate(sc.x)));
+            }
             float3 sky = 0.0;
             [unroll] for (int i = 0; i < 8; ++i)
                 sky += Disp(T0.Load(int3(int((i + 0.5) / 8.0 * W), int(H * 0.12), 0)).rgb);
@@ -181,7 +188,14 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             glow += s * saturate((Luma(s) - C2) / max(1.0 - C2, 0.05));
         }
         glow /= 16.0;
-        d += glow * float3(1.0, 0.82, 0.62) * saturate(C1);
+        float glowMul = 1.0;
+        if ((Flags & 256u) != 0 && B3 > 0.0)
+        {
+            const float dusk = T3.Load(int3(4, 0, 0)).w;
+            if (isfinite(dusk))
+                glowMul += 0.6 * saturate(B3) * saturate(dusk);
+        }
+        d += glow * float3(1.0, 0.82, 0.62) * saturate(C1) * glowMul;
     }
 
     // Vignette: a gentle fall of light toward the corners
@@ -554,7 +568,10 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const bool start = (Flags & 4u) != 0;
     const float4 prev = Adapt[uint2(0, 0)];
     const bool ok = prev.w > 0.5 && all(isfinite(prev)) && !start;
-    const float adapted = ok ? lerp(prev.x, now, lerp(0.01, 0.12, saturate(A1))) : now;
+    // Flags 512: as the eye does, fast into brightness, slow into the dark
+    const float speed = (Flags & 512u) != 0 ? (now > prev.x ? lerp(0.06, 0.25, saturate(A1)) : lerp(0.004, 0.04, saturate(A1)))
+                                            : lerp(0.01, 0.12, saturate(A1));
+    const float adapted = ok ? lerp(prev.x, now, speed) : now;
     // Still set for the old light: brighter than before dazzles a little, darker than before shows less for a while
     const float gain = exp2(clamp((now - adapted) * saturate(A0) * 0.8, -1.0, 1.0));
     Adapt[uint2(0, 0)] = float4(adapted, gain, now, 1.0);
@@ -589,6 +606,18 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const bool sok = ps.w > 0.5 && all(isfinite(ps)) && !start;
     Adapt[uint2(3, 0)] = sok ? float4(lerp(ps.xyz, float3(skyShare, skyLuma, indoors), float3(0.05, 0.05, 0.02)), 1.0)
                              : float4(skyShare, skyLuma, indoors, 1.0);
+
+    // The kind of scene, each 0..1 and eased over a few seconds: forest (green light, little sky), desert (warm,
+    // bright, open sky), fog (little contrast), dusk (warm and dimming with sky in view)
+    const float g = max(avg.g, 1e-4);
+    const float warm = saturate((avg.r - avg.b) / g * 2.0);
+    const float fog = saturate((0.5 - (hi - lo)) / 0.3) * smoothstep(-4.0, -2.0, adapted);
+    const float forest = saturate((avg.g - max(avg.r, avg.b)) / g * 4.0) * (1.0 - fog);
+    const float desert = warm * smoothstep(-3.0, -1.5, adapted) * smoothstep(0.08, 0.25, skyShare) * (1.0 - fog);
+    const float dusk = saturate(1.0 - abs(adapted + 3.0) / 1.5) * warm * smoothstep(0.03, 0.1, skyShare);
+    const float4 scene = float4(forest, desert, fog, dusk);
+    const float4 pk = Adapt[uint2(4, 0)];
+    Adapt[uint2(4, 0)] = (all(isfinite(pk)) && !start) ? lerp(pk, scene, 0.02) : scene;
 }
 )";
 
@@ -683,18 +712,22 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     if (B3 > 0.0)
     {
         const float4 sky = T3.Load(int3(3, 0, 0));
-        const float veil = saturate((around - 0.7) / 0.3) * saturate(sky.y) * saturate(B3) * 0.22;
+        const float desertNow = sceneOk ? saturate(scene.y) : 0.0;
+        const float veil = saturate((around - 0.7) / 0.3) * saturate(sky.y) * saturate(B3) * 0.22 * (1.0 + 0.3 * desertNow);
         d += (1.0 - d) * veil * float3(1.0, 0.98, 0.95);
     }
 
     // Auto contrast: greyed blacks are taken back, a dull picture without real whites is stretched a little, the
     // middle moves toward a natural middle grey; all of it limited, so it corrects and never restyles
+    const float4 scene = C2 > 0.0 ? T3.Load(int3(4, 0, 0)) * saturate(C2) : float4(0.0, 0.0, 0.0, 0.0);
+    const bool sceneOk = all(isfinite(scene));
+    const float fogNow = sceneOk ? saturate(scene.z) : 0.0;
     if ((Flags & 32u) != 0)
     {
         const float4 tn = T3.Load(int3(1, 0, 0));
         if (tn.w > 0.5 && all(isfinite(tn)))
         {
-            const float s = saturate(B0);
+            const float s = saturate(B0) * (1.0 - 0.5 * fogNow); // fog is meant to be soft
             const float a = clamp(tn.x - 0.02, -0.02, 0.06) * s;
             const float b = lerp(1.0, clamp(tn.y + 0.06, 0.8, 1.0), s);
             const float range = max(b - a, 0.5);
@@ -712,7 +745,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     // very bright things lose their colour toward white, as sunlight and fire do. From the measured scene brightness.
     if ((Flags & 64u) != 0)
     {
-        const float s = saturate(B1);
+        const float s = saturate(B1) * (1.0 - 0.4 * fogNow);
         const float scene = T3.Load(int3(0, 0, 0)).x;
         const float bright = isfinite(scene) ? saturate((scene + 4.0) / 3.5) : 0.5;
         float3 lab = ToOklab(pow(saturate(d), 2.2));
@@ -720,6 +753,17 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         lab.yz *= lerp(1.0, lerp(0.93, 1.07, bright), s);
         lab.yz *= 1.0 - smoothstep(0.82, 1.0, lab.x) * 0.6 * s;
         d = pow(saturate(FromOklab(lab)), 1.0 / 2.2);
+    }
+
+    // The scene: in a forest the shade takes on some of the filtered green light; at dusk the light warms a little
+    if (C2 > 0.0 && sceneOk)
+    {
+        const float4 avg = T3.Load(int3(2, 0, 0));
+        const float L = Luma(d);
+        if (all(isfinite(avg)))
+            d += (1.0 - L) * (1.0 - L) * pow(saturate(avg.rgb / max(Luma(avg.rgb), 1e-3) * 0.5), 1.0 / 2.2) * 0.08 * saturate(scene.x);
+        const float3 lin = pow(saturate(d), 2.2) * lerp(1.0, float3(1.04, 1.0, 0.94), saturate(scene.w) * 0.6);
+        d = pow(saturate(lin), 1.0 / 2.2);
     }
 
     // Colour adaptation: under torchlight or moonlight the eye takes out part of the light's colour after a while
@@ -992,7 +1036,7 @@ bool FinishedFx_Dx12::Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in
 {
     if (!cmd || !in || !out || !Ensure())
         return false;
-    const bool indoor = measure && s.indoorStrength > 0.0f;
+    const bool indoor = measure && (s.indoorStrength > 0.0f || s.sceneStrength > 0.0f);
     FrameDescriptorHeap& heap = NextHeap();
     CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
     CreateShaderResourceView(_device, depth ? depth : in, heap.GetSrvCPU(1));
@@ -1032,6 +1076,7 @@ bool FinishedFx_Dx12::Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in
     c.C[2] = std::clamp(std::isfinite(s.halationThreshold) ? s.halationThreshold : 0.8f, 0.3f, 0.98f);
     c.C[3] = s.vignette ? clamp01(s.vignetteStrength) : 0.0f;
     c.A[3] = indoor ? clamp01(s.indoorStrength) : 0.0f;
+    c.B[3] = indoor ? clamp01(s.sceneStrength) : 0.0f;
     c.Flags |= indoor ? 256u : 0u;
     if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
         return false;
@@ -1254,7 +1299,8 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     const bool colourAdapt = s.colourAdapt && adapt;
     const bool glare = s.skyGlare && adapt && depth;
     const bool indoor = s.indoor && adapt && depth;
-    const bool measure = eye || autoContrast || perception || colourAdapt || glare || indoor;
+    const bool scene = s.scene && adapt;
+    const bool measure = eye || autoContrast || perception || colourAdapt || glare || indoor || scene;
     const bool softEdges = s.softEdges;
     const bool skinLight = s.skinLight;
     if (!blur && !measure && !softEdges && !skinLight)
@@ -1276,11 +1322,13 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     c.B[3] = glare ? clamp01(s.skyGlareStrength) : 0.0f;
     c.C[0] = skinLight ? clamp01(s.skinLightStrength) : 0.0f;
     c.C[1] = indoor ? clamp01(s.indoorStrength) : 0.0f;
+    c.C[2] = scene ? clamp01(s.sceneStrength) : 0.0f;
 
     if (measure)
     {
         FxConstants e = c;
-        e.Flags = (s.isHdr ? 1u : 0u) | (s.eyeReset ? 4u : 0u) | (s.depthInverted ? 2u : 0u) | (depth ? 128u : 0u);
+        e.Flags = (s.isHdr ? 1u : 0u) | (s.eyeReset ? 4u : 0u) | (s.depthInverted ? 2u : 0u) | (depth ? 128u : 0u) |
+                  (s.eyeNatural ? 512u : 0u);
         if (depth)
         {
             const auto dd = depth->GetDesc();

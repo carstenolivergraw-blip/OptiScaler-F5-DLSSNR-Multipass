@@ -68,6 +68,7 @@ class FinishedFx_Dx12 : public Shader_Dx12
         bool vignette = false;
         float vignetteStrength = 0.15f;
         float indoorStrength = 0.0f; // with the scene measure: less haze indoors
+        float sceneStrength = 0.0f;  // with the scene measure: haze and glow by the kind of scene
         bool depthInverted = true;
         bool isHdr = false;
         bool haveMask = false;
@@ -142,6 +143,9 @@ class FinishedFx_Dx12 : public Shader_Dx12
         float skinLightStrength = 0.5f;
         bool indoor = false;
         float indoorStrength = 0.6f;
+        bool scene = false;
+        float sceneStrength = 0.6f;
+        bool eyeNatural = false; // fast into brightness, slow into the dark
         bool depthInverted = true;
         unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0;
         bool eyeReset = false; // the scene measure starts over

@@ -1435,6 +1435,16 @@ void Config::ReadDlssNr()
     DlssNrIndoorMode.set_from_config(readBool("DlssNr", "IndoorMode"));
     DlssNrIndoorStrength.set_from_config(readFloat("DlssNr", "IndoorStrength"));
     DlssNrLookToggleKey.set_from_config(readInt("DlssNr", "LookToggleKey"));
+    DlssNrAutoLook.set_from_config(readBool("DlssNr", "AutoLook"));
+    DlssNrAutoLookLevel.set_from_config(readUInt("DlssNr", "AutoLookLevel"));
+    DlssNrSceneAuto.set_from_config(readBool("DlssNr", "SceneAuto"));
+    DlssNrSceneStrength.set_from_config(readFloat("DlssNr", "SceneStrength"));
+    DlssNrAutoDisplay.set_from_config(readBool("DlssNr", "AutoDisplay"));
+    DlssNrAutoEyeSpeed.set_from_config(readBool("DlssNr", "AutoEyeSpeed"));
+    DlssNrAutoQuality.set_from_config(readBool("DlssNr", "AutoQuality"));
+    DlssNrAutoQualityFps.set_from_config(readFloat("DlssNr", "AutoQualityFps"));
+    DlssNrAutoQualityMin.set_from_config(readFloat("DlssNr", "AutoQualityMin"));
+    DlssNrAutoQualityMax.set_from_config(readFloat("DlssNr", "AutoQualityMax"));
     DlssNrTvProfile.set_from_config(readString("DlssNr", "TvProfile"));
     DlssNrTvNormalProfile.set_from_config(readString("DlssNr", "TvNormalProfile"));
     DlssNrTvMinWidth.set_from_config(readUInt("DlssNr", "TvMinWidth"));
@@ -1851,6 +1861,16 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
             auto lookKey = c.DlssNrLookToggleKey.value_for_config();
             out.SetValue("DlssNr", "LookToggleKey", GetIntValue(lookKey, lookKey > 0).c_str());
         }
+        out.SetValue("DlssNr", "AutoLook", GetBoolValue(c.DlssNrAutoLook.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoLookLevel", GetIntValue(c.DlssNrAutoLookLevel.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SceneAuto", GetBoolValue(c.DlssNrSceneAuto.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SceneStrength", GetFloatValue(c.DlssNrSceneStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoDisplay", GetBoolValue(c.DlssNrAutoDisplay.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoEyeSpeed", GetBoolValue(c.DlssNrAutoEyeSpeed.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoQuality", GetBoolValue(c.DlssNrAutoQuality.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoQualityFps", GetFloatValue(c.DlssNrAutoQualityFps.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoQualityMin", GetFloatValue(c.DlssNrAutoQualityMin.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoQualityMax", GetFloatValue(c.DlssNrAutoQualityMax.value_for_config()).c_str());
         out.SetValue("DlssNr", "TvProfile", c.DlssNrTvProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "TvNormalProfile", c.DlssNrTvNormalProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "TvMinWidth", GetIntValue(c.DlssNrTvMinWidth.value_for_config()).c_str());

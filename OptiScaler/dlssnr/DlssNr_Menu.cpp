@@ -6608,6 +6608,50 @@ static std::string SaveChangesToDayNight(::Config* config)
     return "Saved " + std::to_string(changed.size()) + " change(s) into " + dayName + " and " + nightName + ": " + list;
 }
 
+// Auto quality ([DlssNr] AutoQuality): Model resolution in steps of 5% between AutoQualityMin and AutoQualityMax, down
+// when the game's own frame rate stays a little under AutoQualityFps for 3 seconds, up when it stays well over it for
+// 6; never two steps within 5 seconds. BaseFps: frames the game makes (generated frames left out).
+std::string AutoQualityTick(::Config* config, float baseFps)
+{
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point since {}, lastChange {};
+    static int side = 0; // -1 under, 1 over, 0 in between
+    if (!config->DlssNrAutoQuality.value_or_default() || !(baseFps > 1.0f) || !std::isfinite(baseFps))
+    {
+        side = 0;
+        return {};
+    }
+    const float target = std::clamp(config->DlssNrAutoQualityFps.value_or_default(), 15.0f, 120.0f);
+    float lo = std::clamp(config->DlssNrAutoQualityMin.value_or_default(), 0.25f, 2.0f);
+    float hi = std::clamp(config->DlssNrAutoQualityMax.value_or_default(), 0.25f, 2.0f);
+    if (hi < lo)
+        std::swap(lo, hi);
+    const auto now = Clock::now();
+    const int want = baseFps < target - 1.0f ? -1 : baseFps > target + 4.0f ? 1 : 0;
+    if (want != side)
+    {
+        side = want;
+        since = now;
+        return {};
+    }
+    if (side == 0)
+        return {};
+    const float held = std::chrono::duration<float>(now - since).count();
+    if (held < (side < 0 ? 3.0f : 6.0f) || std::chrono::duration<float>(now - lastChange).count() < 5.0f)
+        return {};
+    const float cur = config->DlssNrWorkingScale.value_or_default();
+    const float next = std::clamp(std::round((cur + side * 0.05f) * 20.0f) / 20.0f, lo, hi);
+    if (std::fabs(next - cur) < 0.004f)
+        return {};
+    config->DlssNrModelResolutionAuto = false;
+    config->DlssNrWorkingScale = next;
+    lastChange = now;
+    since = now;
+    LOG_INFO("NR auto quality: {:.1f} FPS against {:.0f}: Model resolution {:.0f}% -> {:.0f}%", baseFps, target,
+             cur * 100.0f, next * 100.0f);
+    return std::format("Model resolution {:.0f}% ({:.0f} FPS)", next * 100.0f, baseFps);
+}
+
 // -1 not decided yet, 0 normal, 1 TV
 static int s_tvState = -1;
 
@@ -7244,6 +7288,67 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
 
     if (part == 6)
     {
+        if (NrCard card("Automatic##myauto", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrAutoLook.value_or_default();
+                if (ImGui::Checkbox("Auto-look (master switch)##my", &on))
+                    config->DlssNrAutoLook = on;
+                HelpMarker("Turns every automatic effect on or off at once: eye adaptation, auto contrast, perception, "
+                           "colour adaptation, sky glare, indoor mode, scene detection, fit to the picture. Each keeps "
+                           "its own switch too.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrAutoLook.value_or_default());
+            {
+                int level = (int) std::min(config->DlssNrAutoLookLevel.value_or_default(), 2u);
+                const char* levels[] = { "Subtle", "Normal", "Strong" };
+                if (ImGui::Combo("Auto-look level##my", &level, levels, IM_ARRAYSIZE(levels)))
+                    config->DlssNrAutoLookLevel = (uint32_t) level;
+                HelpMarker("How strongly all automatic effects work together: Subtle 60%, Normal as set, Strong 140%.");
+            }
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrSceneAuto.value_or_default();
+                if (ImGui::Checkbox("Scene detection##my", &on))
+                    config->DlssNrSceneAuto = on;
+                HelpMarker("Recognises forest, desert, fog and dusk from the picture and adjusts softly: more air over "
+                           "the desert, less haze among trees and in fog, the shade of a forest a little green, a warmer "
+                           "and more glowing dusk, softer contrast in fog.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrSceneAuto.value_or_default());
+            DeferredSlider("Scene strength##my", &config->DlssNrSceneStrength, 0.0f, 1.0f, 0.6f);
+            ImGui::EndDisabled();
+            {
+                bool on = config->DlssNrAutoDisplay.value_or_default();
+                if (ImGui::Checkbox("Fit to the picture size##my", &on))
+                    config->DlssNrAutoDisplay = on;
+                HelpMarker("A small picture (laptop) gets less adaptive sharpness and edge softness, a big one (TV) a "
+                           "little more sharpness. From the picture's height.");
+            }
+            {
+                bool on = config->DlssNrAutoEyeSpeed.value_or_default();
+                if (ImGui::Checkbox("Natural eye speed##my", &on))
+                    config->DlssNrAutoEyeSpeed = on;
+                HelpMarker("As the eye does: used to brightness quickly, to darkness slowly (needs Eye adaptation).");
+            }
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrAutoQuality.value_or_default();
+                if (ImGui::Checkbox("Auto quality by FPS##my", &on))
+                    config->DlssNrAutoQuality = on;
+                HelpMarker("Holds the game's own frame rate (without generated frames) at the target: Model resolution "
+                           "goes down in 5% steps when it falls below, back up when there is room. Slowly, so it does "
+                           "not jump.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrAutoQuality.value_or_default());
+            DeferredSlider("Target FPS##my", &config->DlssNrAutoQualityFps, 20.0f, 60.0f, 30.0f, "%.0f");
+            DeferredSlider("Lowest resolution##my", &config->DlssNrAutoQualityMin, 0.5f, 1.0f, 0.67f, "%.2f");
+            DeferredSlider("Highest resolution##my", &config->DlssNrAutoQualityMax, 0.5f, 1.25f, 0.85f, "%.2f");
+            ImGui::TextDisabled("Model resolution now: %.0f%%", config->DlssNrWorkingScale.value_or_default() * 100.0f);
+            ImGui::EndDisabled();
+        }
+
         if (NrCard card("Indoor mode (automatic)##myindoor", menuResScale); card.IsOpen())
         {
             {
