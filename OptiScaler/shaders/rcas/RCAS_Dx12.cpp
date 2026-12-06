@@ -593,6 +593,28 @@ bool RCAS_Dx12::DispatchDof(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource
 
 // Shared by the colour ranges and the skin mix: display values (SDR as encoded, HDR through x / (1 + x)), hue in turns.
 static const char* kColourCommon = R"(
+float3 ToOklab(float3 c)
+{
+    const float l = pow(max(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b, 0.0), 1.0 / 3.0);
+    const float m = pow(max(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b, 0.0), 1.0 / 3.0);
+    const float s = pow(max(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b, 0.0), 1.0 / 3.0);
+    return float3(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                  1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                  0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s);
+}
+float3 FromOklab(float3 o)
+{
+    float l = o.x + 0.3963377774 * o.y + 0.2158037573 * o.z;
+    float m = o.x - 0.1055613458 * o.y - 0.0638541728 * o.z;
+    float s = o.x - 0.0894841775 * o.y - 1.2914855480 * o.z;
+    l = l * l * l;
+    m = m * m * m;
+    s = s * s * s;
+    return float3(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                  -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                  -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+}
+
 float3 ToDisp(float3 c, uint hdr) { return hdr != 0 ? max(c, 0.0) / (1.0 + max(c, 0.0)) : saturate(c); }
 float3 FromDisp(float3 d, uint hdr) { return hdr != 0 ? d / max(1.0 - d, 1e-4) : d; }
 float3 RgbToHsv(float3 c)
@@ -633,7 +655,7 @@ Texture2D<float4> Src : register(t0);
 RWTexture2D<float4> Dst : register(u0);
 cbuffer Params : register(b0)
 {
-    uint W; uint H; uint IsHdr; uint Pad0;
+    uint W; uint H; uint IsHdr; uint Perceptual;
     float GreenSat; float GreenBright; float SandSat; float SandBright;
     float SkySat; float SkyBright; float SkinSat; float SkinBright;
 };
@@ -654,6 +676,14 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                       wSkin * (SkinSat - 1.0);
     const float bright = 1.0 + wGreen * (GreenBright - 1.0) + wSand * (SandBright - 1.0) +
                          wSky * (SkyBright - 1.0) + wSkin * (SkinBright - 1.0);
+    if (Perceptual != 0)
+    {
+        // Brightness on linear light, colourfulness in OkLab: the hue stays where it is
+        float3 lab = ToOklab(pow(saturate(d), 2.2) * max(bright, 0.0));
+        lab.yz *= max(sat, 0.0);
+        Dst[id.xy] = float4(FromDisp(pow(saturate(FromOklab(lab)), 1.0 / 2.2), IsHdr), c4.a);
+        return;
+    }
     hsv.y = saturate(hsv.y * max(sat, 0.0));
     hsv.z = saturate(hsv.z * max(bright, 0.0));
     Dst[id.xy] = float4(FromDisp(HsvToRgb(hsv), IsHdr), c4.a);
@@ -712,7 +742,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
 struct ColourConstants
 {
-    uint32_t W, H, IsHdr, Pad0;
+    uint32_t W, H, IsHdr, Perceptual;
     float GreenSat, GreenBright, SandSat, SandBright, SkySat, SkyBright, SkinSat, SkinBright;
     uint32_t Pad[52];
 };
@@ -760,6 +790,7 @@ bool RCAS_Dx12::DispatchColour(ID3D12GraphicsCommandList* InCmdList, ID3D12Resou
     c.W = (uint32_t) desc.Width;
     c.H = desc.Height;
     c.IsHdr = s.isHdr ? 1u : 0u;
+    c.Perceptual = s.perceptual ? 1u : 0u;
     auto clampV = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 2.0f) : 1.0f; };
     c.GreenSat = clampV(s.greenSat); c.GreenBright = clampV(s.greenBright);
     c.SandSat = clampV(s.sandSat); c.SandBright = clampV(s.sandBright);

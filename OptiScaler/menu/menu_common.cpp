@@ -10103,7 +10103,19 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
         }
 
         navItem(Page::F5Lut);
+
+        // This build's own pages, as one group
+        ImGui::Spacing();
+        ImGui::TextDisabled("My look");
+        navItem(Page::MyLight);
+        navItem(Page::MyColour);
+        navItem(Page::MyAtmosphere);
+        navItem(Page::MyCamera);
+        navItem(Page::MyDetail);
         navItem(Page::Extras);
+        navItem(Page::MyProfiles);
+        navItem(Page::MyPerformance);
+        ImGui::Spacing();
         navItem(Page::Image);
         navItem(Page::OverlayLook);
         navItem(Page::Input);
@@ -10157,6 +10169,27 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
             break;
         case Page::Extras:
             section(RenderExtrasSettings);
+            break;
+        case Page::MyLight:
+            DlssNr::RenderExtrasCard(ctx.config, ctx.menuResScale, 1);
+            break;
+        case Page::MyColour:
+            DlssNr::RenderExtrasCard(ctx.config, ctx.menuResScale, 2);
+            break;
+        case Page::MyAtmosphere:
+            DlssNr::RenderExtrasCard(ctx.config, ctx.menuResScale, 3);
+            break;
+        case Page::MyCamera:
+            DlssNr::RenderExtrasCard(ctx.config, ctx.menuResScale, 4);
+            break;
+        case Page::MyDetail:
+            DlssNr::RenderExtrasCard(ctx.config, ctx.menuResScale, 5);
+            break;
+        case Page::MyProfiles:
+            DlssNr::RenderExtrasCard(ctx.config, ctx.menuResScale, 6);
+            break;
+        case Page::MyPerformance:
+            DlssNr::RenderExtrasCard(ctx.config, ctx.menuResScale, 7);
             break;
         case Page::Framerate:
             section(RenderFramerateLowLatency);

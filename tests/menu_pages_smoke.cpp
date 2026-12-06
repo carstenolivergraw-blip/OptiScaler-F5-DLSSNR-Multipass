@@ -38,14 +38,14 @@ int main()
               "NR pages are exactly the nr.* names ('" + name + "')");
     }
 
-    Check(kPageCount == 18, "11 categories plus 7 Neural Rendering sub-pages");
+    Check(kPageCount == 26, "11 categories, F5LUT, 8 own pages and 7 Neural Rendering sub-pages");
     Check(std::string(Name(Page::Plugins)) == "plugins" && std::string(Label(Page::Plugins)) == "Plugins",
           "the Plugins page has its name and label");
     Check(static_cast<int>(Page::Plugins) == static_cast<int>(Page::Misc) + 1 &&
               static_cast<int>(Page::Notifications) == static_cast<int>(Page::Plugins) + 1 &&
               static_cast<int>(Page::Status) == static_cast<int>(Page::Notifications) + 1 &&
               static_cast<int>(Page::F5Lut) == static_cast<int>(Page::Status) + 1 &&
-              static_cast<int>(Page::F5Lut) + 1 == static_cast<int>(Page::NrF5Low),
+              static_cast<int>(Page::MyPerformance) + 1 == static_cast<int>(Page::NrF5Low),
           "Plugins, Notifications, Status and F5LUT sit between Misc and the Neural Rendering group");
     Check(std::string(Name(Page::F5Lut)) == "f5lut" && std::string(Label(Page::F5Lut)) == "F5LUT" &&
               !IsNeuralRendering(Page::F5Lut) && PageFromName("f5lut") == Page::F5Lut,

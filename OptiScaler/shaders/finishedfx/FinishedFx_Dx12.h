@@ -125,14 +125,18 @@ class FinishedFx_Dx12 : public Shader_Dx12
         float motionBlurStrength = 0.35f;
         bool eye = false;
         float eyeStrength = 0.4f, eyeSpeed = 0.3f;
-        bool eyeReset = false;
+        bool autoContrast = false;
+        float autoContrastStrength = 0.5f;
+        bool perception = false;
+        float perceptionStrength = 0.5f;
+        bool eyeReset = false; // the scene measure starts over
         float mvScaleX = 1.0f, mvScaleY = 1.0f;
         unsigned motionX = 0, motionY = 0, motionW = 0, motionH = 0;
         bool isHdr = false;
         bool haveMask = false;
     };
-    // Motion blur and eye adaptation. Adapt: 1x1 R32G32B32A32_FLOAT in UNORDERED_ACCESS, kept between frames; it ends
-    // in UNORDERED_ACCESS again. False when neither can run.
+    // Motion blur, auto contrast, perception and eye adaptation. Adapt: 2x1 R32G32B32A32_FLOAT in UNORDERED_ACCESS,
+    // kept between frames (the scene measure); it ends in UNORDERED_ACCESS again. False when none can run.
     bool Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* motion, ID3D12Resource* mask,
                 ID3D12Resource* adapt, ID3D12Resource* out, const FinishSettings& s);
 

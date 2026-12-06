@@ -22,7 +22,14 @@ enum class Page : unsigned char
     Notifications, // every toast shown so far; right after Plugins
     Status,        // what OptiScaler found and runs, for bug reports; last in the nav pane
     F5Lut,   // the LUT stack (after NR, or on the upscaler's output); shown right below the Neural Rendering group
-    Extras,  // this build's own additions in one place (cloud mode, screenshot, grain, day/night, models, Oracle)
+    Extras,  // this build's own pages (ini name "extras" kept): Model & Oracle
+    MyLight,       // Light: occlusion, indirect light, god rays, eye adaptation
+    MyColour,      // Colour & Tone: automatic tone, colour ranges
+    MyAtmosphere,  // Atmosphere: haze, night vision, glow, vignette
+    MyCamera,      // Camera & Motion: depth of field, motion blur
+    MyDetail,      // Detail & Sharpness: sharpening, clarity, debanding, calm detail
+    MyProfiles,    // Profiles & Auto: HUD protection, day / night, TV
+    MyPerformance, // Performance & Stream: costs, cloud gaming, screenshot
     NrF5Low, // first under Neural Rendering: NR for a game that makes no upscaler call
     NrStatus,
     NrOptions,
@@ -51,7 +58,14 @@ inline constexpr PageInfo kPages[] = {
     { "notifications", "Notifications" },
     { "status", "Status" },
     { "f5lut", "F5LUT" },
-    { "extras", "Extras" },
+    { "extras", "Model & Oracle" },
+    { "my.light", "Light" },
+    { "my.colour", "Colour & Tone" },
+    { "my.atmosphere", "Atmosphere" },
+    { "my.camera", "Camera & Motion" },
+    { "my.detail", "Detail & Sharpness" },
+    { "my.profiles", "Profiles & Auto" },
+    { "my.performance", "Performance & Stream" },
     { "nr.f5low", "Optical F5Low" },
     { "nr.status", "Status & Presets" },
     { "nr.options", "NR Options" },

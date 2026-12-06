@@ -925,7 +925,10 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         g_dofValid = false;
     if (!stable)
         g_stableValid = false;
-    if (!finishFx || !Config::Instance()->DlssNrEyeAdapt.value_or_default())
+    const bool sceneMeasure = Config::Instance()->DlssNrEyeAdapt.value_or_default() ||
+                              Config::Instance()->DlssNrAutoContrast.value_or_default() ||
+                              Config::Instance()->DlssNrPerception.value_or_default();
+    if (!finishFx || !sceneMeasure)
         g_eyeValid = false;
     if (cmd == nullptr || picture == nullptr ||
         (!sharpen && !fakeHdr && !cloud && !dof && !colour && !realism && !light && !deband && !(grain > 0.0f) &&
@@ -1015,6 +1018,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         cs.skinSat = cfg->DlssNrColourSkinSat.value_or_default();
         cs.skinBright = cfg->DlssNrColourSkinBright.value_or_default();
         cs.isHdr = hdr;
+        cs.perceptual = cfg->DlssNrColourPerceptual.value_or_default();
         const auto [in, out] = prepare();
         const bool ran = g_finishedRcas->DispatchColour(cmd, in, out, cs);
         finish(ran);
@@ -1504,9 +1508,9 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             g_finishedFx = std::make_unique<FinishedFx_Dx12>("Finished picture realism", Late::device.Get());
         const auto* cfg = Config::Instance();
         const bool eye = cfg->DlssNrEyeAdapt.value_or_default();
-        if (eye && !g_eyeAdapt)
+        if (sceneMeasure && !g_eyeAdapt)
         {
-            g_eyeAdapt.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1));
+            g_eyeAdapt.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 2, 1));
             g_eyeValid = false;
         }
         if (g_finishedFx && g_finishedFx->IsInit())
@@ -1515,6 +1519,10 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.motionBlur = cfg->DlssNrMotionBlur.value_or_default() && motion != nullptr;
             fs.motionBlurStrength = cfg->DlssNrMotionBlurStrength.value_or_default();
             fs.eye = eye && g_eyeAdapt;
+            fs.autoContrast = cfg->DlssNrAutoContrast.value_or_default() && g_eyeAdapt;
+            fs.autoContrastStrength = cfg->DlssNrAutoContrastStrength.value_or_default();
+            fs.perception = cfg->DlssNrPerception.value_or_default() && g_eyeAdapt;
+            fs.perceptionStrength = cfg->DlssNrPerceptionStrength.value_or_default();
             fs.eyeStrength = cfg->DlssNrEyeAdaptStrength.value_or_default();
             fs.eyeSpeed = cfg->DlssNrEyeAdaptSpeed.value_or_default();
             fs.eyeReset = !g_eyeValid;
@@ -1526,13 +1534,13 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.motionH = frame.MotionVectorsLowResolution ? frame.RenderSubrectHeight : 0u;
             fs.isHdr = hdr;
             fs.haveMask = hudMaskReadable;
-            if (fs.motionBlur || fs.eye)
+            if (fs.motionBlur || fs.eye || fs.autoContrast || fs.perception)
             {
                 const auto [in, out] = prepare();
                 const bool ran = g_finishedFx->Finish(cmd, in, motion, hudMaskReadable ? g_hudMask.Get() : nullptr,
                                                       g_eyeAdapt.Get(), out, fs);
                 finish(ran);
-                g_eyeValid = ran && fs.eye;
+                g_eyeValid = ran && (fs.eye || fs.autoContrast || fs.perception);
                 FxTiming::Mark(cmd, FinishedStep::Finish);
                 static bool said = false;
                 if (ran && !std::exchange(said, true))
@@ -2227,7 +2235,8 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
             const bool light = c->DlssNrAmbientOcclusion.value_or_default() || c->DlssNrClarity.value_or_default() ||
                                c->DlssNrGodRays.value_or_default() || c->DlssNrIndirectLight.value_or_default();
             const bool stable = c->DlssNrShimmer.value_or_default() || c->DlssNrSpecularCalm.value_or_default();
-            const bool finishFx = c->DlssNrMotionBlur.value_or_default() || c->DlssNrEyeAdapt.value_or_default();
+            const bool finishFx = c->DlssNrMotionBlur.value_or_default() || c->DlssNrEyeAdapt.value_or_default() ||
+                                  c->DlssNrAutoContrast.value_or_default() || c->DlssNrPerception.value_or_default();
             const bool deband = c->DlssNrDeband.value_or_default();
             if (sharpen || fakeHdr || cloud || dof || colour || realism || light || deband || grain > 0.0f || stable ||
                 finishFx)

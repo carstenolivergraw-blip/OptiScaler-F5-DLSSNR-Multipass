@@ -29,6 +29,28 @@ float3 Disp(float3 c) { return (Flags & 1u) != 0 ? max(c, 0.0) / (1.0 + max(c, 0
 float3 FromDisp(float3 d) { return (Flags & 1u) != 0 ? d / max(1.0 - d, 1e-4) : d; }
 float Luma(float3 d) { return dot(d, float3(0.2126, 0.7152, 0.0722)); }
 uint2 Reg(float2 uv) { return uint2(RegX, RegY) + min(uint2(uv * float2(RegW, RegH)), uint2(RegW - 1, RegH - 1)); }
+// OkLab (Ottosson): a colour space built after how we see, where changing colourfulness keeps the hue
+float3 ToOklab(float3 c)
+{
+    const float l = pow(max(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b, 0.0), 1.0 / 3.0);
+    const float m = pow(max(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b, 0.0), 1.0 / 3.0);
+    const float s = pow(max(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b, 0.0), 1.0 / 3.0);
+    return float3(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                  1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                  0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s);
+}
+float3 FromOklab(float3 o)
+{
+    float l = o.x + 0.3963377774 * o.y + 0.2158037573 * o.z;
+    float m = o.x - 0.1055613458 * o.y - 0.0638541728 * o.z;
+    float s = o.x - 0.0894841775 * o.y - 1.2914855480 * o.z;
+    l = l * l * l;
+    m = m * m * m;
+    s = s * s * s;
+    return float3(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                  -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                  -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+}
 )";
 
 // Mask in u0 (R32_FLOAT): 1 = HUD. T0 now, T1 one frame ago, T2 motion vectors (A0, A1 their scale to pixels).
@@ -478,13 +500,17 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 }
 )";
 
-// Eye adaptation, measured: T0 colour; U0 (1x1): adapted log2 brightness, the gain now, the brightness now, valid.
-// A0 strength, A1 speed; Flags 4 starts over.
+// The scene, measured: T0 colour; U0 (2x1). Texel 0, the eye: adapted log2 brightness, the gain now, the brightness
+// now, valid. Texel 1, the tones: the 2% darkest, the 2% brightest and the middle (luma), valid; eased over a second
+// or two. A0 eye strength, A1 eye speed; Flags 4 starts over.
 const char* kEyeMeasure = R"(
 RWTexture2D<float4> Adapt : register(u0);
 [numthreads(1, 1, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
+    float hist[32];
+    [unroll] for (int i = 0; i < 32; ++i)
+        hist[i] = 0.0;
     float acc = 0.0;
     float n = 0.0;
     [loop] for (int y = 0; y < 18; ++y)
@@ -497,20 +523,38 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             const float w = 1.0 + 1.5 * saturate(1.0 - dot(q, q) * 4.0); // the middle counts more, as for the eye
             acc += log2(max(l, 1e-3)) * w;
             n += w;
+            hist[min(int(saturate(l) * 32.0), 31)] += 1.0;
         }
     }
     const float now = acc / n;
+    const bool start = (Flags & 4u) != 0;
     const float4 prev = Adapt[uint2(0, 0)];
-    const bool ok = prev.w > 0.5 && all(isfinite(prev)) && (Flags & 4u) == 0;
+    const bool ok = prev.w > 0.5 && all(isfinite(prev)) && !start;
     const float adapted = ok ? lerp(prev.x, now, lerp(0.01, 0.12, saturate(A1))) : now;
     // Still set for the old light: brighter than before dazzles a little, darker than before shows less for a while
     const float gain = exp2(clamp((now - adapted) * saturate(A0) * 0.8, -1.0, 1.0));
     Adapt[uint2(0, 0)] = float4(adapted, gain, now, 1.0);
+
+    const float total = 576.0;
+    float cum = 0.0, lo = 0.0, md = 0.5, hi = 1.0;
+    bool fl = false, fm = false, fh = false;
+    [loop] for (int b = 0; b < 32; ++b)
+    {
+        const float before = cum;
+        cum += hist[b];
+        const float inBin = max(hist[b], 1.0);
+        if (!fl && cum >= 0.02 * total) { lo = (b + saturate((0.02 * total - before) / inBin)) / 32.0; fl = true; }
+        if (!fm && cum >= 0.50 * total) { md = (b + saturate((0.50 * total - before) / inBin)) / 32.0; fm = true; }
+        if (!fh && cum >= 0.98 * total) { hi = (b + saturate((0.98 * total - before) / inBin)) / 32.0; fh = true; }
+    }
+    const float4 pt = Adapt[uint2(1, 0)];
+    const bool tok = pt.w > 0.5 && all(isfinite(pt)) && !start;
+    Adapt[uint2(1, 0)] = tok ? float4(lerp(pt.xyz, float3(lo, hi, md), 0.03), 1.0) : float4(lo, hi, md, 1.0);
 }
 )";
 
-// T0 colour, T1 motion vectors (A0, A1 their scale; Reg their region), T2 HUD mask (Flags 8), T3 eye (1x1, Flags 16).
-// A2 motion blur strength (0 off).
+// T0 colour, T1 motion vectors (A0, A1 their scale; Reg their region), T2 HUD mask (Flags 8), T3 the scene (2x1).
+// A2 motion blur strength (0 off); Flags 16 eye adaptation, 32 auto contrast (B0 strength), 64 perception (B1).
 const char* kFinish = R"(
 RWTexture2D<float4> Dst : register(u0);
 [numthreads(16, 16, 1)]
@@ -541,6 +585,41 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             }
             d = acc / 9.0;
         }
+    }
+
+    // Auto contrast: greyed blacks are taken back, a dull picture without real whites is stretched a little, the
+    // middle moves toward a natural middle grey; all of it limited, so it corrects and never restyles
+    if ((Flags & 32u) != 0)
+    {
+        const float4 tn = T3.Load(int3(1, 0, 0));
+        if (tn.w > 0.5 && all(isfinite(tn)))
+        {
+            const float s = saturate(B0);
+            const float a = clamp(tn.x - 0.02, -0.02, 0.06) * s;
+            const float b = lerp(1.0, clamp(tn.y + 0.06, 0.8, 1.0), s);
+            const float range = max(b - a, 0.5);
+            const float L = Luma(d);
+            float Ln = saturate((L - a) / range);
+            const float mid = clamp((tn.z - a) / range, 0.05, 0.95);
+            const float g = clamp(log(0.42) / log(mid), 0.85, 1.18);
+            Ln = pow(Ln, lerp(1.0, g, s * 0.5));
+            d = L > 1e-3 ? d * (Ln / L) : d + (Ln - L);
+            d /= max(1.0, max(d.r, max(d.g, d.b))); // what would clip keeps its hue
+        }
+    }
+
+    // Perception: in bright light colours look richer and contrast stronger (Hunt, Stevens), in dim light flatter;
+    // very bright things lose their colour toward white, as sunlight and fire do. From the measured scene brightness.
+    if ((Flags & 64u) != 0)
+    {
+        const float s = saturate(B1);
+        const float scene = T3.Load(int3(0, 0, 0)).x;
+        const float bright = isfinite(scene) ? saturate((scene + 4.0) / 3.5) : 0.5;
+        float3 lab = ToOklab(pow(saturate(d), 2.2));
+        lab.x = 0.55 + (lab.x - 0.55) * lerp(1.0, lerp(0.96, 1.06, bright), s);
+        lab.yz *= lerp(1.0, lerp(0.93, 1.07, bright), s);
+        lab.yz *= 1.0 - smoothstep(0.82, 1.0, lab.x) * 0.6 * s;
+        d = pow(saturate(FromOklab(lab)), 1.0 / 2.2);
     }
 
     // Eye adaptation: the gain worked out from how far the light moved from what the eye is set for
@@ -995,19 +1074,25 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     auto clamp01 = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
     const bool blur = s.motionBlur && motion;
     const bool eye = s.eye && adapt;
-    if (!blur && !eye)
+    const bool autoContrast = s.autoContrast && adapt;
+    const bool perception = s.perception && adapt;
+    const bool measure = eye || autoContrast || perception;
+    if (!blur && !measure)
         return false;
 
     FxConstants c {};
     c.W = (uint32_t) desc.Width;
     c.H = desc.Height;
-    c.Flags = (s.isHdr ? 1u : 0u) | ((s.haveMask && mask) ? 8u : 0u) | (eye ? 16u : 0u);
+    c.Flags = (s.isHdr ? 1u : 0u) | ((s.haveMask && mask) ? 8u : 0u) | (eye ? 16u : 0u) |
+              (autoContrast ? 32u : 0u) | (perception ? 64u : 0u);
     MotionRegion(c, blur ? motion : nullptr, s.motionX, s.motionY, s.motionW, s.motionH);
     c.A[0] = s.mvScaleX;
     c.A[1] = s.mvScaleY;
     c.A[2] = blur ? clamp01(s.motionBlurStrength) : 0.0f;
+    c.B[0] = clamp01(s.autoContrastStrength);
+    c.B[1] = clamp01(s.perceptionStrength);
 
-    if (eye)
+    if (measure)
     {
         FxConstants e = c;
         e.Flags = (s.isHdr ? 1u : 0u) | (s.eyeReset ? 4u : 0u);
@@ -1036,12 +1121,12 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
     CreateShaderResourceView(_device, blur ? motion : in, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(2));
-    CreateShaderResourceView(_device, eye ? adapt : in, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, measure ? adapt : in, heap.GetSrvCPU(3));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const bool ok = CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0));
     if (ok)
         Bind(cmd, _rootSignature, _finish, heap, c.W, c.H);
-    if (eye)
+    if (measure)
     {
         const auto back = CD3DX12_RESOURCE_BARRIER::Transition(adapt, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                                                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);

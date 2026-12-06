@@ -91,6 +91,7 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
         float greenSat = 1, greenBright = 1, sandSat = 1, sandBright = 1, skySat = 1, skyBright = 1, skinSat = 1,
               skinBright = 1;
         bool isHdr = false;
+        bool perceptual = false; // the change in OkLab: the hue stays
     };
     bool DispatchColour(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* OutResource,
                         const ColourSettings& InSettings);

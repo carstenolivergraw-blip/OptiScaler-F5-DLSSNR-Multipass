@@ -6746,414 +6746,484 @@ void RenderF5LutCard(Config* config, float menuResScale)
 
 }
 
-void RenderExtrasCard(Config* config, float menuResScale)
+// The build's own pages: 0 Model & Oracle, 1 Light, 2 Colour & tone, 3 Atmosphere, 4 Camera & motion, 5 Detail &
+// sharpness, 6 Profiles & auto, 7 Performance & stream
+void RenderExtrasCard(Config* config, float menuResScale, int part)
 {
-    if (NrCard card("Model##extrasmodel", menuResScale); card.IsOpen())
+    if (part == 0)
     {
-        static constexpr unsigned kNative[] = { 0u, 23u, 24u, 25u, 27u, 26u, 28u, 4u, 21u, 22u };
-        static constexpr const char* kNativeNames[] = {
-            "Off (NVIDIA model)",        "FP8 2xPass-in-one (RTX 40/50)", "FP8 3xPass-in-one (RTX 40/50)",
-            "INT8 Original",             "INT8 Original - Alternate",     "INT8 2xPass-in-one",
-            "INT8 2xPass-in-one - Alternate", "NVFP4 Original (RTX 50)", "NVFP4 2xPass-in-one (RTX 50)",
-            "NVFP4 3xPass-in-one (RTX 50)" };
-        const unsigned current = DlssNr::Nvfp4::Current(config->DlssNrNativeModel.value_or_default());
-        int index = 0;
-        for (int i = 0; i < IM_ARRAYSIZE(kNative); ++i)
-            if (kNative[i] == current)
-                index = i;
-        if (ImGui::Combo("wilsjo2 model##extras", &index, kNativeNames, IM_ARRAYSIZE(kNativeNames)))
-            config->DlssNrNativeModel = kNative[index];
-        HelpMarker("wilsjo2's own NR models in place of NVIDIA's (all passes). Needs the OptiScaler\\nvfp4 folder "
-                   "from his release. One that cannot run on this GPU falls back to NVIDIA's model.");
-        if (current != 0)
+        if (NrCard card("Model##extrasmodel", menuResScale); card.IsOpen())
         {
-            const std::string problem = DlssNr::Nvfp4::Problem();
-            if (!problem.empty())
-                ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Not running: %s", problem.c_str());
-            else if (DlssNr::Nvfp4::Running())
-                ImGui::TextDisabled("Running: %s", DlssNr::Nvfp4::ModelName(current));
-        }
-    }
-
-    if (NrCard card("Intrinsic 4K-Oracle##extrasoracle", menuResScale); card.IsOpen())
-    {
-        DeferredSlider("Stability##extras", &config->DlssNrOracleStability, 0.0f, 1.0f, 0.5f);
-        HelpMarker("Higher: calmer picture, less shimmer, more trailing on motion. Lower: the opposite. 0.5 = as built.");
-        DeferredSlider("Ghost rejection##extras", &config->DlssNrOracleGhostRejection, 0.0f, 1.0f, 0.5f);
-        HelpMarker("Higher: less ghosting behind moving things, a little more shimmer. 0.5 = as built.");
-        DeferredSlider("Sharpness##extrasoracle", &config->DlssNrSuperiorDirectSrSharpness, 0.0f, 1.0f, 0.65f);
-        DeferredSlider("Native detail##extrasoracle", &config->DlssNrSuperiorNativeDetail, 0.0f, 1.0f, 0.0f);
-    }
-
-    if (NrCard card("After Neural Rendering##extrasafter", menuResScale); card.IsOpen())
-    {
-        bool sharpen = config->SharpenAfterNr.value_or_default();
-        if (ImGui::Checkbox("Sharpen after NR##extras", &sharpen))
-            config->SharpenAfterNr = sharpen;
-        HelpMarker("Sharpens NR's finished picture again (strength: Sharpness on the Image page).");
-        bool fakeHdrAfter = config->FakeHdrAfterNr.value_or_default();
-        if (ImGui::Checkbox("Fake HDR after NR##extras", &fakeHdrAfter))
-            config->FakeHdrAfterNr = fakeHdrAfter;
-        HelpMarker("Fake HDR on NR's finished picture instead of before it (Fake HDR itself: Image page).");
-        DeferredSlider("Film grain##extras", &config->DlssNrFilmGrain, 0.0f, 0.1f, 0.0f, "%.3f");
-        HelpMarker("Fine grain on the finished picture. 0 off, 0.015 subtle, 0.03 visible.");
-    }
-
-    if (NrCard card("Colour ranges##extrascolour", menuResScale); card.IsOpen())
-    {
-        ImGui::TextDisabled("1.00 = unchanged. Saturation / brightness of one colour range at a time.");
-        DeferredSlider("Green saturation##extrascol", &config->DlssNrColourGreenSat, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Green brightness##extrascol", &config->DlssNrColourGreenBright, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Sand / rock saturation##extrascol", &config->DlssNrColourSandSat, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Sand / rock brightness##extrascol", &config->DlssNrColourSandBright, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Sky saturation##extrascol", &config->DlssNrColourSkySat, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Sky brightness##extrascol", &config->DlssNrColourSkyBright, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Skin / red saturation##extrascol", &config->DlssNrColourSkinSat, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Skin / red brightness##extrascol", &config->DlssNrColourSkinBright, 0.0f, 2.0f, 1.0f);
-    }
-
-    if (NrCard card("Sharpen characters##extrasskin", menuResScale); card.IsOpen())
-    {
-        bool skinOnly = config->DlssNrSharpenSkinOnly.value_or_default();
-        if (ImGui::Checkbox("Sharpen mainly faces and skin##extras", &skinOnly))
-            config->DlssNrSharpenSkinOnly = skinOnly;
-        HelpMarker("Sharpening after NR is weighted by skin: faces and hands get it in full, the surroundings only "
-                   "a little, so rocks and grass stay as they are. Needs Sharpen after NR.");
-        ImGui::BeginDisabled(!skinOnly);
-        DeferredSlider("On skin##extrasskin", &config->DlssNrSharpenSkinAmount, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Elsewhere##extrasskin", &config->DlssNrSharpenOtherAmount, 0.0f, 1.0f, 0.25f);
-        ImGui::EndDisabled();
-    }
-
-    if (NrCard card("TV profile##extrastv", menuResScale); card.IsOpen())
-    {
-        bool tv = config->DlssNrTvAuto.value_or_default();
-        if (ImGui::Checkbox("Load the TV profile by resolution##extras", &tv))
-            config->DlssNrTvAuto = tv;
-        unsigned w = 0, h = 0;
-        DlssNr::FinishedPictureSize(w, h);
-        ImGui::TextDisabled("Picture now: %ux%u   TV from width %u   TV: %s   else: %s", w, h,
-                            config->DlssNrTvMinWidth.value_or_default(),
-                            config->DlssNrTvProfile.value_or_default().c_str(),
-                            config->DlssNrTvNormalProfile.value_or_default().c_str());
-        if (ImGui::Button("This resolution is the TV##extrastv") && w > 0)
-            config->DlssNrTvMinWidth = w;
-        HelpMarker("Press this while playing on the TV: from this width on the TV profile is loaded.");
-    }
-
-    if (NrCard card("Day / night##extrasdaynight", menuResScale); card.IsOpen())
-    {
-        bool autoDn = config->DlssNrDayNightAuto.value_or_default();
-        if (ImGui::Checkbox("Switch profiles by day and night##extras", &autoDn))
-            config->DlssNrDayNightAuto = autoDn;
-        ImGui::TextDisabled("Day: %s   Night: %s", config->DlssNrDayNightDayProfile.value_or_default().c_str(),
-                            config->DlssNrDayNightNightProfile.value_or_default().c_str());
-        DeferredSlider("Hold (seconds)##extras", &config->DlssNrDayNightHoldSeconds, 0.0f, 120.0f, 20.0f, "%.0f");
-        DeferredSlider("Night from exposure##extras", &config->DlssNrDayNightThreshold, 0.0f, 50.0f, 0.0f, "%.3f");
-        HelpMarker("0 = learn it while playing. Otherwise the scene exposure from which on it is night.");
-        const float exposure = DlssNr::DayNightExposure();
-        ImGui::TextDisabled("Scene exposure now: %.3f", exposure);
-        if (ImGui::Button("Use now as the border##extras") && exposure > 0.0f)
-            config->DlssNrDayNightThreshold = exposure;
-        static std::string savedBoth;
-        if (ImGui::Button("Save my changes into day and night profile##extras"))
-            savedBoth = SaveChangesToDayNight(config);
-        HelpMarker("What you changed since the last profile was loaded (resolution, a slider) is written into both "
-                   "the day and the night profile. Everything else in them stays as it is, so each keeps its own look.");
-        if (!savedBoth.empty())
-            ImGui::TextWrapped("%s", savedBoth.c_str());
-    }
-
-    if (NrCard card("Depth of field##extrasdof", menuResScale); card.IsOpen())
-    {
-        int mode = (int) std::min(config->DlssNrDofMode.value_or_default(), 2u);
-        const char* modes[] = { "Off", "Cutscenes only (letterbox)", "Cutscenes and play" };
-        if (ImGui::Combo("Depth of field##extrasdofmode", &mode, modes, IM_ARRAYSIZE(modes)))
-            config->DlssNrDofMode = (uint32_t) mode;
-        HelpMarker("Blurs what lies behind the focus, like a camera. The focus follows what is in the screen centre. "
-                   "Cutscenes are found by their black bars. In play the screen edges stay sharp for the HUD.");
-        ImGui::BeginDisabled(mode == 0);
-        DeferredSlider("Strength in cutscenes##extrasdof", &config->DlssNrDofStrength, 0.0f, 2.0f, 1.0f);
-        ImGui::BeginDisabled(mode < 2);
-        DeferredSlider("Strength in play##extrasdof", &config->DlssNrDofGameplayStrength, 0.0f, 2.0f, 0.3f);
-        DeferredSlider("Sharp edges (HUD)##extrasdof", &config->DlssNrDofEdgeProtect, 0.0f, 0.4f, 0.12f);
-        ImGui::EndDisabled();
-        DeferredSlider("Blur starts behind focus##extrasdof", &config->DlssNrDofStart, 0.0f, 6.0f, 1.0f);
-        HelpMarker("In steps of doubled distance: 1 = from twice as far as the focus, 2 = four times as far.");
-        DeferredSlider("Blur builds up over##extrasdof", &config->DlssNrDofRange, 0.1f, 8.0f, 2.0f);
-        DeferredSlider("Focus speed##extrasdof", &config->DlssNrDofFocusSpeed, 0.01f, 1.0f, 0.15f);
-        bool nearBlur = config->DlssNrDofNear.value_or_default();
-        if (ImGui::Checkbox("Blur the foreground too##extrasdof", &nearBlur))
-            config->DlssNrDofNear = nearBlur;
-        ImGui::EndDisabled();
-    }
-
-    if (NrCard card("Realism##extrasrealism", menuResScale); card.IsOpen())
-    {
-        {
-            bool on = config->DlssNrHudProtect.value_or_default();
-            if (ImGui::Checkbox("Protect the HUD##extras", &on))
-                config->DlssNrHudProtect = on;
-            HelpMarker("Learns where the HUD is (what stays still while the world under it moves) and keeps depth of field and the effects below off it. Takes a few seconds of moving the camera to learn.");
-        }
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrHaze.value_or_default();
-            if (ImGui::Checkbox("Aerial haze##extras", &on))
-                config->DlssNrHaze = on;
-            HelpMarker("Far things lose contrast and take on the colour of the sky, like real air between you and a mountain.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrHaze.value_or_default());
-        DeferredSlider("Haze strength##extras", &config->DlssNrHazeStrength, 0.0f, 1.0f, 0.35f);
-        DeferredSlider("Haze starts nearer##extras", &config->DlssNrHazeDistance, 0.0f, 1.0f, 0.5f);
-        HelpMarker("Higher: the haze begins closer to you.");
-        ImGui::EndDisabled();
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrNightVision.value_or_default();
-            if (ImGui::Checkbox("Night vision (eye)##extras", &on))
-                config->DlssNrNightVision = on;
-            HelpMarker("In the dark the eye sees less colour and a little blue. Dark parts of the picture fade toward that.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrNightVision.value_or_default());
-        DeferredSlider("Night strength##extras", &config->DlssNrNightStrength, 0.0f, 1.0f, 0.5f);
-        DeferredSlider("Up to brightness##extras", &config->DlssNrNightLevel, 0.01f, 0.5f, 0.12f);
-        ImGui::EndDisabled();
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrHalation.value_or_default();
-            if (ImGui::Checkbox("Glow around lights##extras", &on))
-                config->DlssNrHalation = on;
-            HelpMarker("A warm glow around bright lights (torches, fire, sun), as light scatters in a lens or the eye.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrHalation.value_or_default());
-        DeferredSlider("Glow strength##extras", &config->DlssNrHalationStrength, 0.0f, 1.0f, 0.25f);
-        DeferredSlider("Glow from brightness##extras", &config->DlssNrHalationThreshold, 0.3f, 0.98f, 0.8f);
-        ImGui::EndDisabled();
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrVignette.value_or_default();
-            if (ImGui::Checkbox("Vignette##extras", &on))
-                config->DlssNrVignette = on;
-            HelpMarker("Light falls off gently toward the corners, as with a real lens.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrVignette.value_or_default());
-        DeferredSlider("Vignette strength##extras", &config->DlssNrVignetteStrength, 0.0f, 1.0f, 0.15f);
-        ImGui::EndDisabled();
-    }
-
-    if (NrCard card("Light & detail##extraslight", menuResScale); card.IsOpen())
-    {
-        {
-            bool on = config->DlssNrAmbientOcclusion.value_or_default();
-            if (ImGui::Checkbox("Ambient occlusion##extras", &on))
-                config->DlssNrAmbientOcclusion = on;
-            HelpMarker("Creases, contact points and tight gaps get a little darker, as in real light. From the depth.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrAmbientOcclusion.value_or_default());
-        DeferredSlider("Occlusion strength##extras", &config->DlssNrAoStrength, 0.0f, 1.0f, 0.5f);
-        DeferredSlider("Occlusion radius##extras", &config->DlssNrAoRadius, 0.0f, 1.0f, 0.5f);
-        ImGui::EndDisabled();
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrClarity.value_or_default();
-            if (ImGui::Checkbox("Clarity##extras", &on))
-                config->DlssNrClarity = on;
-            HelpMarker("Local contrast of mid-sized detail (cloth, bark, faces), like the clarity slider of a photo editor.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrClarity.value_or_default());
-        DeferredSlider("Clarity strength##extras", &config->DlssNrClarityStrength, 0.0f, 1.0f, 0.3f);
-        {
-            bool figures = config->DlssNrClarityFiguresOnly.value_or_default();
-            if (ImGui::Checkbox("Only on faces and skin##extrasclarity", &figures))
-                config->DlssNrClarityFiguresOnly = figures;
-        }
-        ImGui::EndDisabled();
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrGodRays.value_or_default();
-            if (ImGui::Checkbox("God rays##extras", &on))
-                config->DlssNrGodRays = on;
-            HelpMarker("Light shafts from the brightest sky, when the sun or a bright sky is in the picture.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrGodRays.value_or_default());
-        DeferredSlider("Rays strength##extras", &config->DlssNrGodRaysStrength, 0.0f, 1.0f, 0.3f);
-        DeferredSlider("Rays length##extras", &config->DlssNrGodRaysLength, 0.0f, 1.0f, 0.5f);
-        ImGui::EndDisabled();
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrIndirectLight.value_or_default();
-            if (ImGui::Checkbox("Indirect light##extras", &on))
-                config->DlssNrIndirectLight = on;
-            HelpMarker("Light bounces: a sunny meadow tints the shade beside it a little green, a red wall warms what "
-                       "stands next to it. Strongest in the shade. From the depth.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrIndirectLight.value_or_default());
-        DeferredSlider("Indirect strength##extras", &config->DlssNrIndirectStrength, 0.0f, 1.0f, 0.3f);
-        ImGui::EndDisabled();
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrDeband.value_or_default();
-            if (ImGui::Checkbox("Debanding##extras", &on))
-                config->DlssNrDeband = on;
-            HelpMarker("Smooths visible steps in gradients (sky, fog, dark ramps) and adds a very fine dither.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrDeband.value_or_default());
-        DeferredSlider("Debanding strength##extras", &config->DlssNrDebandStrength, 0.0f, 1.0f, 0.5f);
-        DeferredSlider("Debanding radius##extras", &config->DlssNrDebandRadius, 0.0f, 1.0f, 0.5f);
-        ImGui::EndDisabled();
-    }
-
-    if (NrCard card("Motion & eye##extrasmotion", menuResScale); card.IsOpen())
-    {
-        {
-            bool on = config->DlssNrMotionBlur.value_or_default();
-            if (ImGui::Checkbox("Motion blur##extras", &on))
-                config->DlssNrMotionBlur = on;
-            HelpMarker("A light blur along movement, as a film camera has: at 30 FPS turning and riding look smoother. "
-                       "What moves with the camera (your character) stays sharp; the HUD too.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrMotionBlur.value_or_default());
-        DeferredSlider("Blur strength##extras", &config->DlssNrMotionBlurStrength, 0.0f, 1.0f, 0.35f);
-        ImGui::EndDisabled();
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrEyeAdapt.value_or_default();
-            if (ImGui::Checkbox("Eye adaptation##extras", &on))
-                config->DlssNrEyeAdapt = on;
-            HelpMarker("Like your eyes: out of a dark cave into daylight it dazzles for a moment and then settles; into "
-                       "the dark you see less at first and more after a while.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrEyeAdapt.value_or_default());
-        DeferredSlider("Adaptation strength##extras", &config->DlssNrEyeAdaptStrength, 0.0f, 1.0f, 0.4f);
-        DeferredSlider("Adaptation speed##extras", &config->DlssNrEyeAdaptSpeed, 0.0f, 1.0f, 0.3f);
-        ImGui::EndDisabled();
-    }
-
-    if (NrCard card("Calm detail##extrascalm", menuResScale); card.IsOpen())
-    {
-        {
-            bool on = config->DlssNrShimmer.value_or_default();
-            if (ImGui::Checkbox("Less shimmer##extras", &on))
-                config->DlssNrShimmer = on;
-            HelpMarker("Grass, fences and branches in the distance stop flickering: fine detail is held steady over a "
-                       "few frames where nothing moves. Real movement stays sharp.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrShimmer.value_or_default());
-        DeferredSlider("Shimmer calming##extras", &config->DlssNrShimmerStrength, 0.0f, 1.0f, 0.5f);
-        ImGui::EndDisabled();
-        ImGui::Separator();
-        {
-            bool on = config->DlssNrSpecularCalm.value_or_default();
-            if (ImGui::Checkbox("Calm highlights##extras", &on))
-                config->DlssNrSpecularCalm = on;
-            HelpMarker("Tiny bright sparkles on metal, water and wet stone that jump from pixel to pixel are softened "
-                       "into their surroundings.");
-        }
-        ImGui::BeginDisabled(!config->DlssNrSpecularCalm.value_or_default());
-        DeferredSlider("Highlight calming##extras", &config->DlssNrSpecularStrength, 0.0f, 1.0f, 0.5f);
-        ImGui::EndDisabled();
-    }
-
-    if (NrCard card("Performance##extrasperf", menuResScale); card.IsOpen())
-    {
-        {
-            bool half = config->DlssNrLightHalfRes.value_or_default();
-            if (ImGui::Checkbox("Occlusion & god rays at half resolution##extras", &half))
-                config->DlssNrLightHalfRes = half;
-            HelpMarker("Ambient occlusion and god rays are soft, so they are worked out for every 2x2 block of pixels "
-                       "and brought back up along the depth: edges stay clean, the cost drops to about a quarter.");
-        }
-        {
-            bool merge = config->DlssNrMergePasses.value_or_default();
-            if (ImGui::Checkbox("Steps in place (fewer copies)##extras", &merge))
-                config->DlssNrMergePasses = merge;
-            HelpMarker("Sharpening by skin and the HUD over the depth of field write straight into the picture "
-                       "instead of through an extra copy. The picture is exactly the same.");
-        }
-        {
-            bool costs = config->DlssNrShowCosts.value_or_default();
-            if (ImGui::Checkbox("Show costs##extras", &costs))
-                config->DlssNrShowCosts = costs;
-            HelpMarker("Measures on the graphics card what each step after Neural Rendering costs, in milliseconds per "
-                       "frame. At 30 FPS a frame has 33 ms; 1 ms is about 1 FPS.");
-        }
-        {
-            bool inOverlay = config->DlssNrCostsInFpsOverlay.value_or_default();
-            if (ImGui::Checkbox("Costs in the FPS overlay##extras", &inOverlay))
-                config->DlssNrCostsInFpsOverlay = inOverlay;
-            HelpMarker("Adds one line to the FPS overlay (its key toggles it): what DLSS 5 and all steps after it cost "
-                       "now, without opening the menu.");
-        }
-        if (config->DlssNrShowCosts.value_or_default())
-        {
-            static const char* names[DlssNr::kFinishedStepCount] = {
-                "Neural Rendering (DLSS 5)", "Copies in and out", "Colour ranges", "Sharpening (+ by skin)",
-                "Fake HDR", "HUD protection", "Occlusion & god rays (half res.)", "Light & detail",
-                "Shimmer & highlights", "Depth of field", "Realism (haze, night, glow, vignette)",
-                "Motion blur & eye", "Cloud gaming mode", "Debanding", "Film grain" };
-            float ms[DlssNr::kFinishedStepCount] = {};
-            bool running[DlssNr::kFinishedStepCount] = {};
-            if (!DlssNr::FinishedStepCosts(ms, running, DlssNr::kFinishedStepCount))
-                ImGui::TextDisabled("Measuring... (needs the finished picture with Neural Rendering running)");
-            else if (ImGui::BeginTable("##nrcosts", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+            static constexpr unsigned kNative[] = { 0u, 23u, 24u, 25u, 27u, 26u, 28u, 4u, 21u, 22u };
+            static constexpr const char* kNativeNames[] = {
+                "Off (NVIDIA model)",        "FP8 2xPass-in-one (RTX 40/50)", "FP8 3xPass-in-one (RTX 40/50)",
+                "INT8 Original",             "INT8 Original - Alternate",     "INT8 2xPass-in-one",
+                "INT8 2xPass-in-one - Alternate", "NVFP4 Original (RTX 50)", "NVFP4 2xPass-in-one (RTX 50)",
+                "NVFP4 3xPass-in-one (RTX 50)" };
+            const unsigned current = DlssNr::Nvfp4::Current(config->DlssNrNativeModel.value_or_default());
+            int index = 0;
+            for (int i = 0; i < IM_ARRAYSIZE(kNative); ++i)
+                if (kNative[i] == current)
+                    index = i;
+            if (ImGui::Combo("wilsjo2 model##extras", &index, kNativeNames, IM_ARRAYSIZE(kNativeNames)))
+                config->DlssNrNativeModel = kNative[index];
+            HelpMarker("wilsjo2's own NR models in place of NVIDIA's (all passes). Needs the OptiScaler\\nvfp4 folder "
+                       "from his release. One that cannot run on this GPU falls back to NVIDIA's model.");
+            if (current != 0)
             {
-                float after = 0.0f;
-                for (int i = 0; i < DlssNr::kFinishedStepCount; ++i)
-                {
-                    if (!running[i])
-                        continue;
-                    if (i != 0)
-                        after += ms[i];
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted(names[i]);
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::Text("%.2f ms", ms[i]);
-                }
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted("All steps after NR");
-                ImGui::TableSetColumnIndex(1);
-                ImGui::Text("%.2f ms", after);
-                ImGui::EndTable();
+                const std::string problem = DlssNr::Nvfp4::Problem();
+                if (!problem.empty())
+                    ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Not running: %s", problem.c_str());
+                else if (DlssNr::Nvfp4::Running())
+                    ImGui::TextDisabled("Running: %s", DlssNr::Nvfp4::ModelName(current));
+            }
+        }
+
+        if (NrCard card("Intrinsic 4K-Oracle##extrasoracle", menuResScale); card.IsOpen())
+        {
+            DeferredSlider("Stability##extras", &config->DlssNrOracleStability, 0.0f, 1.0f, 0.5f);
+            HelpMarker("Higher: calmer picture, less shimmer, more trailing on motion. Lower: the opposite. 0.5 = as built.");
+            DeferredSlider("Ghost rejection##extras", &config->DlssNrOracleGhostRejection, 0.0f, 1.0f, 0.5f);
+            HelpMarker("Higher: less ghosting behind moving things, a little more shimmer. 0.5 = as built.");
+            DeferredSlider("Sharpness##extrasoracle", &config->DlssNrSuperiorDirectSrSharpness, 0.0f, 1.0f, 0.65f);
+            DeferredSlider("Native detail##extrasoracle", &config->DlssNrSuperiorNativeDetail, 0.0f, 1.0f, 0.0f);
+        }
+    }
+
+    if (part == 1)
+    {
+        if (NrCard card("Light##extraslight", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrAmbientOcclusion.value_or_default();
+                if (ImGui::Checkbox("Ambient occlusion##extras", &on))
+                    config->DlssNrAmbientOcclusion = on;
+                HelpMarker("Creases, contact points and tight gaps get a little darker, as in real light. From the depth.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrAmbientOcclusion.value_or_default());
+            DeferredSlider("Occlusion strength##extras", &config->DlssNrAoStrength, 0.0f, 1.0f, 0.5f);
+            DeferredSlider("Occlusion radius##extras", &config->DlssNrAoRadius, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrIndirectLight.value_or_default();
+                if (ImGui::Checkbox("Indirect light##extras", &on))
+                    config->DlssNrIndirectLight = on;
+                HelpMarker("Light bounces: a sunny meadow tints the shade beside it a little green, a red wall warms what "
+                           "stands next to it. Strongest in the shade. From the depth.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrIndirectLight.value_or_default());
+            DeferredSlider("Indirect strength##extras", &config->DlssNrIndirectStrength, 0.0f, 1.0f, 0.3f);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrGodRays.value_or_default();
+                if (ImGui::Checkbox("God rays##extras", &on))
+                    config->DlssNrGodRays = on;
+                HelpMarker("Light shafts from the brightest sky, when the sun or a bright sky is in the picture.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrGodRays.value_or_default());
+            DeferredSlider("Rays strength##extras", &config->DlssNrGodRaysStrength, 0.0f, 1.0f, 0.3f);
+            DeferredSlider("Rays length##extras", &config->DlssNrGodRaysLength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+        }
+
+        if (NrCard card("Eye adaptation##extraseye", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrEyeAdapt.value_or_default();
+                if (ImGui::Checkbox("Eye adaptation##extras", &on))
+                    config->DlssNrEyeAdapt = on;
+                HelpMarker("Like your eyes: out of a dark cave into daylight it dazzles for a moment and then settles; into "
+                           "the dark you see less at first and more after a while.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrEyeAdapt.value_or_default());
+            DeferredSlider("Adaptation strength##extras", &config->DlssNrEyeAdaptStrength, 0.0f, 1.0f, 0.4f);
+            DeferredSlider("Adaptation speed##extras", &config->DlssNrEyeAdaptSpeed, 0.0f, 1.0f, 0.3f);
+            ImGui::EndDisabled();
+        }
+    }
+
+    if (part == 2)
+    {
+        if (NrCard card("Automatic tone##extrastone", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrAutoContrast.value_or_default();
+                if (ImGui::Checkbox("Auto contrast##extras", &on))
+                    config->DlssNrAutoContrast = on;
+                HelpMarker("Measures every scene: greyed blacks are taken back, a dull picture without real whites is "
+                           "stretched a little, the middle moves toward a natural grey. Slowly, over a second or two; it "
+                           "only corrects, it never restyles.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrAutoContrast.value_or_default());
+            DeferredSlider("Auto contrast strength##extras", &config->DlssNrAutoContrastStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrPerception.value_or_default();
+                if (ImGui::Checkbox("Perception (like the eye)##extras", &on))
+                    config->DlssNrPerception = on;
+                HelpMarker("In bright daylight colours look richer and contrast stronger, at dusk flatter (Hunt and Stevens "
+                           "effects); very bright things lose their colour toward white, as sunlight and fire do. Worked "
+                           "out from the measured scene brightness.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrPerception.value_or_default());
+            DeferredSlider("Perception strength##extras", &config->DlssNrPerceptionStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+        }
+
+        if (NrCard card("Colour ranges##extrascolour", menuResScale); card.IsOpen())
+        {
+            ImGui::TextDisabled("1.00 = unchanged. Saturation / brightness of one colour range at a time.");
+            DeferredSlider("Green saturation##extrascol", &config->DlssNrColourGreenSat, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Green brightness##extrascol", &config->DlssNrColourGreenBright, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Sand / rock saturation##extrascol", &config->DlssNrColourSandSat, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Sand / rock brightness##extrascol", &config->DlssNrColourSandBright, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Sky saturation##extrascol", &config->DlssNrColourSkySat, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Sky brightness##extrascol", &config->DlssNrColourSkyBright, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Skin / red saturation##extrascol", &config->DlssNrColourSkinSat, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Skin / red brightness##extrascol", &config->DlssNrColourSkinBright, 0.0f, 2.0f, 1.0f);
+            {
+                bool ok = config->DlssNrColourPerceptual.value_or_default();
+                if (ImGui::Checkbox("Keep the hue (OkLab)##extrascol", &ok))
+                    config->DlssNrColourPerceptual = ok;
+                HelpMarker("Changes colourfulness in a colour space built after how we see: skin stays skin, green stays "
+                           "green, even with strong settings.");
             }
         }
     }
 
-    if (NrCard card("Cloud gaming & screenshot##nrcloud", menuResScale); card.IsOpen())
+    if (part == 3)
     {
-        bool cloud = config->DlssNrCloudMode.value_or_default();
-        if (ImGui::Checkbox("Cloud gaming mode", &cloud))
-            config->DlssNrCloudMode = cloud;
-        HelpMarker("For streamed play (Shadow PC and the like): prepares the finished picture for the stream's video "
-                   "encoder, so less of it turns into blocks and flicker. Finished Picture, DirectX 12.");
-        ImGui::BeginDisabled(!cloud);
-        DeferredSlider("Denoise", &config->DlssNrCloudDenoise, 0.0f, 1.0f, 0.5f);
-        HelpMarker("Smooths fine noise on calm surfaces (sky, walls, skin); edges stay sharp. More = cleaner stream, "
-                   "less fine detail.");
-        DeferredSlider("Calm flicker", &config->DlssNrCloudStabilize, 0.0f, 1.0f, 0.5f);
-        HelpMarker("Calms tiny changes from frame to frame that the encoder would send as block noise. Movement is "
-                   "left alone.");
-        DeferredSlider("Threshold", &config->DlssNrCloudThreshold, 0.005f, 0.2f, 0.03f);
-        HelpMarker("From which strength a difference counts as real detail or movement and is left as it is.");
-        bool noGrain = config->DlssNrCloudNoGrain.value_or_default();
-        if (ImGui::Checkbox("Film grain off in cloud mode", &noGrain))
-            config->DlssNrCloudNoGrain = noGrain;
-        ImGui::EndDisabled();
-
-        ImGui::Separator();
-        int layout = config->DlssNrCompareShotLayout.value_or_default() == 2u ? 1 : 0;
-        const char* layouts[] = { "Side by side", "Split in the middle" };
-        if (ImGui::Combo("Screenshot layout", &layout, layouts, IM_ARRAYSIZE(layouts)))
-            config->DlssNrCompareShotLayout = layout == 1 ? 2u : 1u;
-        HelpMarker("The comparison screenshot key (Keybinds: NR comparison screenshot) saves Vanilla against Neural "
-                   "Rendering as a PNG in OptiScaler\\Screenshots.");
-        if (ImGui::Button("Take comparison screenshot"))
-            DlssNr::RequestCompareShot();
+        if (NrCard card("Atmosphere##extrasrealism", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrHaze.value_or_default();
+                if (ImGui::Checkbox("Aerial haze##extras", &on))
+                    config->DlssNrHaze = on;
+                HelpMarker("Far things lose contrast and take on the colour of the sky, like real air between you and a mountain.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrHaze.value_or_default());
+            DeferredSlider("Haze strength##extras", &config->DlssNrHazeStrength, 0.0f, 1.0f, 0.35f);
+            DeferredSlider("Haze starts nearer##extras", &config->DlssNrHazeDistance, 0.0f, 1.0f, 0.5f);
+            HelpMarker("Higher: the haze begins closer to you.");
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrNightVision.value_or_default();
+                if (ImGui::Checkbox("Night vision (eye)##extras", &on))
+                    config->DlssNrNightVision = on;
+                HelpMarker("In the dark the eye sees less colour and a little blue. Dark parts of the picture fade toward that.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrNightVision.value_or_default());
+            DeferredSlider("Night strength##extras", &config->DlssNrNightStrength, 0.0f, 1.0f, 0.5f);
+            DeferredSlider("Up to brightness##extras", &config->DlssNrNightLevel, 0.01f, 0.5f, 0.12f);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrHalation.value_or_default();
+                if (ImGui::Checkbox("Glow around lights##extras", &on))
+                    config->DlssNrHalation = on;
+                HelpMarker("A warm glow around bright lights (torches, fire, sun), as light scatters in a lens or the eye.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrHalation.value_or_default());
+            DeferredSlider("Glow strength##extras", &config->DlssNrHalationStrength, 0.0f, 1.0f, 0.25f);
+            DeferredSlider("Glow from brightness##extras", &config->DlssNrHalationThreshold, 0.3f, 0.98f, 0.8f);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrVignette.value_or_default();
+                if (ImGui::Checkbox("Vignette##extras", &on))
+                    config->DlssNrVignette = on;
+                HelpMarker("Light falls off gently toward the corners, as with a real lens.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrVignette.value_or_default());
+            DeferredSlider("Vignette strength##extras", &config->DlssNrVignetteStrength, 0.0f, 1.0f, 0.15f);
+            ImGui::EndDisabled();
+        }
     }
 
-    ImGui::TextDisabled("Keys (Keybinds): next / previous NR profile, NR comparison screenshot");
+    if (part == 4)
+    {
+        if (NrCard card("Depth of field##extrasdof", menuResScale); card.IsOpen())
+        {
+            int mode = (int) std::min(config->DlssNrDofMode.value_or_default(), 2u);
+            const char* modes[] = { "Off", "Cutscenes only (letterbox)", "Cutscenes and play" };
+            if (ImGui::Combo("Depth of field##extrasdofmode", &mode, modes, IM_ARRAYSIZE(modes)))
+                config->DlssNrDofMode = (uint32_t) mode;
+            HelpMarker("Blurs what lies behind the focus, like a camera. The focus follows what is in the screen centre. "
+                       "Cutscenes are found by their black bars. In play the screen edges stay sharp for the HUD.");
+            ImGui::BeginDisabled(mode == 0);
+            DeferredSlider("Strength in cutscenes##extrasdof", &config->DlssNrDofStrength, 0.0f, 2.0f, 1.0f);
+            ImGui::BeginDisabled(mode < 2);
+            DeferredSlider("Strength in play##extrasdof", &config->DlssNrDofGameplayStrength, 0.0f, 2.0f, 0.3f);
+            DeferredSlider("Sharp edges (HUD)##extrasdof", &config->DlssNrDofEdgeProtect, 0.0f, 0.4f, 0.12f);
+            ImGui::EndDisabled();
+            DeferredSlider("Blur starts behind focus##extrasdof", &config->DlssNrDofStart, 0.0f, 6.0f, 1.0f);
+            HelpMarker("In steps of doubled distance: 1 = from twice as far as the focus, 2 = four times as far.");
+            DeferredSlider("Blur builds up over##extrasdof", &config->DlssNrDofRange, 0.1f, 8.0f, 2.0f);
+            DeferredSlider("Focus speed##extrasdof", &config->DlssNrDofFocusSpeed, 0.01f, 1.0f, 0.15f);
+            bool nearBlur = config->DlssNrDofNear.value_or_default();
+            if (ImGui::Checkbox("Blur the foreground too##extrasdof", &nearBlur))
+                config->DlssNrDofNear = nearBlur;
+            ImGui::EndDisabled();
+        }
+
+        if (NrCard card("Motion blur##extrasmotion", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrMotionBlur.value_or_default();
+                if (ImGui::Checkbox("Motion blur##extras", &on))
+                    config->DlssNrMotionBlur = on;
+                HelpMarker("A light blur along movement, as a film camera has: at 30 FPS turning and riding look smoother. "
+                           "What moves with the camera (your character) stays sharp; the HUD too.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrMotionBlur.value_or_default());
+            DeferredSlider("Blur strength##extras", &config->DlssNrMotionBlurStrength, 0.0f, 1.0f, 0.35f);
+            ImGui::EndDisabled();
+        }
+    }
+
+    if (part == 5)
+    {
+        if (NrCard card("Sharpen characters##extrasskin", menuResScale); card.IsOpen())
+        {
+            bool skinOnly = config->DlssNrSharpenSkinOnly.value_or_default();
+            if (ImGui::Checkbox("Sharpen mainly faces and skin##extras", &skinOnly))
+                config->DlssNrSharpenSkinOnly = skinOnly;
+            HelpMarker("Sharpening after NR is weighted by skin: faces and hands get it in full, the surroundings only "
+                       "a little, so rocks and grass stay as they are. Needs Sharpen after NR.");
+            ImGui::BeginDisabled(!skinOnly);
+            DeferredSlider("On skin##extrasskin", &config->DlssNrSharpenSkinAmount, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Elsewhere##extrasskin", &config->DlssNrSharpenOtherAmount, 0.0f, 1.0f, 0.25f);
+            ImGui::EndDisabled();
+        }
+
+        if (NrCard card("After Neural Rendering##extrasafter", menuResScale); card.IsOpen())
+        {
+            bool sharpen = config->SharpenAfterNr.value_or_default();
+            if (ImGui::Checkbox("Sharpen after NR##extras", &sharpen))
+                config->SharpenAfterNr = sharpen;
+            HelpMarker("Sharpens NR's finished picture again (strength: Sharpness on the Image page).");
+            bool fakeHdrAfter = config->FakeHdrAfterNr.value_or_default();
+            if (ImGui::Checkbox("Fake HDR after NR##extras", &fakeHdrAfter))
+                config->FakeHdrAfterNr = fakeHdrAfter;
+            HelpMarker("Fake HDR on NR's finished picture instead of before it (Fake HDR itself: Image page).");
+            DeferredSlider("Film grain##extras", &config->DlssNrFilmGrain, 0.0f, 0.1f, 0.0f, "%.3f");
+            HelpMarker("Fine grain on the finished picture. 0 off, 0.015 subtle, 0.03 visible.");
+        }
+
+        if (NrCard card("Clarity & debanding##extrasclarity", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrClarity.value_or_default();
+                if (ImGui::Checkbox("Clarity##extras", &on))
+                    config->DlssNrClarity = on;
+                HelpMarker("Local contrast of mid-sized detail (cloth, bark, faces), like the clarity slider of a photo editor.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrClarity.value_or_default());
+            DeferredSlider("Clarity strength##extras", &config->DlssNrClarityStrength, 0.0f, 1.0f, 0.3f);
+            {
+                bool figures = config->DlssNrClarityFiguresOnly.value_or_default();
+                if (ImGui::Checkbox("Only on faces and skin##extrasclarity", &figures))
+                    config->DlssNrClarityFiguresOnly = figures;
+            }
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrDeband.value_or_default();
+                if (ImGui::Checkbox("Debanding##extras", &on))
+                    config->DlssNrDeband = on;
+                HelpMarker("Smooths visible steps in gradients (sky, fog, dark ramps) and adds a very fine dither.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrDeband.value_or_default());
+            DeferredSlider("Debanding strength##extras", &config->DlssNrDebandStrength, 0.0f, 1.0f, 0.5f);
+            DeferredSlider("Debanding radius##extras", &config->DlssNrDebandRadius, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+        }
+
+        if (NrCard card("Calm detail##extrascalm", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrShimmer.value_or_default();
+                if (ImGui::Checkbox("Less shimmer##extras", &on))
+                    config->DlssNrShimmer = on;
+                HelpMarker("Grass, fences and branches in the distance stop flickering: fine detail is held steady over a "
+                           "few frames where nothing moves. Real movement stays sharp.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrShimmer.value_or_default());
+            DeferredSlider("Shimmer calming##extras", &config->DlssNrShimmerStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrSpecularCalm.value_or_default();
+                if (ImGui::Checkbox("Calm highlights##extras", &on))
+                    config->DlssNrSpecularCalm = on;
+                HelpMarker("Tiny bright sparkles on metal, water and wet stone that jump from pixel to pixel are softened "
+                           "into their surroundings.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrSpecularCalm.value_or_default());
+            DeferredSlider("Highlight calming##extras", &config->DlssNrSpecularStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+        }
+    }
+
+    if (part == 6)
+    {
+        if (NrCard card("HUD protection##extrashud", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrHudProtect.value_or_default();
+                if (ImGui::Checkbox("Protect the HUD##extras", &on))
+                    config->DlssNrHudProtect = on;
+                HelpMarker("Learns where the HUD is (what stays still while the world under it moves) and keeps depth of field and the effects below off it. Takes a few seconds of moving the camera to learn.");
+            }
+        }
+
+        if (NrCard card("Day / night##extrasdaynight", menuResScale); card.IsOpen())
+        {
+            bool autoDn = config->DlssNrDayNightAuto.value_or_default();
+            if (ImGui::Checkbox("Switch profiles by day and night##extras", &autoDn))
+                config->DlssNrDayNightAuto = autoDn;
+            ImGui::TextDisabled("Day: %s   Night: %s", config->DlssNrDayNightDayProfile.value_or_default().c_str(),
+                                config->DlssNrDayNightNightProfile.value_or_default().c_str());
+            DeferredSlider("Hold (seconds)##extras", &config->DlssNrDayNightHoldSeconds, 0.0f, 120.0f, 20.0f, "%.0f");
+            DeferredSlider("Night from exposure##extras", &config->DlssNrDayNightThreshold, 0.0f, 50.0f, 0.0f, "%.3f");
+            HelpMarker("0 = learn it while playing. Otherwise the scene exposure from which on it is night.");
+            const float exposure = DlssNr::DayNightExposure();
+            ImGui::TextDisabled("Scene exposure now: %.3f", exposure);
+            if (ImGui::Button("Use now as the border##extras") && exposure > 0.0f)
+                config->DlssNrDayNightThreshold = exposure;
+            static std::string savedBoth;
+            if (ImGui::Button("Save my changes into day and night profile##extras"))
+                savedBoth = SaveChangesToDayNight(config);
+            HelpMarker("What you changed since the last profile was loaded (resolution, a slider) is written into both "
+                       "the day and the night profile. Everything else in them stays as it is, so each keeps its own look.");
+            if (!savedBoth.empty())
+                ImGui::TextWrapped("%s", savedBoth.c_str());
+        }
+
+        if (NrCard card("TV profile##extrastv", menuResScale); card.IsOpen())
+        {
+            bool tv = config->DlssNrTvAuto.value_or_default();
+            if (ImGui::Checkbox("Load the TV profile by resolution##extras", &tv))
+                config->DlssNrTvAuto = tv;
+            unsigned w = 0, h = 0;
+            DlssNr::FinishedPictureSize(w, h);
+            ImGui::TextDisabled("Picture now: %ux%u   TV from width %u   TV: %s   else: %s", w, h,
+                                config->DlssNrTvMinWidth.value_or_default(),
+                                config->DlssNrTvProfile.value_or_default().c_str(),
+                                config->DlssNrTvNormalProfile.value_or_default().c_str());
+            if (ImGui::Button("This resolution is the TV##extrastv") && w > 0)
+                config->DlssNrTvMinWidth = w;
+            HelpMarker("Press this while playing on the TV: from this width on the TV profile is loaded.");
+        }
+
+        ImGui::TextDisabled("Keys (Keybinds): next / previous NR profile, NR comparison screenshot");
+    }
+
+    if (part == 7)
+    {
+        if (NrCard card("Performance##extrasperf", menuResScale); card.IsOpen())
+        {
+            {
+                bool half = config->DlssNrLightHalfRes.value_or_default();
+                if (ImGui::Checkbox("Occlusion & god rays at half resolution##extras", &half))
+                    config->DlssNrLightHalfRes = half;
+                HelpMarker("Ambient occlusion and god rays are soft, so they are worked out for every 2x2 block of pixels "
+                           "and brought back up along the depth: edges stay clean, the cost drops to about a quarter.");
+            }
+            {
+                bool merge = config->DlssNrMergePasses.value_or_default();
+                if (ImGui::Checkbox("Steps in place (fewer copies)##extras", &merge))
+                    config->DlssNrMergePasses = merge;
+                HelpMarker("Sharpening by skin and the HUD over the depth of field write straight into the picture "
+                           "instead of through an extra copy. The picture is exactly the same.");
+            }
+            {
+                bool costs = config->DlssNrShowCosts.value_or_default();
+                if (ImGui::Checkbox("Show costs##extras", &costs))
+                    config->DlssNrShowCosts = costs;
+                HelpMarker("Measures on the graphics card what each step after Neural Rendering costs, in milliseconds per "
+                           "frame. At 30 FPS a frame has 33 ms; 1 ms is about 1 FPS.");
+            }
+            {
+                bool inOverlay = config->DlssNrCostsInFpsOverlay.value_or_default();
+                if (ImGui::Checkbox("Costs in the FPS overlay##extras", &inOverlay))
+                    config->DlssNrCostsInFpsOverlay = inOverlay;
+                HelpMarker("Adds one line to the FPS overlay (its key toggles it): what DLSS 5 and all steps after it cost "
+                           "now, without opening the menu.");
+            }
+            if (config->DlssNrShowCosts.value_or_default())
+            {
+                static const char* names[DlssNr::kFinishedStepCount] = {
+                    "Neural Rendering (DLSS 5)", "Copies in and out", "Colour ranges", "Sharpening (+ by skin)",
+                    "Fake HDR", "HUD protection", "Occlusion & god rays (half res.)", "Light & detail",
+                    "Shimmer & highlights", "Depth of field", "Realism (haze, night, glow, vignette)",
+                    "Motion blur & eye", "Cloud gaming mode", "Debanding", "Film grain" };
+                float ms[DlssNr::kFinishedStepCount] = {};
+                bool running[DlssNr::kFinishedStepCount] = {};
+                if (!DlssNr::FinishedStepCosts(ms, running, DlssNr::kFinishedStepCount))
+                    ImGui::TextDisabled("Measuring... (needs the finished picture with Neural Rendering running)");
+                else if (ImGui::BeginTable("##nrcosts", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+                {
+                    float after = 0.0f;
+                    for (int i = 0; i < DlssNr::kFinishedStepCount; ++i)
+                    {
+                        if (!running[i])
+                            continue;
+                        if (i != 0)
+                            after += ms[i];
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::TextUnformatted(names[i]);
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::Text("%.2f ms", ms[i]);
+                    }
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::TextUnformatted("All steps after NR");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::Text("%.2f ms", after);
+                    ImGui::EndTable();
+                }
+            }
+        }
+
+        if (NrCard card("Cloud gaming & screenshot##nrcloud", menuResScale); card.IsOpen())
+        {
+            bool cloud = config->DlssNrCloudMode.value_or_default();
+            if (ImGui::Checkbox("Cloud gaming mode", &cloud))
+                config->DlssNrCloudMode = cloud;
+            HelpMarker("For streamed play (Shadow PC and the like): prepares the finished picture for the stream's video "
+                       "encoder, so less of it turns into blocks and flicker. Finished Picture, DirectX 12.");
+            ImGui::BeginDisabled(!cloud);
+            DeferredSlider("Denoise", &config->DlssNrCloudDenoise, 0.0f, 1.0f, 0.5f);
+            HelpMarker("Smooths fine noise on calm surfaces (sky, walls, skin); edges stay sharp. More = cleaner stream, "
+                       "less fine detail.");
+            DeferredSlider("Calm flicker", &config->DlssNrCloudStabilize, 0.0f, 1.0f, 0.5f);
+            HelpMarker("Calms tiny changes from frame to frame that the encoder would send as block noise. Movement is "
+                       "left alone.");
+            DeferredSlider("Threshold", &config->DlssNrCloudThreshold, 0.005f, 0.2f, 0.03f);
+            HelpMarker("From which strength a difference counts as real detail or movement and is left as it is.");
+            bool noGrain = config->DlssNrCloudNoGrain.value_or_default();
+            if (ImGui::Checkbox("Film grain off in cloud mode", &noGrain))
+                config->DlssNrCloudNoGrain = noGrain;
+            ImGui::EndDisabled();
+
+            ImGui::Separator();
+            int layout = config->DlssNrCompareShotLayout.value_or_default() == 2u ? 1 : 0;
+            const char* layouts[] = { "Side by side", "Split in the middle" };
+            if (ImGui::Combo("Screenshot layout", &layout, layouts, IM_ARRAYSIZE(layouts)))
+                config->DlssNrCompareShotLayout = layout == 1 ? 2u : 1u;
+            HelpMarker("The comparison screenshot key (Keybinds: NR comparison screenshot) saves Vanilla against Neural "
+                       "Rendering as a PNG in OptiScaler\\Screenshots.");
+            if (ImGui::Button("Take comparison screenshot"))
+                DlssNr::RequestCompareShot();
+        }
+    }
+
 }
 
 void RenderMenu(Config* config, float menuResScale, MenuPages::Page page)

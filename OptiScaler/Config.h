@@ -481,6 +481,13 @@ class Config
     CustomOptional<bool> DlssNrSpecularCalm { false };
     CustomOptional<float> DlssNrSpecularStrength { 0.5f };
     CustomOptional<bool> DlssNrCostsInFpsOverlay { false };
+    // Automatic tone (measured from the picture): auto contrast, perception (Hunt / Stevens, white highlights);
+    // colour ranges changed in OkLab
+    CustomOptional<bool> DlssNrAutoContrast { false };
+    CustomOptional<float> DlssNrAutoContrastStrength { 0.5f };
+    CustomOptional<bool> DlssNrPerception { false };
+    CustomOptional<float> DlssNrPerceptionStrength { 0.5f };
+    CustomOptional<bool> DlssNrColourPerceptual { true };
     CustomOptional<std::string> DlssNrTvProfile { "3 TV" };
     CustomOptional<std::string> DlssNrTvNormalProfile { "7 Perfekt" };
     CustomOptional<uint32_t> DlssNrTvMinWidth { 2560 };

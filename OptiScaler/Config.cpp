@@ -1416,6 +1416,11 @@ void Config::ReadDlssNr()
     DlssNrSpecularCalm.set_from_config(readBool("DlssNr", "SpecularCalm"));
     DlssNrSpecularStrength.set_from_config(readFloat("DlssNr", "SpecularStrength"));
     DlssNrCostsInFpsOverlay.set_from_config(readBool("DlssNr", "CostsInFpsOverlay"));
+    DlssNrAutoContrast.set_from_config(readBool("DlssNr", "AutoContrast"));
+    DlssNrAutoContrastStrength.set_from_config(readFloat("DlssNr", "AutoContrastStrength"));
+    DlssNrPerception.set_from_config(readBool("DlssNr", "Perception"));
+    DlssNrPerceptionStrength.set_from_config(readFloat("DlssNr", "PerceptionStrength"));
+    DlssNrColourPerceptual.set_from_config(readBool("DlssNr", "ColourPerceptual"));
     DlssNrTvProfile.set_from_config(readString("DlssNr", "TvProfile"));
     DlssNrTvNormalProfile.set_from_config(readString("DlssNr", "TvNormalProfile"));
     DlssNrTvMinWidth.set_from_config(readUInt("DlssNr", "TvMinWidth"));
@@ -1810,6 +1815,11 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "SpecularCalm", GetBoolValue(c.DlssNrSpecularCalm.value_for_config()).c_str());
         out.SetValue("DlssNr", "SpecularStrength", GetFloatValue(c.DlssNrSpecularStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "CostsInFpsOverlay", GetBoolValue(c.DlssNrCostsInFpsOverlay.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoContrast", GetBoolValue(c.DlssNrAutoContrast.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoContrastStrength", GetFloatValue(c.DlssNrAutoContrastStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "Perception", GetBoolValue(c.DlssNrPerception.value_for_config()).c_str());
+        out.SetValue("DlssNr", "PerceptionStrength", GetFloatValue(c.DlssNrPerceptionStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "ColourPerceptual", GetBoolValue(c.DlssNrColourPerceptual.value_for_config()).c_str());
         out.SetValue("DlssNr", "TvProfile", c.DlssNrTvProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "TvNormalProfile", c.DlssNrTvNormalProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "TvMinWidth", GetIntValue(c.DlssNrTvMinWidth.value_for_config()).c_str());
