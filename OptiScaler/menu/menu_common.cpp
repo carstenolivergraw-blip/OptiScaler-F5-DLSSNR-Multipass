@@ -7869,6 +7869,15 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                        "The look uses the difference between the rings, so separate them\n"
                        "to make the bloom more visible.");
 
+        if (bool afterNr = config->FakeHdrAfterNr.value_or_default();
+            ImGui::Checkbox("After Neural Rendering##fakehdr", &afterNr))
+            config->FakeHdrAfterNr = afterNr;
+
+        ShowHelpMarker("Run Fake HDR on Neural Rendering's finished picture (Finished Picture,\n"
+                       "DirectX 12) instead of before it, so NR does not rework the look.\n"
+                       "The picture is then already tone-mapped, so the look can be stronger:\n"
+                       "lower Power if it is too much.");
+
         ImGui::EndDisabled();
     }
 

@@ -802,6 +802,7 @@ bool Config::Reload(std::filesystem::path iniPath)
         // Fake HDR
         {
             FakeHdrEnabled.set_from_config(readBool("FakeHDR", "Enabled"));
+            FakeHdrAfterNr.set_from_config(readBool("FakeHDR", "AfterNeuralRendering"));
 
             if (auto setting = readFloat("FakeHDR", "Power"); setting.has_value())
                 FakeHdrPower.set_from_config(std::clamp(setting.value(), 0.0f, 8.0f));
@@ -1384,6 +1385,8 @@ void Config::ReadDlssNr()
     DlssNrSuperiorShaping.set_from_config(readFloat("DlssNr", "SuperiorShaping"));
     DlssNrSuperiorDetailRecovery.set_from_config(readFloat("DlssNr", "SuperiorDetailRecovery"));
     DlssNrSuperiorAtNative.set_from_config(readBool("DlssNr", "SuperiorAtNative"));
+    DlssNrOracleStability.set_from_config(readFloat("DlssNr", "OracleStability"));
+    DlssNrOracleGhostRejection.set_from_config(readFloat("DlssNr", "OracleGhostRejection"));
 
     DlssNrWhitePointFromExposure.set_from_config(readBool("DlssNr", "WhitePointFromExposure"));
     DlssNrProbeD3D11.set_from_config(readBool("DlssNr", "ProbeD3D11"));
@@ -1719,6 +1722,9 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
     out.SetValue("DlssNr", "SuperiorDetailRecovery",
                  GetFloatValue(c.DlssNrSuperiorDetailRecovery.value_for_config()).c_str());
     out.SetValue("DlssNr", "SuperiorAtNative", GetBoolValue(c.DlssNrSuperiorAtNative.value_for_config()).c_str());
+    out.SetValue("DlssNr", "OracleStability", GetFloatValue(c.DlssNrOracleStability.value_for_config()).c_str());
+    out.SetValue("DlssNr", "OracleGhostRejection",
+                 GetFloatValue(c.DlssNrOracleGhostRejection.value_for_config()).c_str());
 
     out.SetValue("DlssNr", "ProbeD3D11",
                  GetBoolValue(c.DlssNrProbeD3D11.value_for_config()).c_str());
@@ -2892,6 +2898,8 @@ bool Config::SaveIni()
     // Fake HDR
     {
         ini.SetValue("FakeHDR", "Enabled", GetBoolValue(Instance()->FakeHdrEnabled.value_for_config()).c_str());
+        ini.SetValue("FakeHDR", "AfterNeuralRendering",
+                     GetBoolValue(Instance()->FakeHdrAfterNr.value_for_config()).c_str());
         ini.SetValue("FakeHDR", "Power", GetFloatValue(Instance()->FakeHdrPower.value_for_config()).c_str());
         ini.SetValue("FakeHDR", "Radius1", GetFloatValue(Instance()->FakeHdrRadius1.value_for_config()).c_str());
         ini.SetValue("FakeHDR", "Radius2", GetFloatValue(Instance()->FakeHdrRadius2.value_for_config()).c_str());

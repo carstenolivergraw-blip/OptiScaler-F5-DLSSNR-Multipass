@@ -52,6 +52,13 @@ inline void SetOracleTemporal(DlssNrConstants& c, bool reset, bool haveDepth, bo
     c.CompareSplit = jitterX;
     c.CompareZoom = jitterY;
 }
+// The temporal pass's two tuning scales ([DlssNr] OracleStability / OracleGhostRejection) travel as float bits in the
+// exposure-source fields, which that pass does not otherwise read. 0 bits (any other caller) = 1.0, as built.
+inline void SetOracleTemporalTuning(DlssNrConstants& c, float alphaScale, float clampScale)
+{
+    std::memcpy(&c.ExposureSourceWidth, &alphaScale, sizeof(alphaScale));
+    std::memcpy(&c.ExposureSourceHeight, &clampScale, sizeof(clampScale));
+}
 inline void SetOracleJbu(DlssNrConstants& c, uint32_t midW, uint32_t midH, bool haveDepth, bool depthInverted,
                          uint32_t depthX, uint32_t depthY, uint32_t depthW, uint32_t depthH)
 {

@@ -206,6 +206,8 @@ inline constexpr std::string_view kLeftOutKeys[] = {
     "ToggleKey",
     "ProfileKey",
     "ProfileBackKey",
+    "OracleStability",
+    "OracleGhostRejection",
     "DayNightAuto",
     "DayNightDayProfile",
     "DayNightNightProfile",

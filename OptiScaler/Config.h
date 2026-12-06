@@ -588,6 +588,11 @@ class Config
     // Superior Scaling's private DLSS also steadies NR at 100% Model resolution and above (above: on the answer after
     // it is averaged back to native). Off = the private DLSS runs only below 100%, as before 0.1.39.
     CustomOptional<bool> DlssNrSuperiorAtNative { true };
+    // Intrinsic 4K-Oracle's temporal accumulation (OracleTemporal.hlsl), 0..1, 0.5 = as built:
+    // Stability: how much of the frames before is kept. Higher = calmer, less shimmer; more trailing on motion.
+    // GhostRejection: how close the frames before must match this one to be kept. Higher = less ghosting; more shimmer.
+    CustomOptional<float> DlssNrOracleStability { 0.5f };
+    CustomOptional<float> DlssNrOracleGhostRejection { 0.5f };
 
     // Measure the white point from the frame instead of taking it from the slider. On a frame the
     // game already tone mapped there is nothing to measure and this has no effect.
@@ -1121,6 +1126,9 @@ class Config
     CustomOptional<float> FakeHdrPower { 1.3f };
     CustomOptional<float> FakeHdrRadius1 { 0.79f };
     CustomOptional<float> FakeHdrRadius2 { 0.87f };
+    // Run Fake HDR on NR's finished picture (after DLSS NR, Finished Picture, D3D12, not with PQ output) instead of on
+    // the upscaler's output, so NR does not rework the look. Off: as before.
+    CustomOptional<bool> FakeHdrAfterNr { false };
 
     // DA Sharpening
     CustomOptional<float, NoDefault> DADepthScale;

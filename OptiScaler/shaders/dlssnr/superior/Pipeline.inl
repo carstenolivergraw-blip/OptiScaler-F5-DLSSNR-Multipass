@@ -1130,6 +1130,15 @@ OracleResult RunIntrinsicOracle(Generation& g, DlssNr_Dx12& shader, ID3D12Graphi
     const bool haveDepth = depthIn != nullptr && regions.depth.valid();
     Constants temp = GuideConstants(g.workWidth, g.workHeight, regions, frame, true, hold);
     Fields::SetOracleTemporal(temp, doReset, haveDepth, frame.DepthInverted, jitter.x, jitter.y);
+    {
+        // 0.5 = 1.0 (as built); each step of 0.5 halves or doubles. Stability scales the new frame's share down,
+        // GhostRejection scales the history clamp box down.
+        const auto& cfg = *Config::Instance();
+        const float stability = std::clamp(cfg.DlssNrOracleStability.value_or_default(), 0.0f, 1.0f);
+        const float rejection = std::clamp(cfg.DlssNrOracleGhostRejection.value_or_default(), 0.0f, 1.0f);
+        Fields::SetOracleTemporalTuning(temp, std::exp2(1.0f - 2.0f * (std::isfinite(stability) ? stability : 0.5f)),
+                                        std::exp2(1.0f - 2.0f * (std::isfinite(rejection) ? rejection : 0.5f)));
+    }
     g.oracleHist[prevIdx].To(cmd, Srv);
     g.oracleDepth[prevIdx].To(cmd, Srv);
     if (!Dispatch(shader, cmd, temp, g.oracleCur.Get(), g.oracleHist[prevIdx].Get(),

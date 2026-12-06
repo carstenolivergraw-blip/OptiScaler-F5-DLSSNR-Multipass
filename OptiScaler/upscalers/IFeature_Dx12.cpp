@@ -659,7 +659,12 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
     }
 
     // Fake HDR: look on the sharpened image, before the F5LUT grade. Works with SDR and linear HDR input.
-    if (FakeHdr != nullptr && Config::Instance()->FakeHdrEnabled.value_or_default())
+    // Not here when it runs on NR's finished picture instead (DlssNr_Late.inl, [FakeHDR] AfterNeuralRendering)
+    const bool fakeHdrAfterNr = Config::Instance()->FakeHdrAfterNr.value_or_default() &&
+                                Config::Instance()->DlssNrFinishedPicture.value_or_default() &&
+                                Config::Instance()->DlssNrEnabled.value_or_default() &&
+                                Config::Instance()->DlssNrApplyModel.value_or_default();
+    if (FakeHdr != nullptr && Config::Instance()->FakeHdrEnabled.value_or_default() && !fakeHdrAfterNr)
     {
         auto settings = ClampFakeHdrSettings(Config::Instance()->FakeHdrPower.value_or_default(),
                                              Config::Instance()->FakeHdrRadius1.value_or_default(),

@@ -737,17 +737,28 @@ static FinishedPick SelectFinishedInput(ID3D12CommandQueue* queue, const D3D12_R
 static std::unique_ptr<RCAS_Dx12> g_finishedRcas;
 static Late::ComPtr<ID3D12Resource> g_finishedSharpOut;
 
+static std::unique_ptr<FakeHdr_Dx12> g_finishedFakeHdr;
+
+// Sharpening, Fake HDR and film grain on NR's finished picture, in that order, each one that is wanted. The picture
+// is read through a copy (the RCAS buffer) and the steps go back and forth between that buffer and a scratch; the
+// last result is copied back into the picture. Both stay in UNORDERED_ACCESS / NON_PIXEL_SHADER_RESOURCE (buffer)
+// between frames. A step that cannot run is left out; with none run the picture stays as NR made it.
 static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, ID3D12Resource* motion,
                                    ID3D12Resource* depth, const DlssNrFrameInfo& frame, const D3D12_RESOURCE_DESC& desc,
-                                   bool hdr, bool sharpen, float grain)
+                                   bool hdr, bool sharpen, bool fakeHdr, float grain)
 {
-    if (cmd == nullptr || picture == nullptr || (sharpen && motion == nullptr) || (!sharpen && !(grain > 0.0f)))
+    sharpen = sharpen && motion != nullptr;
+    if (cmd == nullptr || picture == nullptr || (!sharpen && !fakeHdr && !(grain > 0.0f)))
         return;
 
     if (!g_finishedRcas)
         g_finishedRcas = std::make_unique<RCAS_Dx12>("RCAS finished picture", Late::device.Get());
     if (!g_finishedRcas || !g_finishedRcas->IsInit())
         return;
+    if (fakeHdr && !g_finishedFakeHdr)
+        g_finishedFakeHdr = std::make_unique<FakeHdr_Dx12>("FakeHDR finished picture", Late::device.Get());
+    if (fakeHdr && (!g_finishedFakeHdr || !g_finishedFakeHdr->IsInit()))
+        fakeHdr = false;
 
     if (g_finishedSharpOut && (g_finishedSharpOut->GetDesc().Width != desc.Width ||
                                g_finishedSharpOut->GetDesc().Height != desc.Height ||
@@ -760,19 +771,53 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
     {
         static bool said = false;
         if (!std::exchange(said, true))
-            LOG_INFO("Sharpening/film grain after NR on the finished picture: their buffers could not be made, the "
-                     "picture is left as NR made it");
+            LOG_INFO("Sharpening/Fake HDR/film grain after NR on the finished picture: their buffers could not be made, "
+                     "the picture is left as NR made it");
         return;
     }
+
+    ID3D12Resource* const buffer = g_finishedRcas->Buffer();
+    ID3D12Resource* const scratch = g_finishedSharpOut.Get();
 
     // NR's result into the buffer (the first step's input)
     g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
     Barrier(cmd, picture, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    cmd->CopyResource(g_finishedRcas->Buffer(), picture);
+    cmd->CopyResource(buffer, picture);
     g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-    // Where the result is: 0 nowhere (left as it was), 1 the scratch (UNORDERED_ACCESS), 2 the buffer (UNORDERED_ACCESS)
-    int result = 0;
+    // Where the picture is now: the buffer (readable) or the scratch (just written, UNORDERED_ACCESS)
+    bool inScratch = false;
+    bool ranAny = false;
+
+    // Before a step: the current picture readable, the other one writable. Returns {input, output}.
+    auto prepare = [&]() -> std::pair<ID3D12Resource*, ID3D12Resource*>
+    {
+        if (inScratch)
+        {
+            Barrier(cmd, scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            return { scratch, buffer };
+        }
+        g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        return { buffer, scratch };
+    };
+    // After a step: `ran` moves the picture to the output; either way the scratch is back in UNORDERED_ACCESS
+    auto finish = [&](bool ran)
+    {
+        if (inScratch)
+            Barrier(cmd, scratch, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if (ran)
+        {
+            if (inScratch)
+                g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            inScratch = !inScratch;
+            ranAny = true;
+        }
+        else if (inScratch)
+        {
+            g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+    };
 
     if (sharpen)
     {
@@ -786,62 +831,59 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         constants.CameraFar = Config::Instance()->FsrCameraFar.value_or_default();
         constants.IsHdr = hdr;
 
-        if (g_finishedRcas->Dispatch(cmd, g_finishedRcas->Buffer(), motion, constants, g_finishedSharpOut.Get(), depth))
-        {
-            result = 1;
-            static bool said = false;
-            if (!std::exchange(said, true))
-                LOG_INFO("Sharpening after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
-        }
+        const auto [in, out] = prepare();
+        const bool ran = g_finishedRcas->Dispatch(cmd, in, motion, constants, out, depth);
+        finish(ran);
+        static bool said = false;
+        if (ran && !std::exchange(said, true))
+            LOG_INFO("Sharpening after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
+    }
+
+    if (fakeHdr)
+    {
+        auto settings = ClampFakeHdrSettings(Config::Instance()->FakeHdrPower.value_or_default(),
+                                             Config::Instance()->FakeHdrRadius1.value_or_default(),
+                                             Config::Instance()->FakeHdrRadius2.value_or_default());
+        settings.LinearInput = hdr;
+
+        const auto [in, out] = prepare();
+        const bool ran = g_finishedFakeHdr->Dispatch(cmd, in, out, settings);
+        finish(ran);
+        static bool said = false;
+        if (ran && !std::exchange(said, true))
+            LOG_INFO("Fake HDR after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
     }
 
     if (grain > 0.0f)
     {
-        bool ran = false;
-        if (result == 1)
-        {
-            // The sharpened scratch in, the buffer out
-            Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            ran = g_finishedRcas->DispatchGrain(cmd, g_finishedSharpOut.Get(), g_finishedRcas->Buffer(), grain, hdr);
-            Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            if (ran)
-                result = 2;
-        }
-        else
-        {
-            ran = g_finishedRcas->DispatchGrain(cmd, g_finishedRcas->Buffer(), g_finishedSharpOut.Get(), grain, hdr);
-            if (ran)
-                result = 1;
-        }
-
+        const auto [in, out] = prepare();
+        const bool ran = g_finishedRcas->DispatchGrain(cmd, in, out, grain, hdr);
+        finish(ran);
         static bool said = false;
         if (ran && !std::exchange(said, true))
             LOG_INFO("Film grain on the finished picture: running ({:.3f})", grain);
     }
 
-    if (result == 1)
+    if (!ranAny)
     {
-        Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-        cmd->CopyResource(picture, g_finishedSharpOut.Get());
-        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
-        Barrier(cmd, g_finishedSharpOut.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+        return;
     }
-    else if (result == 2)
+
+    Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (inScratch)
     {
-        g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-        cmd->CopyResource(picture, g_finishedRcas->Buffer());
-        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
-        g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        Barrier(cmd, scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        cmd->CopyResource(picture, scratch);
+        Barrier(cmd, scratch, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     else
     {
-        Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+        g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        cmd->CopyResource(picture, buffer);
+        g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
+    Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
 }
 
 static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queue, DXGI_COLOR_SPACE_TYPE colorSpace,
@@ -1119,8 +1161,11 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
             const bool sharpen = Config::Instance()->SharpenAfterNr.value_or_default() &&
                                  Config::Instance()->RcasEnabled.value_or_default();
             const float grain = Config::Instance()->DlssNrFilmGrain.value_or_default();
-            if (sharpen || grain > 0.0f)
-                SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb, sharpen, grain);
+            const bool fakeHdr = Config::Instance()->FakeHdrEnabled.value_or_default() &&
+                                 Config::Instance()->FakeHdrAfterNr.value_or_default();
+            if (sharpen || fakeHdr || grain > 0.0f)
+                SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb, sharpen, fakeHdr,
+                                       grain);
         }
         Barrier(cmd, slot.motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         if (slot.depth) Barrier(cmd, slot.depth.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);

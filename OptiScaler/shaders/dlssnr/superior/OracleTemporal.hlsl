@@ -158,10 +158,15 @@ void OracleTemporalMain(uint3 id : SV_DispatchThreadID)
             ? SanitizeFinite4(gUnusedOracleModel.Load(int3(prevCoord, 0)), cur)
             : SampleCatmullRomClamped(gUnusedOracleModel, prevUv, texSize, invSize, cur, nMin, nMax);
         const float mvLen = length(mv);
-        const float gammaRgb = lerp(1.25, 0.85, saturate(mvLen * 0.25));
-        const float4 gamma = float4(gammaRgb, gammaRgb, gammaRgb, 0.95);
+        // [DlssNr] OracleStability / OracleGhostRejection (Fields::SetOracleTemporalTuning): 1.0 = as built
+        float alphaScale = asfloat(gExposureSourceWidth);
+        float clampScale = asfloat(gExposureSourceHeight);
+        alphaScale = (isfinite(alphaScale) && alphaScale > 0.0) ? clamp(alphaScale, 0.25, 4.0) : 1.0;
+        clampScale = (isfinite(clampScale) && clampScale > 0.0) ? clamp(clampScale, 0.25, 4.0) : 1.0;
+        const float gammaRgb = lerp(1.25, 0.85, saturate(mvLen * 0.25)) * clampScale;
+        const float4 gamma = float4(gammaRgb, gammaRgb, gammaRgb, 0.95 * clampScale);
         const float4 histClamped = clamp(hist, mu - gamma * sigma, mu + gamma * sigma);
-        const float alpha = lerp(0.10, 0.35, saturate(mvLen * 0.20));
+        const float alpha = saturate(lerp(0.10, 0.35, saturate(mvLen * 0.20)) * alphaScale);
         outVal = lerp(histClamped, cur, alpha);
     }
 
