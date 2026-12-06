@@ -1376,6 +1376,10 @@ void Config::ReadDlssNr()
     DlssNrDofEdgeProtect.set_from_config(readFloat("DlssNr", "DofEdgeProtect"));
     DlssNrDofFocusSpeed.set_from_config(readFloat("DlssNr", "DofFocusSpeed"));
     DlssNrDofNear.set_from_config(readBool("DlssNr", "DofNear"));
+    DlssNrTvAuto.set_from_config(readBool("DlssNr", "TvAuto"));
+    DlssNrTvProfile.set_from_config(readString("DlssNr", "TvProfile"));
+    DlssNrTvNormalProfile.set_from_config(readString("DlssNr", "TvNormalProfile"));
+    DlssNrTvMinWidth.set_from_config(readUInt("DlssNr", "TvMinWidth"));
     DlssNrDayNightAuto.set_from_config(readBool("DlssNr", "DayNightAuto"));
     DlssNrDayNightDayProfile.set_from_config(readString("DlssNr", "DayNightDayProfile"));
     DlssNrDayNightNightProfile.set_from_config(readString("DlssNr", "DayNightNightProfile"));
@@ -1603,6 +1607,17 @@ void Config::ReadDlssNr()
     DlssNrLutFile.set_from_config(readString("DlssNr", "LutFile"));
     DlssNrLutStrength.set_from_config(readFloat("DlssNr", "LutStrength"));
     DlssNrFilmGrain.set_from_config(readFloat("DlssNr", "FilmGrain"));
+    DlssNrColourGreenSat.set_from_config(readFloat("DlssNr", "ColourGreenSat"));
+    DlssNrColourGreenBright.set_from_config(readFloat("DlssNr", "ColourGreenBright"));
+    DlssNrColourSandSat.set_from_config(readFloat("DlssNr", "ColourSandSat"));
+    DlssNrColourSandBright.set_from_config(readFloat("DlssNr", "ColourSandBright"));
+    DlssNrColourSkySat.set_from_config(readFloat("DlssNr", "ColourSkySat"));
+    DlssNrColourSkyBright.set_from_config(readFloat("DlssNr", "ColourSkyBright"));
+    DlssNrColourSkinSat.set_from_config(readFloat("DlssNr", "ColourSkinSat"));
+    DlssNrColourSkinBright.set_from_config(readFloat("DlssNr", "ColourSkinBright"));
+    DlssNrSharpenSkinOnly.set_from_config(readBool("DlssNr", "SharpenSkinOnly"));
+    DlssNrSharpenSkinAmount.set_from_config(readFloat("DlssNr", "SharpenSkinAmount"));
+    DlssNrSharpenOtherAmount.set_from_config(readFloat("DlssNr", "SharpenOtherAmount"));
     if (DlssNrFilmGrain.has_value() && (!std::isfinite(DlssNrFilmGrain.value()) || DlssNrFilmGrain.value() < 0.0f ||
                                         DlssNrFilmGrain.value() > 0.25f))
         DlssNrFilmGrain = std::isfinite(DlssNrFilmGrain.value()) ? std::clamp(DlssNrFilmGrain.value(), 0.0f, 0.25f) : 0.0f;
@@ -1716,6 +1731,10 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "DofEdgeProtect", GetFloatValue(c.DlssNrDofEdgeProtect.value_for_config()).c_str());
         out.SetValue("DlssNr", "DofFocusSpeed", GetFloatValue(c.DlssNrDofFocusSpeed.value_for_config()).c_str());
         out.SetValue("DlssNr", "DofNear", GetBoolValue(c.DlssNrDofNear.value_for_config()).c_str());
+        out.SetValue("DlssNr", "TvAuto", GetBoolValue(c.DlssNrTvAuto.value_for_config()).c_str());
+        out.SetValue("DlssNr", "TvProfile", c.DlssNrTvProfile.value_for_config_or("auto").c_str());
+        out.SetValue("DlssNr", "TvNormalProfile", c.DlssNrTvNormalProfile.value_for_config_or("auto").c_str());
+        out.SetValue("DlssNr", "TvMinWidth", GetIntValue(c.DlssNrTvMinWidth.value_for_config()).c_str());
         out.SetValue("DlssNr", "DayNightAuto", GetBoolValue(c.DlssNrDayNightAuto.value_for_config()).c_str());
         out.SetValue("DlssNr", "DayNightDayProfile", c.DlssNrDayNightDayProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "DayNightNightProfile",
@@ -1971,6 +1990,17 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
     out.SetValue("DlssNr", "LutFile", c.DlssNrLutFile.value_for_config_or("").c_str());
     out.SetValue("DlssNr", "LutStrength", GetFloatValue(c.DlssNrLutStrength.value_for_config()).c_str());
     out.SetValue("DlssNr", "FilmGrain", GetFloatValue(c.DlssNrFilmGrain.value_for_config()).c_str());
+    out.SetValue("DlssNr", "ColourGreenSat", GetFloatValue(c.DlssNrColourGreenSat.value_for_config()).c_str());
+    out.SetValue("DlssNr", "ColourGreenBright", GetFloatValue(c.DlssNrColourGreenBright.value_for_config()).c_str());
+    out.SetValue("DlssNr", "ColourSandSat", GetFloatValue(c.DlssNrColourSandSat.value_for_config()).c_str());
+    out.SetValue("DlssNr", "ColourSandBright", GetFloatValue(c.DlssNrColourSandBright.value_for_config()).c_str());
+    out.SetValue("DlssNr", "ColourSkySat", GetFloatValue(c.DlssNrColourSkySat.value_for_config()).c_str());
+    out.SetValue("DlssNr", "ColourSkyBright", GetFloatValue(c.DlssNrColourSkyBright.value_for_config()).c_str());
+    out.SetValue("DlssNr", "ColourSkinSat", GetFloatValue(c.DlssNrColourSkinSat.value_for_config()).c_str());
+    out.SetValue("DlssNr", "ColourSkinBright", GetFloatValue(c.DlssNrColourSkinBright.value_for_config()).c_str());
+    out.SetValue("DlssNr", "SharpenSkinOnly", GetBoolValue(c.DlssNrSharpenSkinOnly.value_for_config()).c_str());
+    out.SetValue("DlssNr", "SharpenSkinAmount", GetFloatValue(c.DlssNrSharpenSkinAmount.value_for_config()).c_str());
+    out.SetValue("DlssNr", "SharpenOtherAmount", GetFloatValue(c.DlssNrSharpenOtherAmount.value_for_config()).c_str());
     // One literal line per key (not a loop): tests/nr_profiles_smoke.cpp finds the keys SaveIni writes by these names.
     out.SetValue("DlssNr", "PostLutFile1", c.DlssNrPostLutFile[0].value_for_config_or("").c_str());
     out.SetValue("DlssNr", "PostLutStrength1", GetFloatValue(c.DlssNrPostLutStrength[0].value_for_config()).c_str());
@@ -2290,6 +2320,17 @@ size_t Config::ApplyDlssNrSection(const DlssNrProfiles::Section& section)
         NR_PROFILE_FIELD("LutFile", DlssNrLutFile),
         NR_PROFILE_FIELD("LutStrength", DlssNrLutStrength),
         NR_PROFILE_FIELD("FilmGrain", DlssNrFilmGrain),
+        NR_PROFILE_FIELD("ColourGreenSat", DlssNrColourGreenSat),
+        NR_PROFILE_FIELD("ColourGreenBright", DlssNrColourGreenBright),
+        NR_PROFILE_FIELD("ColourSandSat", DlssNrColourSandSat),
+        NR_PROFILE_FIELD("ColourSandBright", DlssNrColourSandBright),
+        NR_PROFILE_FIELD("ColourSkySat", DlssNrColourSkySat),
+        NR_PROFILE_FIELD("ColourSkyBright", DlssNrColourSkyBright),
+        NR_PROFILE_FIELD("ColourSkinSat", DlssNrColourSkinSat),
+        NR_PROFILE_FIELD("ColourSkinBright", DlssNrColourSkinBright),
+        NR_PROFILE_FIELD("SharpenSkinOnly", DlssNrSharpenSkinOnly),
+        NR_PROFILE_FIELD("SharpenSkinAmount", DlssNrSharpenSkinAmount),
+        NR_PROFILE_FIELD("SharpenOtherAmount", DlssNrSharpenOtherAmount),
         NR_PROFILE_FIELD("PostLutFile1", DlssNrPostLutFile[0]),
         NR_PROFILE_FIELD("PostLutStrength1", DlssNrPostLutStrength[0]),
         NR_PROFILE_FIELD("PostLutFile2", DlssNrPostLutFile[1]),

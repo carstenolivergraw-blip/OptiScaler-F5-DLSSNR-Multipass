@@ -427,6 +427,12 @@ class Config
     CustomOptional<float> DlssNrDofEdgeProtect { 0.12f };
     CustomOptional<float> DlssNrDofFocusSpeed { 0.15f };
     CustomOptional<bool> DlssNrDofNear { false };
+    // TV profile: while the finished picture is at least TvMinWidth wide, TvProfile is loaded, below it NormalProfile
+    // (the day/night switch waits while the TV profile is in force). Off by default.
+    CustomOptional<bool> DlssNrTvAuto { false };
+    CustomOptional<std::string> DlssNrTvProfile { "3 TV" };
+    CustomOptional<std::string> DlssNrTvNormalProfile { "7 Perfekt" };
+    CustomOptional<uint32_t> DlssNrTvMinWidth { 2560 };
     // Day/night: loads DayProfile or NightProfile (OptiScaler\NRProfiles) by itself when the scene's exposure says it
     // turned day or night, and stays there for HoldSeconds before it may switch back. Off by default.
     // Threshold: the exposure (the game's, else NR's own metered one) from which on it is night; 0 = learn it
@@ -552,6 +558,21 @@ class Config
     // Film grain on NR's finished picture (Finished Picture, not on the PQ path): 0 off .. 0.1 strong. Fine, changes
     // every frame, strongest in the midtones. Runs after Sharpening after NR when both are on.
     CustomOptional<float> DlssNrFilmGrain { 0.0f };
+    // Colour ranges on NR's finished picture (before sharpening): saturation and brightness, 1 = unchanged (0..2), for
+    // green (grass, trees), sand/rock/earth, sky and skin/red. A profile setting.
+    CustomOptional<float> DlssNrColourGreenSat { 1.0f };
+    CustomOptional<float> DlssNrColourGreenBright { 1.0f };
+    CustomOptional<float> DlssNrColourSandSat { 1.0f };
+    CustomOptional<float> DlssNrColourSandBright { 1.0f };
+    CustomOptional<float> DlssNrColourSkySat { 1.0f };
+    CustomOptional<float> DlssNrColourSkyBright { 1.0f };
+    CustomOptional<float> DlssNrColourSkinSat { 1.0f };
+    CustomOptional<float> DlssNrColourSkinBright { 1.0f };
+    // Sharpening after NR by skin: on skin (faces, hands) SharpenSkinAmount of the sharpening, elsewhere
+    // SharpenOtherAmount, so characters get crisper while the surroundings stay as they were. A profile setting.
+    CustomOptional<bool> DlssNrSharpenSkinOnly { false };
+    CustomOptional<float> DlssNrSharpenSkinAmount { 1.0f };
+    CustomOptional<float> DlssNrSharpenOtherAmount { 0.25f };
 
     // Post-NR LUT stack (memory/plans/2026-10-31-nr-lut-chain.md): up to four .cube files graded onto the picture NR
     // returns, applied in order 1..4 with their own strength each. Unlike LutFile above the model never sees this

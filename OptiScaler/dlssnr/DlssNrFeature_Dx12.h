@@ -156,6 +156,11 @@ std::string DayNightTick(::Config* config);
 // The comparison screenshot key: shows the comparison for a few frames and saves the finished picture as a PNG
 // (DlssNr_Late.inl). TakeCompareShotMessage: what to show in a toast once, empty when nothing new.
 void RequestCompareShot();
+// The finished picture's size as last seen (0 before the first), for the TV profile.
+void FinishedPictureSize(unsigned& width, unsigned& height);
+// Once per frame with [DlssNr] TvAuto: loads TvProfile / TvNormalProfile when the picture's width crosses TvMinWidth.
+// Empty when nothing was switched; else what to show in a toast.
+std::string TvTick(::Config* config);
 std::string TakeCompareShotMessage();
 
 // Once per frame: one toast per session when the game draws several views into one picture (a multi-monitor layout) and NR

@@ -28,6 +28,10 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     ID3D12PipelineState* _pipelineStateCloud = nullptr;
     bool _cloudFailed = false;
     // Depth of field on NR's finished picture: the focus step and the blur, compiled on first use, from source
+    // Colour ranges and the skin-weighted mix of sharpening: compiled on first use, from source
+    ID3D12PipelineState* _pipelineStateColour = nullptr;
+    ID3D12PipelineState* _pipelineStateSkinMix = nullptr;
+    bool _colourFailed = false, _skinMixFailed = false;
     ID3D12PipelineState* _pipelineStateDofFocus = nullptr;
     ID3D12PipelineState* _pipelineStateDof = nullptr;
     bool _dofFailed = false;
@@ -78,6 +82,19 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     bool DispatchDof(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* InDepth,
                      ID3D12Resource* FocusPrev, ID3D12Resource* FocusNext, ID3D12Resource* OutResource,
                      const DofSettings& InSettings);
+
+    // Colour ranges: saturation and brightness (1 = unchanged) for green, sand/rock, sky and skin/red.
+    struct ColourSettings
+    {
+        float greenSat = 1, greenBright = 1, sandSat = 1, sandBright = 1, skySat = 1, skyBright = 1, skinSat = 1,
+              skinBright = 1;
+        bool isHdr = false;
+    };
+    bool DispatchColour(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* OutResource,
+                        const ColourSettings& InSettings);
+    // Sharpening by skin: Out = Original + (Sharpened - Original) * (skin ? skinAmount : otherAmount)
+    bool DispatchSkinMix(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* Sharpened, ID3D12Resource* Original,
+                         ID3D12Resource* OutResource, float skinAmount, float otherAmount, bool isHdr);
 
     ID3D12Resource* Buffer() { return _buffer; }
     bool CanRender() const { return _init && _buffer != nullptr; }

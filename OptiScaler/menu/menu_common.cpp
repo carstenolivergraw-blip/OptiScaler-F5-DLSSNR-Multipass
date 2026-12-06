@@ -1993,6 +1993,14 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
             ImGui::InsertNotification(toast);
         }
 
+        if (const std::string tv = DlssNr::TvTick(config); !tv.empty())
+        {
+            ImGuiToast toast { ImGuiToastType::Info, 2000 };
+            toast.setTitle("NR TV");
+            toast.setContent("%s", tv.c_str());
+            ImGui::InsertNotification(toast);
+        }
+
         if (const std::string dayNight = DlssNr::DayNightTick(config); !dayNight.empty())
         {
             ImGuiToast toast { ImGuiToastType::Info, 2000 };

@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <wrl/client.h>
+#include <cmath>
+#include <string>
 
 bool RCAS_Dx12::DispatchRCAS(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
                              ID3D12Resource* InMotionVectors, RcasConstants InConstants, ID3D12Resource* OutResource,
@@ -589,6 +591,209 @@ bool RCAS_Dx12::DispatchDof(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource
     return true;
 }
 
+// Shared by the colour ranges and the skin mix: display values (SDR as encoded, HDR through x / (1 + x)), hue in turns.
+static const char* kColourCommon = R"(
+float3 ToDisp(float3 c, uint hdr) { return hdr != 0 ? max(c, 0.0) / (1.0 + max(c, 0.0)) : saturate(c); }
+float3 FromDisp(float3 d, uint hdr) { return hdr != 0 ? d / max(1.0 - d, 1e-4) : d; }
+float3 RgbToHsv(float3 c)
+{
+    const float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    const float4 p = c.g < c.b ? float4(c.bg, K.wz) : float4(c.gb, K.xy);
+    const float4 q = c.r < p.x ? float4(p.xyw, c.r) : float4(c.r, p.yzx);
+    const float d = q.x - min(q.w, q.y);
+    return float3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-6)), d / (q.x + 1e-6), q.x);
+}
+float3 HsvToRgb(float3 c)
+{
+    const float3 p = abs(frac(c.xxx + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    return c.z * lerp(float3(1.0, 1.0, 1.0), saturate(p - 1.0), c.y);
+}
+// Smooth window over hue (turns), centre c, half-width w, soft edge s
+float HueWindow(float h, float c, float w, float s)
+{
+    float d = abs(h - c);
+    d = min(d, 1.0 - d);
+    return 1.0 - smoothstep(w, w + s, d);
+}
+// Skin from colour: warm hue, moderate saturation, not too dark (YCbCr box, softened)
+float SkinWeight(float3 d)
+{
+    const float y = dot(d, float3(0.299, 0.587, 0.114));
+    const float cb = (d.b - y) * 0.564;
+    const float cr = (d.r - y) * 0.713;
+    const float inCr = smoothstep(0.02, 0.05, cr) * (1.0 - smoothstep(0.16, 0.2, cr));
+    const float inCb = smoothstep(-0.16, -0.12, cb) * (1.0 - smoothstep(-0.01, 0.02, cb));
+    const float lit = smoothstep(0.12, 0.2, y) * (1.0 - smoothstep(0.92, 0.98, y));
+    return inCr * inCb * lit;
+}
+)";
+
+static const char* kColourCode = R"(
+Texture2D<float4> Src : register(t0);
+RWTexture2D<float4> Dst : register(u0);
+cbuffer Params : register(b0)
+{
+    uint W; uint H; uint IsHdr; uint Pad0;
+    float GreenSat; float GreenBright; float SandSat; float SandBright;
+    float SkySat; float SkyBright; float SkinSat; float SkinBright;
+};
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    const float4 c4 = Src.Load(int3(id.xy, 0));
+    const float3 d = ToDisp(c4.rgb, IsHdr);
+    float3 hsv = RgbToHsv(d);
+    // Grey has no hue: the ranges fade in with saturation
+    const float chroma = smoothstep(0.03, 0.12, hsv.y);
+    const float wGreen = HueWindow(hsv.x, 0.30, 0.08, 0.06) * chroma;          // ~108 deg
+    const float wSand = HueWindow(hsv.x, 0.11, 0.035, 0.03) * chroma;          // ~40 deg (sand, rock, earth)
+    const float wSky = HueWindow(hsv.x, 0.59, 0.06, 0.05) * chroma;            // ~212 deg
+    const float wSkin = HueWindow(hsv.x, 0.03, 0.035, 0.03) * chroma;          // ~11 deg (skin, red)
+    const float sat = 1.0 + wGreen * (GreenSat - 1.0) + wSand * (SandSat - 1.0) + wSky * (SkySat - 1.0) +
+                      wSkin * (SkinSat - 1.0);
+    const float bright = 1.0 + wGreen * (GreenBright - 1.0) + wSand * (SandBright - 1.0) +
+                         wSky * (SkyBright - 1.0) + wSkin * (SkinBright - 1.0);
+    hsv.y = saturate(hsv.y * max(sat, 0.0));
+    hsv.z = saturate(hsv.z * max(bright, 0.0));
+    Dst[id.xy] = float4(FromDisp(HsvToRgb(hsv), IsHdr), c4.a);
+}
+)";
+
+static const char* kSkinMixCode = R"(
+Texture2D<float4> Sharp : register(t0);
+Texture2D<float4> Orig : register(t1);
+RWTexture2D<float4> Dst : register(u0);
+cbuffer Params : register(b0)
+{
+    uint W; uint H; uint IsHdr; uint Pad0;
+    float SkinAmount; float OtherAmount; float Pad1; float Pad2;
+};
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    const float4 o = Orig.Load(int3(id.xy, 0));
+    const float4 s = Sharp.Load(int3(id.xy, 0));
+    // The skin weight of a small neighbourhood, so pores and lashes inside a face count as face
+    float skin = 0.0;
+    [unroll] for (int y = -2; y <= 2; y += 2)
+        [unroll] for (int x = -2; x <= 2; x += 2)
+            skin = max(skin, SkinWeight(ToDisp(Orig.Load(int3(clamp(int2(id.xy) + int2(x, y), int2(0, 0), int2(W - 1, H - 1)), 0)).rgb, IsHdr)));
+    const float amount = lerp(OtherAmount, SkinAmount, skin);
+    Dst[id.xy] = float4(o.rgb + (s.rgb - o.rgb) * amount, o.a);
+}
+)";
+
+struct ColourConstants
+{
+    uint32_t W, H, IsHdr, Pad0;
+    float GreenSat, GreenBright, SandSat, SandBright, SkySat, SkyBright, SkinSat, SkinBright;
+    uint32_t Pad[52];
+};
+static_assert(sizeof(ColourConstants) == 256);
+struct SkinMixConstants
+{
+    uint32_t W, H, IsHdr, Pad0;
+    float SkinAmount, OtherAmount, Pad1, Pad2;
+    uint32_t Pad[56];
+};
+static_assert(sizeof(SkinMixConstants) == 256);
+
+static ID3DBlob* CompileWithCommon(const char* body)
+{
+    const std::string source = std::string(kColourCommon) + body;
+    return CompileShader(source.c_str(), "CSMain", "cs_5_0");
+}
+
+bool RCAS_Dx12::DispatchColour(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
+                               ID3D12Resource* OutResource, const ColourSettings& s)
+{
+    if (!_init || _device == nullptr || InCmdList == nullptr || InResource == nullptr || OutResource == nullptr ||
+        _colourFailed)
+        return false;
+    if (_pipelineStateColour == nullptr)
+    {
+        Microsoft::WRL::ComPtr<ID3DBlob> blob;
+        blob.Attach(CompileWithCommon(kColourCode));
+        if (!blob || !CreateComputeShader(_device, _rootSignature, &_pipelineStateColour, blob.Get(), {}))
+        {
+            LOG_ERROR("[{0}] Colour ranges: the shader could not be made", _name);
+            _colourFailed = true;
+            _pipelineStateColour = nullptr;
+            return false;
+        }
+    }
+    _counter = (_counter + 1) % RCAS_NUM_OF_HEAPS;
+    FrameDescriptorHeap& heap = _frameHeaps[_counter];
+    CreateShaderResourceView(_device, InResource, heap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, InResource, heap.GetSrvCPU(1));
+    CreateShaderResourceView(_device, InResource, heap.GetSrvCPU(2));
+    CreateUnorderedAccessView(_device, OutResource, heap.GetUavCPU(0), 0);
+    const auto desc = OutResource->GetDesc();
+    ColourConstants c {};
+    c.W = (uint32_t) desc.Width;
+    c.H = desc.Height;
+    c.IsHdr = s.isHdr ? 1u : 0u;
+    auto clampV = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 2.0f) : 1.0f; };
+    c.GreenSat = clampV(s.greenSat); c.GreenBright = clampV(s.greenBright);
+    c.SandSat = clampV(s.sandSat); c.SandBright = clampV(s.sandBright);
+    c.SkySat = clampV(s.skySat); c.SkyBright = clampV(s.skyBright);
+    c.SkinSat = clampV(s.skinSat); c.SkinBright = clampV(s.skinBright);
+    if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
+        return false;
+    ID3D12DescriptorHeap* heaps[] = { heap.GetHeapCSU() };
+    InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
+    InCmdList->SetComputeRootSignature(_rootSignature);
+    InCmdList->SetPipelineState(_pipelineStateColour);
+    InCmdList->SetComputeRootDescriptorTable(0, heap.GetTableGPUStart());
+    InCmdList->Dispatch((c.W + 15) / 16, (c.H + 15) / 16, 1);
+    return true;
+}
+
+bool RCAS_Dx12::DispatchSkinMix(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* Sharpened,
+                                ID3D12Resource* Original, ID3D12Resource* OutResource, float skinAmount,
+                                float otherAmount, bool isHdr)
+{
+    if (!_init || _device == nullptr || InCmdList == nullptr || Sharpened == nullptr || Original == nullptr ||
+        OutResource == nullptr || _skinMixFailed)
+        return false;
+    if (_pipelineStateSkinMix == nullptr)
+    {
+        Microsoft::WRL::ComPtr<ID3DBlob> blob;
+        blob.Attach(CompileWithCommon(kSkinMixCode));
+        if (!blob || !CreateComputeShader(_device, _rootSignature, &_pipelineStateSkinMix, blob.Get(), {}))
+        {
+            LOG_ERROR("[{0}] Sharpening by skin: the shader could not be made", _name);
+            _skinMixFailed = true;
+            _pipelineStateSkinMix = nullptr;
+            return false;
+        }
+    }
+    _counter = (_counter + 1) % RCAS_NUM_OF_HEAPS;
+    FrameDescriptorHeap& heap = _frameHeaps[_counter];
+    CreateShaderResourceView(_device, Sharpened, heap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, Original, heap.GetSrvCPU(1));
+    CreateShaderResourceView(_device, Original, heap.GetSrvCPU(2));
+    CreateUnorderedAccessView(_device, OutResource, heap.GetUavCPU(0), 0);
+    const auto desc = OutResource->GetDesc();
+    SkinMixConstants c {};
+    c.W = (uint32_t) desc.Width;
+    c.H = desc.Height;
+    c.IsHdr = isHdr ? 1u : 0u;
+    c.SkinAmount = std::clamp(skinAmount, 0.0f, 2.0f);
+    c.OtherAmount = std::clamp(otherAmount, 0.0f, 2.0f);
+    if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
+        return false;
+    ID3D12DescriptorHeap* heaps[] = { heap.GetHeapCSU() };
+    InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
+    InCmdList->SetComputeRootSignature(_rootSignature);
+    InCmdList->SetPipelineState(_pipelineStateSkinMix);
+    InCmdList->SetComputeRootDescriptorTable(0, heap.GetTableGPUStart());
+    InCmdList->Dispatch((c.W + 15) / 16, (c.H + 15) / 16, 1);
+    return true;
+}
+
 bool RCAS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource, D3D12_RESOURCE_STATES InState)
 {
     auto resourceFlags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -728,6 +933,8 @@ RCAS_Dx12::~RCAS_Dx12()
     DeferredRelease::Release(_pipelineStateBaba);
     DeferredRelease::Release(_pipelineStateGrain);
     DeferredRelease::Release(_pipelineStateCloud);
+    DeferredRelease::Release(_pipelineStateColour);
+    DeferredRelease::Release(_pipelineStateSkinMix);
     DeferredRelease::Release(_pipelineStateDofFocus);
     DeferredRelease::Release(_pipelineStateDof);
 

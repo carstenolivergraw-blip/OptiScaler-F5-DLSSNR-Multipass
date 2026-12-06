@@ -6554,6 +6554,48 @@ std::string LoadProfileByName(::Config* config, const std::string& name)
     return "no profile named " + name;
 }
 
+// -1 not decided yet, 0 normal, 1 TV
+static int s_tvState = -1;
+
+std::string TvTick(::Config* config)
+{
+    static int s_pending = -1;
+    static std::chrono::steady_clock::time_point s_since {};
+    if (!config->DlssNrTvAuto.value_or_default() || !config->DlssNrEnabled.value_or_default())
+    {
+        s_tvState = -1;
+        return {};
+    }
+    unsigned w = 0, h = 0;
+    FinishedPictureSize(w, h);
+    if (w == 0)
+        return {};
+    const int want = w >= config->DlssNrTvMinWidth.value_or_default() ? 1 : 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (want == s_tvState)
+    {
+        s_pending = -1;
+        return {};
+    }
+    if (want != s_pending)
+    {
+        s_pending = want;
+        s_since = now;
+    }
+    // A resolution change settles for a moment before a profile is loaded
+    if (std::chrono::duration<float>(now - s_since).count() < 3.0f)
+        return {};
+    s_tvState = want;
+    s_pending = -1;
+    const std::string name = want == 1 ? config->DlssNrTvProfile.value_or_default()
+                                       : config->DlssNrTvNormalProfile.value_or_default();
+    if (name.empty())
+        return {};
+    const std::string error = LoadProfileByName(config, name);
+    LOG_INFO("NR TV profile: picture {}x{} -> {} {}", w, h, name, error.empty() ? "loaded" : error);
+    return error.empty() ? name : name + ": " + error;
+}
+
 std::string DayNightTick(::Config* config)
 {
     // -1 not decided yet, 0 day, 1 night
@@ -6564,7 +6606,9 @@ std::string DayNightTick(::Config* config)
     static std::chrono::steady_clock::time_point s_pendingSince {};
     static std::chrono::steady_clock::time_point s_lastSwitch {};
 
-    if (!config->DlssNrDayNightAuto.value_or_default() || !config->DlssNrEnabled.value_or_default())
+    // The TV profile is in force: day and night wait
+    if (!config->DlssNrDayNightAuto.value_or_default() || !config->DlssNrEnabled.value_or_default() ||
+        s_tvState == 1)
     {
         s_state = -1;
         s_pending = -1;
@@ -6701,6 +6745,48 @@ void RenderExtrasCard(Config* config, float menuResScale)
         HelpMarker("Fake HDR on NR's finished picture instead of before it (Fake HDR itself: Image page).");
         DeferredSlider("Film grain##extras", &config->DlssNrFilmGrain, 0.0f, 0.1f, 0.0f, "%.3f");
         HelpMarker("Fine grain on the finished picture. 0 off, 0.015 subtle, 0.03 visible.");
+    }
+
+    if (NrCard card("Colour ranges##extrascolour", menuResScale); card.IsOpen())
+    {
+        ImGui::TextDisabled("1.00 = unchanged. Saturation / brightness of one colour range at a time.");
+        DeferredSlider("Green saturation##extrascol", &config->DlssNrColourGreenSat, 0.0f, 2.0f, 1.0f);
+        DeferredSlider("Green brightness##extrascol", &config->DlssNrColourGreenBright, 0.0f, 2.0f, 1.0f);
+        DeferredSlider("Sand / rock saturation##extrascol", &config->DlssNrColourSandSat, 0.0f, 2.0f, 1.0f);
+        DeferredSlider("Sand / rock brightness##extrascol", &config->DlssNrColourSandBright, 0.0f, 2.0f, 1.0f);
+        DeferredSlider("Sky saturation##extrascol", &config->DlssNrColourSkySat, 0.0f, 2.0f, 1.0f);
+        DeferredSlider("Sky brightness##extrascol", &config->DlssNrColourSkyBright, 0.0f, 2.0f, 1.0f);
+        DeferredSlider("Skin / red saturation##extrascol", &config->DlssNrColourSkinSat, 0.0f, 2.0f, 1.0f);
+        DeferredSlider("Skin / red brightness##extrascol", &config->DlssNrColourSkinBright, 0.0f, 2.0f, 1.0f);
+    }
+
+    if (NrCard card("Sharpen characters##extrasskin", menuResScale); card.IsOpen())
+    {
+        bool skinOnly = config->DlssNrSharpenSkinOnly.value_or_default();
+        if (ImGui::Checkbox("Sharpen mainly faces and skin##extras", &skinOnly))
+            config->DlssNrSharpenSkinOnly = skinOnly;
+        HelpMarker("Sharpening after NR is weighted by skin: faces and hands get it in full, the surroundings only "
+                   "a little, so rocks and grass stay as they are. Needs Sharpen after NR.");
+        ImGui::BeginDisabled(!skinOnly);
+        DeferredSlider("On skin##extrasskin", &config->DlssNrSharpenSkinAmount, 0.0f, 2.0f, 1.0f);
+        DeferredSlider("Elsewhere##extrasskin", &config->DlssNrSharpenOtherAmount, 0.0f, 1.0f, 0.25f);
+        ImGui::EndDisabled();
+    }
+
+    if (NrCard card("TV profile##extrastv", menuResScale); card.IsOpen())
+    {
+        bool tv = config->DlssNrTvAuto.value_or_default();
+        if (ImGui::Checkbox("Load the TV profile by resolution##extras", &tv))
+            config->DlssNrTvAuto = tv;
+        unsigned w = 0, h = 0;
+        DlssNr::FinishedPictureSize(w, h);
+        ImGui::TextDisabled("Picture now: %ux%u   TV from width %u   TV: %s   else: %s", w, h,
+                            config->DlssNrTvMinWidth.value_or_default(),
+                            config->DlssNrTvProfile.value_or_default().c_str(),
+                            config->DlssNrTvNormalProfile.value_or_default().c_str());
+        if (ImGui::Button("This resolution is the TV##extrastv") && w > 0)
+            config->DlssNrTvMinWidth = w;
+        HelpMarker("Press this while playing on the TV: from this width on the TV profile is loaded.");
     }
 
     if (NrCard card("Day / night##extrasdaynight", menuResScale); card.IsOpen())

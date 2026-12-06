@@ -739,6 +739,10 @@ static Late::ComPtr<ID3D12Resource> g_finishedSharpOut;
 
 static std::unique_ptr<FakeHdr_Dx12> g_finishedFakeHdr;
 // Cloud gaming mode's last result (NON_PIXEL_SHADER_RESOURCE between frames), valid while the mode ran last frame
+// Sharpening by skin: where the weighted mix is written before it goes back into the chain (UNORDERED_ACCESS)
+static Late::ComPtr<ID3D12Resource> g_skinMixOut;
+// The finished picture's width, for the TV profile (DlssNr_Menu.cpp)
+static std::atomic<unsigned> g_finishedWidth { 0 }, g_finishedHeight { 0 };
 static Late::ComPtr<ID3D12Resource> g_cloudHistory;
 static bool g_cloudHistoryValid = false;
 // Depth of field's eased focus: two 1x1 textures used in turn (the last written in NON_PIXEL_SHADER_RESOURCE)
@@ -753,7 +757,8 @@ static bool g_dofFresh = false; // the pair was just made: the next one to write
 // between frames. A step that cannot run is left out; with none run the picture stays as NR made it.
 static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, ID3D12Resource* motion,
                                    ID3D12Resource* depth, const DlssNrFrameInfo& frame, const D3D12_RESOURCE_DESC& desc,
-                                   bool hdr, bool sharpen, bool fakeHdr, bool cloud, float grain, bool dof)
+                                   bool hdr, bool sharpen, bool fakeHdr, bool cloud, float grain, bool dof,
+                                   bool colour)
 {
     sharpen = sharpen && motion != nullptr;
     dof = dof && depth != nullptr;
@@ -761,7 +766,8 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         g_cloudHistoryValid = false;
     if (!dof)
         g_dofValid = false;
-    if (cmd == nullptr || picture == nullptr || (!sharpen && !fakeHdr && !cloud && !dof && !(grain > 0.0f)))
+    if (cmd == nullptr || picture == nullptr ||
+        (!sharpen && !fakeHdr && !cloud && !dof && !colour && !(grain > 0.0f)))
         return;
 
     if (!g_finishedRcas)
@@ -832,6 +838,27 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         }
     };
 
+    if (colour)
+    {
+        const auto* cfg = Config::Instance();
+        RCAS_Dx12::ColourSettings cs;
+        cs.greenSat = cfg->DlssNrColourGreenSat.value_or_default();
+        cs.greenBright = cfg->DlssNrColourGreenBright.value_or_default();
+        cs.sandSat = cfg->DlssNrColourSandSat.value_or_default();
+        cs.sandBright = cfg->DlssNrColourSandBright.value_or_default();
+        cs.skySat = cfg->DlssNrColourSkySat.value_or_default();
+        cs.skyBright = cfg->DlssNrColourSkyBright.value_or_default();
+        cs.skinSat = cfg->DlssNrColourSkinSat.value_or_default();
+        cs.skinBright = cfg->DlssNrColourSkinBright.value_or_default();
+        cs.isHdr = hdr;
+        const auto [in, out] = prepare();
+        const bool ran = g_finishedRcas->DispatchColour(cmd, in, out, cs);
+        finish(ran);
+        static bool said = false;
+        if (ran && !std::exchange(said, true))
+            LOG_INFO("Colour ranges on the finished picture: running");
+    }
+
     if (sharpen)
     {
         RcasConstants constants {};
@@ -847,6 +874,47 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         const auto [in, out] = prepare();
         const bool ran = g_finishedRcas->Dispatch(cmd, in, motion, constants, out, depth);
         finish(ran);
+        // By skin: the sharpened picture (now current) and the one before it (the other target, untouched) are mixed
+        // into g_skinMixOut, which then takes the place of the one before it
+        if (ran && Config::Instance()->DlssNrSharpenSkinOnly.value_or_default())
+        {
+            if (g_skinMixOut && (g_skinMixOut->GetDesc().Width != desc.Width ||
+                                 g_skinMixOut->GetDesc().Height != desc.Height ||
+                                 g_skinMixOut->GetDesc().Format != desc.Format))
+                g_skinMixOut.Reset();
+            if (!g_skinMixOut)
+                g_skinMixOut.Attach(CreateScratch(Late::device.Get(), desc.Format, (unsigned) desc.Width, desc.Height));
+            if (g_skinMixOut)
+            {
+                ID3D12Resource* const sharpened = inScratch ? scratch : buffer;
+                ID3D12Resource* const before = inScratch ? buffer : scratch;
+                // Both readable: the scratch leaves UNORDERED_ACCESS, the buffer is a shader input already
+                Barrier(cmd, scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                const bool mixed = g_finishedRcas->DispatchSkinMix(
+                    cmd, sharpened, before, g_skinMixOut.Get(), Config::Instance()->DlssNrSharpenSkinAmount.value_or_default(),
+                    Config::Instance()->DlssNrSharpenOtherAmount.value_or_default(), hdr);
+                Barrier(cmd, scratch, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                if (mixed)
+                {
+                    Barrier(cmd, g_skinMixOut.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    if (before == scratch)
+                        Barrier(cmd, scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+                    else
+                        g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_DEST);
+                    cmd->CopyResource(before, g_skinMixOut.Get());
+                    if (before == scratch)
+                        Barrier(cmd, scratch, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    else
+                        g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                    Barrier(cmd, g_skinMixOut.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    inScratch = before == scratch;
+                    static bool saidMix = false;
+                    if (!std::exchange(saidMix, true))
+                        LOG_INFO("Sharpening after NR by skin: running");
+                }
+            }
+        }
         static bool said = false;
         if (ran && !std::exchange(said, true))
             LOG_INFO("Sharpening after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
@@ -1265,6 +1333,12 @@ static void Submitted(ID3D12Fence* fence, uint64_t value)
 
 void RequestCompareShot() { CompareShot::g_request = true; }
 
+void FinishedPictureSize(unsigned& width, unsigned& height)
+{
+    width = g_finishedWidth;
+    height = g_finishedHeight;
+}
+
 std::string TakeCompareShotMessage()
 {
     std::lock_guard guard(CompareShot::g_messageMutex);
@@ -1555,9 +1629,21 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
                                     ? 0.0f
                                     : Config::Instance()->DlssNrFilmGrain.value_or_default();
             const bool dof = Config::Instance()->DlssNrDofMode.value_or_default() != 0u;
-            if (sharpen || fakeHdr || cloud || dof || grain > 0.0f)
+            const auto* c = Config::Instance();
+            const auto moved = [](float v) { return std::abs(v - 1.0f) > 0.001f; };
+            const bool colour = moved(c->DlssNrColourGreenSat.value_or_default()) ||
+                                moved(c->DlssNrColourGreenBright.value_or_default()) ||
+                                moved(c->DlssNrColourSandSat.value_or_default()) ||
+                                moved(c->DlssNrColourSandBright.value_or_default()) ||
+                                moved(c->DlssNrColourSkySat.value_or_default()) ||
+                                moved(c->DlssNrColourSkyBright.value_or_default()) ||
+                                moved(c->DlssNrColourSkinSat.value_or_default()) ||
+                                moved(c->DlssNrColourSkinBright.value_or_default());
+            g_finishedWidth = (unsigned) desc.Width;
+            g_finishedHeight = desc.Height;
+            if (sharpen || fakeHdr || cloud || dof || colour || grain > 0.0f)
                 SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb, sharpen, fakeHdr,
-                                       cloud, grain, dof);
+                                       cloud, grain, dof, colour);
             else
                 g_cloudHistoryValid = false;
             CompareShot::Capture(cmd, color.Get(), desc);
