@@ -414,6 +414,12 @@ class Config
     // The model's render preset hint: 1 Preset A (the main model), 2 Preset B (the small model, 310.9 DLLs only); 0 and
     // any other value: the DLL's choice, the small model on 310.9 DLLs. 310.8 DLLs have only the main model.
     CustomOptional<uint32_t> DlssNrPreset { 0 };
+    // wilsjo2's own NR models on his native pass host (dlssnr/NrNvfp4.h, files in OptiScaler\nvfp4 from his release),
+    // run in place of NVIDIA's runtime for every pass. 0 = off (NVIDIA's model and the weights selected as before).
+    // 23 FP8 2xPass-in-one, 24 FP8 3xPass-in-one (RTX 40/50); 25 INT8 Original, 27 INT8 Original alternate,
+    // 26 INT8 2xPass-in-one, 28 INT8 2xPass-in-one alternate (RTX 30/40/50); 4 NVFP4 Original, 21 NVFP4
+    // 2xPass-in-one, 22 NVFP4 3xPass-in-one (RTX 50).
+    CustomOptional<uint32_t> DlssNrNativeModel { 0 };
     // Model weights, one folder per model under OptiScaler/nr_weights (files named <resource>.<CRC32 of the stock
     // resource>.bin, exported for that DLL); empty = the DLL's own weights. A = Preset A (main model), B = Preset B
     // or Default (small model). The old single [DlssNr] WeightsSet is migrated when the file has neither new key.

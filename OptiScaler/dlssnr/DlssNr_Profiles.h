@@ -38,6 +38,7 @@ inline constexpr std::string_view kKeptKeys[] = {
     "MotionSource",
     "Precision",
     "Preset",
+    "NativeModel",
     "WeightsSetA",
     "WeightsSetB",
     "WorkingScale",

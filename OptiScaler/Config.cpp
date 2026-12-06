@@ -1528,6 +1528,7 @@ void Config::ReadDlssNr()
     DlssNrAutoCapture.set_from_config(readBool("DlssNr", "AutoCapture"));
     DlssNrWhitePointScale.set_from_config(readFloat("DlssNr", "WhitePointScale"));
     DlssNrPreset.set_from_config(readUInt("DlssNr", "Preset"));
+    DlssNrNativeModel.set_from_config(readUInt("DlssNr", "NativeModel"));
     ReadDlssNrWeightsSets();
     DlssNrWeightsSetA.set_from_config(readString("DlssNr", "WeightsSetA"));
     DlssNrWeightsSetB.set_from_config(readString("DlssNr", "WeightsSetB"));
@@ -1873,6 +1874,7 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
     out.SetValue("DlssNr", "WhitePointScale",
                  GetFloatValue(c.DlssNrWhitePointScale.value_for_config()).c_str());
     out.SetValue("DlssNr", "Preset", GetIntValue(c.DlssNrPreset.value_for_config()).c_str());
+    out.SetValue("DlssNr", "NativeModel", GetIntValue(c.DlssNrNativeModel.value_for_config()).c_str());
     out.SetValue("DlssNr", "WeightsSetA", c.DlssNrWeightsSetA.value_for_config_or("").c_str());
     out.SetValue("DlssNr", "WeightsSetB", c.DlssNrWeightsSetB.value_for_config_or("").c_str());
     out.SetValue("DlssNr", "Intensity", GetFloatValue(c.DlssNrIntensity.value_for_config()).c_str());
@@ -2170,6 +2172,7 @@ size_t Config::ApplyDlssNrSection(const DlssNrProfiles::Section& section)
         NR_PROFILE_FIELD("MotionSource", DlssNrMotionSourceOptical),
         NR_PROFILE_FIELD("Precision", DlssNrPrecision),
         NR_PROFILE_FIELD("Preset", DlssNrPreset),
+        NR_PROFILE_FIELD("NativeModel", DlssNrNativeModel),
         NR_PROFILE_FIELD("WeightsSetA", DlssNrWeightsSetA),
         NR_PROFILE_FIELD("WeightsSetB", DlssNrWeightsSetB),
         NR_PROFILE_FIELD("WorkingScale", DlssNrWorkingScale),

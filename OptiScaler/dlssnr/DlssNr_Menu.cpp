@@ -8,6 +8,7 @@
 #include "DlssNr_LookPresets.h"
 #include "DlssNr_NativeBlend.h"
 #include "DlssNr_Profiles.h"
+#include "NrNvfp4.h"
 #include "DlssNr_StreamlinePicture.h"
 #include "DlssNr_SuperiorScaling.h"
 #include "DlssNr_Weights.h"
@@ -5658,6 +5659,34 @@ static void RenderPassesPage(Config* config, float menuResScale)
         if (ImGui::Combo("Preset", &preset, presets, IM_ARRAYSIZE(presets)))
             config->DlssNrPreset = (uint32_t) preset;
         HelpMarker(presetHelp);
+        {
+            // wilsjo2's own models (every pass), on his native pass host: files in OptiScaler\nvfp4 from his release
+            static constexpr unsigned kNative[] = { 0u, 23u, 24u, 25u, 27u, 26u, 28u, 4u, 21u, 22u };
+            static constexpr const char* kNativeNames[] = {
+                "Off (NVIDIA model)",        "FP8 2xPass-in-one (RTX 40/50)", "FP8 3xPass-in-one (RTX 40/50)",
+                "INT8 Original",             "INT8 Original - Alternate",     "INT8 2xPass-in-one",
+                "INT8 2xPass-in-one - Alternate", "NVFP4 Original (RTX 50)", "NVFP4 2xPass-in-one (RTX 50)",
+                "NVFP4 3xPass-in-one (RTX 50)" };
+            const unsigned current = DlssNr::Nvfp4::Current(config->DlssNrNativeModel.value_or_default());
+            int index = 0;
+            for (int i = 0; i < IM_ARRAYSIZE(kNative); ++i)
+                if (kNative[i] == current)
+                    index = i;
+            if (ImGui::Combo("wilsjo2 model", &index, kNativeNames, IM_ARRAYSIZE(kNativeNames)))
+                config->DlssNrNativeModel = kNative[index];
+            HelpMarker("wilsjo2's own NR models in place of NVIDIA's (all passes): INT8 on RTX 30/40/50, FP8 on "
+                       "RTX 40/50, NVFP4 on RTX 50. Needs the OptiScaler\\nvfp4 folder from his release "
+                       "(wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass) beside this OptiScaler. Off uses NVIDIA's model "
+                       "with the weights chosen above.");
+            if (current != 0)
+            {
+                const std::string problem = DlssNr::Nvfp4::Problem();
+                if (!problem.empty())
+                    ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Not running: %s", problem.c_str());
+                else if (DlssNr::Nvfp4::Running())
+                    ImGui::TextDisabled("Running: %s", DlssNr::Nvfp4::ModelName(current));
+            }
+        }
         DeferredSlider("Intensity", &config->DlssNrIntensity, 0.0f, 2.0f, 1.0f);
         DeferredSlider("Local structure", &config->DlssNrLocalStructure, 0.0f, 2.0f, 1.0f);
         DeferredSlider("Local tone", &config->DlssNrLocalTone, 0.0f, 2.0f, 1.0f);

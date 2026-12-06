@@ -1,5 +1,6 @@
 #include "pch.h"
 #include <dlssnr/PassProfiles.h>
+#include <dlssnr/NrNvfp4.h>
 #include <dlssnr/DlssNr_SuperiorScaling.h>
 #include <dlssnr/DlssNr_Weights.h>
 #include <dlssnr/DlssNr_SuperiorGains.h>
@@ -2871,6 +2872,99 @@ DlssNr_Dx12::DlssNr_Dx12(std::string InName, ID3D12Device* InDevice)
 
     _init = InitHeaps(InDevice, _frameHeaps, DLSSNR_NUM_OF_HEAPS);
 }
+
+// wilsjo2's own NR models ([DlssNr] NativeModel): one native pass host per pass, for one model at one picture size.
+// A host that is replaced is kept until the GPU is surely past every list it was recorded on.
+namespace NativeModel
+{
+struct PassHost
+{
+    std::shared_ptr<void> host;
+    ID3D12Device* device = nullptr;
+    unsigned preset = 0, width = 0, height = 0;
+    bool failed = false, reset = true, toldMotion = false;
+};
+static PassHost g_hosts[DlssNr::MaxPassCount];
+static std::vector<std::pair<unsigned long long, std::shared_ptr<void>>> g_retired;
+static unsigned long long g_frames = 0;
+
+static std::filesystem::path Assets() { return Util::DllPath().parent_path() / L"OptiScaler" / L"nvfp4"; }
+
+// Once per NR frame: frees hosts set aside long enough ago (frames in flight are far fewer than 16).
+static void Tick()
+{
+    ++g_frames;
+    std::erase_if(g_retired, [](const auto& r) { return g_frames - r.first > 16; });
+}
+
+static void Retire(PassHost& h)
+{
+    if (h.host)
+        g_retired.emplace_back(g_frames, std::move(h.host));
+    h = PassHost {};
+}
+
+// Records one pass of the selected model. False: it did not run (reason in the log, once per change).
+static bool Run(unsigned pass, unsigned preset, ID3D12Device* device, ID3D12GraphicsCommandList* list,
+                ID3D12Resource* colour, ID3D12Resource* motion, ID3D12Resource* output, unsigned width,
+                unsigned height, const DlssNr::Profiles::NrPassTuning& tuning, unsigned style, float mvScaleX,
+                float mvScaleY, bool reset)
+{
+    if (pass >= DlssNr::MaxPassCount)
+        return false;
+    PassHost& h = g_hosts[pass];
+    if (h.host == nullptr || h.device != device || h.preset != preset || h.width != width || h.height != height)
+    {
+        if (h.failed && h.device == device && h.preset == preset && h.width == width && h.height == height)
+            return false;
+        Retire(h);
+        h.device = device;
+        h.preset = preset;
+        h.width = width;
+        h.height = height;
+        if (!DlssNr::Nvfp4::IsInt8(preset) && !DlssNr::Nvfp4::IsFp8(preset))
+            DlssNr::Nvfp4::Configure(true, Assets());
+        h.host = DlssNr::Nvfp4::CreateHost(device, preset, width, height, Assets());
+        h.failed = h.host == nullptr;
+        if (h.failed)
+        {
+            LOG_ERROR("DLSS-NR native model {} ({}): could not be set up at {}x{}: {}", preset,
+                      DlssNr::Nvfp4::ModelName(preset), width, height, DlssNr::Nvfp4::Problem());
+            return false;
+        }
+        LOG_INFO("DLSS-NR native model {} ({}) set up for pass {} at {}x{}", preset, DlssNr::Nvfp4::ModelName(preset),
+                 pass + 1, width, height);
+    }
+
+    DlssNr::Nvfp4::HostPass hp;
+    hp.colour = colour;
+    hp.motion = motion;
+    hp.output = output;
+    hp.style = style;
+    hp.intensity = tuning.intensity;
+    hp.structure = tuning.structure;
+    hp.tone = tuning.tone;
+    hp.skin = tuning.skin;
+    hp.autoMask = tuning.autoMask;
+    hp.mvScaleX = mvScaleX;
+    hp.mvScaleY = mvScaleY;
+    hp.reset = reset || h.reset;
+
+    const bool ready = DlssNr::Nvfp4::BeginEvaluation(preset, list);
+    bool ran = ready && DlssNr::Nvfp4::RunHost(h.host, list, hp);
+    DlssNr::Nvfp4::EndEvaluation(list);
+    ran = DlssNr::Nvfp4::OursRan(true) && ran;
+    if (ran)
+        h.reset = false;
+    else
+    {
+        h.failed = true; // until the model, size or device changes
+        LOG_ERROR("DLSS-NR native model {} ({}) did not run: {}", preset, DlssNr::Nvfp4::ModelName(preset),
+                  DlssNr::Nvfp4::Problem());
+    }
+    return ran;
+}
+} // namespace NativeModel
 
 bool DlssNr_Dx12::DispatchPass(ID3D12GraphicsCommandList* InCmdList, const DlssNrConstants& InConstants,
                                ID3D12Resource* InSource, ID3D12Resource* InModel, ID3D12Resource* InOriginal,
@@ -6231,6 +6325,46 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         // path the kept result was overwritten between frames (dark scenes flashed), and the copy does not depend on it
         // staying. D3D12 games use it for the fp8 set only when [DlssNr] VitReuseCopyFp8 asks (TechvibeCoder07, PR
         // #364).
+        // wilsjo2's own models ([DlssNr] NativeModel): the whole pass on his native pass host instead of NVIDIA's runtime
+        if (const unsigned nativePreset = DlssNr::Nvfp4::Current(cfg.DlssNrNativeModel.value_or_default());
+            nativePreset != 0 && DlssNr::Nvfp4::IsKnown(nativePreset))
+        {
+            if (pass == 0)
+                NativeModel::Tick();
+            ID3D12Resource* const nativeMotion = spatial ? modelMotion : evalMotion;
+            const unsigned motionBaseX = spatial ? 0u : evalMotionBaseX;
+            const unsigned motionBaseY = spatial ? 0u : evalMotionBaseY;
+            // The host reads the whole motion texture as the motion of the whole picture: a region inside a larger
+            // texture is not given (the frame then runs without history).
+            bool motionUsable = nativeMotion != nullptr && motionBaseX == 0 && motionBaseY == 0;
+            if (motionUsable)
+            {
+                const auto md = nativeMotion->GetDesc();
+                motionUsable = (unsigned) md.Width == evalMotionW && md.Height == evalMotionH;
+            }
+            if (!motionUsable && !NativeModel::g_hosts[pass].toldMotion)
+            {
+                NativeModel::g_hosts[pass].toldMotion = true;
+                LOG_WARN("DLSS-NR native model: the motion vectors are a region of a larger texture; the model runs "
+                         "without history");
+            }
+            const float hostMvX = evalMotionW ? evalMvScaleX * float(modelWidth) / float(evalMotionW) : evalMvScaleX;
+            const float hostMvY = evalMotionH ? evalMvScaleY * float(modelHeight) / float(evalMotionH) : evalMvScaleY;
+            result = NativeModel::Run(pass, nativePreset, device, cmdList, passInput,
+                                      motionUsable ? nativeMotion : nullptr, passOutput, modelWidth, modelHeight,
+                                      tuning, PassStyle(cfg, pass), hostMvX, hostMvY, passReset)
+                         ? NVSDK_NGX_Result_Success
+                         : NVSDK_NGX_Result_Fail;
+            if (result != NVSDK_NGX_Result_Success)
+                break;
+            if (pass > 0)
+                g_nr.passNeedsReset[pass] = false;
+            finalAnswer = passOutput;
+            MakeModelReadable(finalAnswer);
+            superiorCompleted = pass + 1u;
+            goto nativePassDone;
+        }
+        {
         const bool vitEveryFrame = reusePlan.active || cachePlan.runs;
         const unsigned copySets =
             DlssNrVitReuse::CopySets(State::Instance().api == Vulkan, cfg.DlssNrVitReuseCopyFp8.value_or_default());
@@ -6264,6 +6398,8 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         finalAnswer = passOutput;
         MakeModelReadable(finalAnswer);
         superiorCompleted = pass + 1u;
+        }
+    nativePassDone:
         // Frequency shaping between passes needs no private DLSS: No DLSS shapes like CNN and Transformer do.
         // (Not while supersampling under SuperiorAtNative: its generation works at native, the passes above it.)
         if (superiorGeneration && !superiorSupersample &&

@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "NvApiHooks.h"
 #include <dlssnr/DlssNrNative.h>
+#include <dlssnr/NrNvfp4.h>
 #include <NvApiDriverSettings.h>
 
 #include "State.h"
@@ -390,6 +391,7 @@ void NvApiHooks::Hook(HMODULE nvapiModule)
     if (o_NvAPI_QueryInterface != nullptr)
     {
         LOG_INFO("NvAPI_QueryInterface found, hooking!");
+        DlssNr::Nvfp4::SetLog([](const char* line) { LOG_INFO("DLSS-NR native model: {}", line ? line : ""); });
 
         constexpr bool leanMode = true;
         if (fakenvapi::isUsingAsMainNvapi())
@@ -405,6 +407,11 @@ void NvApiHooks::Hook(HMODULE nvapiModule)
         {
             LOG_ERROR("Failed to hook NvAPI_QueryInterface: {:X}", detourResult);
             o_NvAPI_QueryInterface = nullptr;
+        }
+        else
+        {
+            // wilsjo2's INT8 / FP8 / NVFP4 pass host launches its kernels through the driver's own entry
+            DlssNr::Nvfp4::SetDriverQuery((void*) o_NvAPI_QueryInterface);
         }
     }
 }
