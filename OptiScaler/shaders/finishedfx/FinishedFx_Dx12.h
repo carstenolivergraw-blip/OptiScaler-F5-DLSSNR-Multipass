@@ -6,7 +6,7 @@
 #include <shaders/Shader_Dx12Utils.h>
 #include <shaders/Shader_Dx12.h>
 
-#define FINISHEDFX_NUM_OF_HEAPS 12
+#define FINISHEDFX_NUM_OF_HEAPS 64 // about 10 a frame: several frames in flight must never share one
 
 // Realism effects on NR's finished picture (DlssNr_Late.inl): a HUD mask learned from the picture itself, aerial
 // perspective (haze by distance), night vision (colour fades in the dark), halation (glow around bright lights) and a

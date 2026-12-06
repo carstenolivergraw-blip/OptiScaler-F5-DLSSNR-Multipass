@@ -7,7 +7,7 @@
 #include <shaders/Shader_Dx12Utils.h>
 #include <shaders/Shader_Dx12.h>
 
-#define FAKEHDR_NUM_OF_HEAPS 3
+#define FAKEHDR_NUM_OF_HEAPS 12
 
 class FakeHdr_Dx12 : public Shader_Dx12
 {

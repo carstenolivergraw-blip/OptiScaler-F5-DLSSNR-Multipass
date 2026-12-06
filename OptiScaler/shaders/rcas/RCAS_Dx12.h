@@ -6,7 +6,7 @@
 #include <shaders/Shader_Dx12Utils.h>
 #include <shaders/Shader_Dx12.h>
 
-#define RCAS_NUM_OF_HEAPS 18
+#define RCAS_NUM_OF_HEAPS 48
 
 class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
 {
