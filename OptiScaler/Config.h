@@ -488,6 +488,22 @@ class Config
     CustomOptional<bool> DlssNrPerception { false };
     CustomOptional<float> DlssNrPerceptionStrength { 0.5f };
     CustomOptional<bool> DlssNrColourPerceptual { true };
+    // More of the eye: colour adaptation, sky glare, soft edges, light through skin, indoor mode; sharpening by
+    // distance and motion; a key that turns all of the look off and on
+    CustomOptional<bool> DlssNrColourAdapt { false };
+    CustomOptional<float> DlssNrColourAdaptStrength { 0.5f };
+    CustomOptional<bool> DlssNrSkyGlare { false };
+    CustomOptional<float> DlssNrSkyGlareStrength { 0.4f };
+    CustomOptional<bool> DlssNrSoftEdges { false };
+    CustomOptional<float> DlssNrSoftEdgesStrength { 0.3f };
+    CustomOptional<bool> DlssNrSharpByDistance { false };
+    CustomOptional<bool> DlssNrSharpByMotion { false };
+    CustomOptional<float> DlssNrSharpAdaptStrength { 0.5f };
+    CustomOptional<bool> DlssNrSkinLight { false };
+    CustomOptional<float> DlssNrSkinLightStrength { 0.5f };
+    CustomOptional<bool> DlssNrIndoorMode { false };
+    CustomOptional<float> DlssNrIndoorStrength { 0.6f };
+    CustomOptional<int> DlssNrLookToggleKey { UnboundKey };
     CustomOptional<std::string> DlssNrTvProfile { "3 TV" };
     CustomOptional<std::string> DlssNrTvNormalProfile { "7 Perfekt" };
     CustomOptional<uint32_t> DlssNrTvMinWidth { 2560 };

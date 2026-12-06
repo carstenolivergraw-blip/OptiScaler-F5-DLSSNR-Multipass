@@ -25,6 +25,7 @@ class FinishedFx_Dx12 : public Shader_Dx12
     ID3D12PipelineState* _stable = nullptr;
     ID3D12PipelineState* _eyeMeasure = nullptr;
     ID3D12PipelineState* _finish = nullptr;
+    ID3D12PipelineState* _sharpAdapt = nullptr;
     ID3D12PipelineState* _realism = nullptr;
     ID3D12PipelineState* _sunFind = nullptr;
     ID3D12PipelineState* _light = nullptr;
@@ -66,14 +67,16 @@ class FinishedFx_Dx12 : public Shader_Dx12
         float halationStrength = 0.25f, halationThreshold = 0.8f;
         bool vignette = false;
         float vignetteStrength = 0.15f;
+        float indoorStrength = 0.0f; // with the scene measure: less haze indoors
         bool depthInverted = true;
         bool isHdr = false;
         bool haveMask = false;
         unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0;
     };
     // Depth may be null (no haze then); Mask may be null (no HUD protection then).
+    // Measure (the scene measure, 4x1, UNORDERED_ACCESS; may be null) lets the haze thin out indoors.
     bool Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth, ID3D12Resource* mask,
-                 ID3D12Resource* out, const RealismSettings& s);
+                 ID3D12Resource* out, const RealismSettings& s, ID3D12Resource* measure = nullptr);
 
     struct LightSettings
     {
@@ -129,16 +132,44 @@ class FinishedFx_Dx12 : public Shader_Dx12
         float autoContrastStrength = 0.5f;
         bool perception = false;
         float perceptionStrength = 0.5f;
+        bool colourAdapt = false;
+        float colourAdaptStrength = 0.5f;
+        bool skyGlare = false;
+        float skyGlareStrength = 0.4f;
+        bool softEdges = false;
+        float softEdgesStrength = 0.3f;
+        bool skinLight = false;
+        float skinLightStrength = 0.5f;
+        bool indoor = false;
+        float indoorStrength = 0.6f;
+        bool depthInverted = true;
+        unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0;
         bool eyeReset = false; // the scene measure starts over
         float mvScaleX = 1.0f, mvScaleY = 1.0f;
         unsigned motionX = 0, motionY = 0, motionW = 0, motionH = 0;
         bool isHdr = false;
         bool haveMask = false;
     };
-    // Motion blur, auto contrast, perception and eye adaptation. Adapt: 2x1 R32G32B32A32_FLOAT in UNORDERED_ACCESS,
-    // kept between frames (the scene measure); it ends in UNORDERED_ACCESS again. False when none can run.
+    // Motion blur, soft edges, light through skin, sky glare, auto contrast, perception, colour and eye adaptation.
+    // Adapt: 4x1 R32G32B32A32_FLOAT in UNORDERED_ACCESS, kept between frames (the scene measure); it ends in
+    // UNORDERED_ACCESS again. Depth (may be null) is for the sky and indoors. False when none can run.
     bool Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* motion, ID3D12Resource* mask,
-                ID3D12Resource* adapt, ID3D12Resource* out, const FinishSettings& s);
+                ID3D12Resource* adapt, ID3D12Resource* out, const FinishSettings& s, ID3D12Resource* depth = nullptr);
+
+    struct SharpSettings
+    {
+        bool byDistance = false, byMotion = false;
+        float strength = 0.5f;
+        float mvScaleX = 1.0f, mvScaleY = 1.0f;
+        unsigned motionX = 0, motionY = 0, motionW = 0, motionH = 0;
+        unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0;
+        bool depthInverted = true;
+        bool isHdr = false;
+        bool haveMask = false;
+    };
+    // Sharpening by distance (near sharper) and by motion (still sharper). False when neither can run.
+    bool SharpAdapt(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth, ID3D12Resource* motion,
+                    ID3D12Resource* mask, ID3D12Resource* out, const SharpSettings& s);
 
     FinishedFx_Dx12(std::string InName, ID3D12Device* InDevice);
     ~FinishedFx_Dx12();

@@ -160,9 +160,13 @@ void RequestCompareShot();
 // False until the first measurement.
 enum class FinishedStep : int
 {
-    Nr = 0, Copies, Colour, Sharpen, FakeHdr, Hud, LightHalf, Light, Stable, Dof, Realism, Finish, Cloud, Deband, Grain,
+    Nr = 0, Copies, Colour, Sharpen, FakeHdr, Hud, LightHalf, Light, Stable, SharpAdapt, Dof, Realism, Finish, Cloud,
+    Deband, Grain,
 };
-inline constexpr int kFinishedStepCount = 15;
+inline constexpr int kFinishedStepCount = 16;
+// The look key: every step after NR off (to compare) and on again
+void ToggleLookBypass();
+bool LookBypassed();
 bool FinishedStepCosts(float* ms, bool* running, int count);
 // The finished picture's size as last seen (0 before the first), for the TV profile.
 void FinishedPictureSize(unsigned& width, unsigned& height);

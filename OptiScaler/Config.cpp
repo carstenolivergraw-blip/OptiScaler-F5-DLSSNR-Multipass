@@ -1421,6 +1421,20 @@ void Config::ReadDlssNr()
     DlssNrPerception.set_from_config(readBool("DlssNr", "Perception"));
     DlssNrPerceptionStrength.set_from_config(readFloat("DlssNr", "PerceptionStrength"));
     DlssNrColourPerceptual.set_from_config(readBool("DlssNr", "ColourPerceptual"));
+    DlssNrColourAdapt.set_from_config(readBool("DlssNr", "ColourAdapt"));
+    DlssNrColourAdaptStrength.set_from_config(readFloat("DlssNr", "ColourAdaptStrength"));
+    DlssNrSkyGlare.set_from_config(readBool("DlssNr", "SkyGlare"));
+    DlssNrSkyGlareStrength.set_from_config(readFloat("DlssNr", "SkyGlareStrength"));
+    DlssNrSoftEdges.set_from_config(readBool("DlssNr", "SoftEdges"));
+    DlssNrSoftEdgesStrength.set_from_config(readFloat("DlssNr", "SoftEdgesStrength"));
+    DlssNrSharpByDistance.set_from_config(readBool("DlssNr", "SharpByDistance"));
+    DlssNrSharpByMotion.set_from_config(readBool("DlssNr", "SharpByMotion"));
+    DlssNrSharpAdaptStrength.set_from_config(readFloat("DlssNr", "SharpAdaptStrength"));
+    DlssNrSkinLight.set_from_config(readBool("DlssNr", "SkinLight"));
+    DlssNrSkinLightStrength.set_from_config(readFloat("DlssNr", "SkinLightStrength"));
+    DlssNrIndoorMode.set_from_config(readBool("DlssNr", "IndoorMode"));
+    DlssNrIndoorStrength.set_from_config(readFloat("DlssNr", "IndoorStrength"));
+    DlssNrLookToggleKey.set_from_config(readInt("DlssNr", "LookToggleKey"));
     DlssNrTvProfile.set_from_config(readString("DlssNr", "TvProfile"));
     DlssNrTvNormalProfile.set_from_config(readString("DlssNr", "TvNormalProfile"));
     DlssNrTvMinWidth.set_from_config(readUInt("DlssNr", "TvMinWidth"));
@@ -1820,6 +1834,23 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "Perception", GetBoolValue(c.DlssNrPerception.value_for_config()).c_str());
         out.SetValue("DlssNr", "PerceptionStrength", GetFloatValue(c.DlssNrPerceptionStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "ColourPerceptual", GetBoolValue(c.DlssNrColourPerceptual.value_for_config()).c_str());
+        out.SetValue("DlssNr", "ColourAdapt", GetBoolValue(c.DlssNrColourAdapt.value_for_config()).c_str());
+        out.SetValue("DlssNr", "ColourAdaptStrength", GetFloatValue(c.DlssNrColourAdaptStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SkyGlare", GetBoolValue(c.DlssNrSkyGlare.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SkyGlareStrength", GetFloatValue(c.DlssNrSkyGlareStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SoftEdges", GetBoolValue(c.DlssNrSoftEdges.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SoftEdgesStrength", GetFloatValue(c.DlssNrSoftEdgesStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SharpByDistance", GetBoolValue(c.DlssNrSharpByDistance.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SharpByMotion", GetBoolValue(c.DlssNrSharpByMotion.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SharpAdaptStrength", GetFloatValue(c.DlssNrSharpAdaptStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SkinLight", GetBoolValue(c.DlssNrSkinLight.value_for_config()).c_str());
+        out.SetValue("DlssNr", "SkinLightStrength", GetFloatValue(c.DlssNrSkinLightStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "IndoorMode", GetBoolValue(c.DlssNrIndoorMode.value_for_config()).c_str());
+        out.SetValue("DlssNr", "IndoorStrength", GetFloatValue(c.DlssNrIndoorStrength.value_for_config()).c_str());
+        {
+            auto lookKey = c.DlssNrLookToggleKey.value_for_config();
+            out.SetValue("DlssNr", "LookToggleKey", GetIntValue(lookKey, lookKey > 0).c_str());
+        }
         out.SetValue("DlssNr", "TvProfile", c.DlssNrTvProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "TvNormalProfile", c.DlssNrTvNormalProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "TvMinWidth", GetIntValue(c.DlssNrTvMinWidth.value_for_config()).c_str());

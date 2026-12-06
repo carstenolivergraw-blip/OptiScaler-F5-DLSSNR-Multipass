@@ -139,7 +139,14 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         if (w > 1e-7)
         {
             const float k = exp2(lerp(-19.0, -11.0, saturate(A2)));
-            const float haze = (1.0 - exp(-k / w)) * saturate(A1);
+            float haze = (1.0 - exp(-k / w)) * saturate(A1);
+            // Indoors (the scene measure, Flags 256) there is little air between you and the wall
+            if ((Flags & 256u) != 0 && A3 > 0.0)
+            {
+                const float4 sky = T3.Load(int3(3, 0, 0));
+                if (sky.w > 0.5 && isfinite(sky.z))
+                    haze *= 1.0 - saturate(sky.z) * saturate(A3);
+            }
             float3 sky = 0.0;
             [unroll] for (int i = 0; i < 8; ++i)
                 sky += Disp(T0.Load(int3(int((i + 0.5) / 8.0 * W), int(H * 0.12), 0)).rgb);
@@ -500,11 +507,18 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 }
 )";
 
-// The scene, measured: T0 colour; U0 (2x1). Texel 0, the eye: adapted log2 brightness, the gain now, the brightness
-// now, valid. Texel 1, the tones: the 2% darkest, the 2% brightest and the middle (luma), valid; eased over a second
-// or two. A0 eye strength, A1 eye speed; Flags 4 starts over.
+// The scene, measured: T0 colour, T1 depth (Flags 128; Reg its region, Flags 2 inverted); U0 (4x1). Texel 0, the eye:
+// adapted log2 brightness, the gain now, the brightness now, valid. Texel 1, the tones: the 2% darkest, the 2%
+// brightest and the middle (luma), valid; eased over a second or two. Texel 2: the scene's average colour (linear),
+// eased over a few seconds. Texel 3: sky share, sky brightness, indoors (0..1, eased), valid.
+// A0 eye strength, A1 eye speed; Flags 4 starts over.
 const char* kEyeMeasure = R"(
 RWTexture2D<float4> Adapt : register(u0);
+float DepthNear(float2 uv)
+{
+    const float d = T1.Load(int3(Reg(uv), 0)).x;
+    return (Flags & 2u) != 0 ? d : 1.0 - d;
+}
 [numthreads(1, 1, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
@@ -513,17 +527,27 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         hist[i] = 0.0;
     float acc = 0.0;
     float n = 0.0;
+    float3 colour = 0.0;
+    float skyN = 0.0, skyL = 0.0;
+    const bool haveDepth = (Flags & 128u) != 0;
     [loop] for (int y = 0; y < 18; ++y)
     {
         [loop] for (int x = 0; x < 32; ++x)
         {
             const float2 uv = (float2(x, y) + 0.5) / float2(32.0, 18.0);
-            const float l = Luma(Disp(T0.Load(int3(int(uv.x * W), int(uv.y * H), 0)).rgb));
+            const float3 c = Disp(T0.Load(int3(int(uv.x * W), int(uv.y * H), 0)).rgb);
+            const float l = Luma(c);
             const float2 q = uv - 0.5;
             const float w = 1.0 + 1.5 * saturate(1.0 - dot(q, q) * 4.0); // the middle counts more, as for the eye
             acc += log2(max(l, 1e-3)) * w;
+            colour += pow(c, 2.2) * w;
             n += w;
             hist[min(int(saturate(l) * 32.0), 31)] += 1.0;
+            if (haveDepth && DepthNear(uv) < 1e-6)
+            {
+                skyN += 1.0;
+                skyL += l;
+            }
         }
     }
     const float now = acc / n;
@@ -550,13 +574,39 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float4 pt = Adapt[uint2(1, 0)];
     const bool tok = pt.w > 0.5 && all(isfinite(pt)) && !start;
     Adapt[uint2(1, 0)] = tok ? float4(lerp(pt.xyz, float3(lo, hi, md), 0.03), 1.0) : float4(lo, hi, md, 1.0);
+
+    const float3 avg = colour / n;
+    const float4 pc = Adapt[uint2(2, 0)];
+    const bool cok = pc.w > 0.5 && all(isfinite(pc)) && !start;
+    Adapt[uint2(2, 0)] = cok ? float4(lerp(pc.rgb, avg, 0.01), 1.0) : float4(avg, 1.0);
+
+    // Indoors: no sky in view and dimmer light (a cave, a house); without depth: never
+    const float skyShare = skyN / total;
+    const float skyLuma = skyN > 0.0 ? skyL / skyN : 0.0;
+    const float indoors = haveDepth ? (1.0 - smoothstep(0.01, 0.06, skyShare)) *
+                                          lerp(0.6, 1.0, 1.0 - smoothstep(-3.0, -1.0, adapted)) : 0.0;
+    const float4 ps = Adapt[uint2(3, 0)];
+    const bool sok = ps.w > 0.5 && all(isfinite(ps)) && !start;
+    Adapt[uint2(3, 0)] = sok ? float4(lerp(ps.xyz, float3(skyShare, skyLuma, indoors), float3(0.05, 0.05, 0.02)), 1.0)
+                             : float4(skyShare, skyLuma, indoors, 1.0);
 }
 )";
 
-// T0 colour, T1 motion vectors (A0, A1 their scale; Reg their region), T2 HUD mask (Flags 8), T3 the scene (2x1).
-// A2 motion blur strength (0 off); Flags 16 eye adaptation, 32 auto contrast (B0 strength), 64 perception (B1).
+// T0 colour, T1 motion vectors (A0, A1 their scale; Reg their region), T2 HUD mask (Flags 8), T3 the scene (4x1).
+// A2 motion blur, A3 soft edges; Flags 16 eye adaptation, 32 auto contrast (B0 strength), 64 perception (B1);
+// B2 colour adaptation, B3 sky glare, C0 light through skin, C1 indoor mode (0 = off each).
 const char* kFinish = R"(
 RWTexture2D<float4> Dst : register(u0);
+float SkinWeight(float3 d)
+{
+    const float y = dot(d, float3(0.299, 0.587, 0.114));
+    const float cb = (d.b - y) * 0.564;
+    const float cr = (d.r - y) * 0.713;
+    const float inCr = smoothstep(0.02, 0.05, cr) * (1.0 - smoothstep(0.16, 0.2, cr));
+    const float inCb = smoothstep(-0.16, -0.12, cb) * (1.0 - smoothstep(-0.01, 0.02, cb));
+    const float lit = smoothstep(0.12, 0.2, y) * (1.0 - smoothstep(0.92, 0.98, y));
+    return inCr * inCb * lit;
+}
 [numthreads(16, 16, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
@@ -585,6 +635,56 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             }
             d = acc / 9.0;
         }
+    }
+
+    // Soft edges: the eye sees sharply only in the middle; toward the corners a very light softness
+    if (A3 > 0.0)
+    {
+        const float2 q = (uv - 0.5) * float2(float(W) / float(H), 1.0);
+        const float r = length(q) / length(float2(0.5 * float(W) / float(H), 0.5));
+        const float w = smoothstep(0.45, 1.0, r) * saturate(A3);
+        if (w > 0.001)
+        {
+            const float rad = (1.0 + 2.5 * r) * H / 1080.0;
+            float3 soft = d;
+            [unroll] for (int i = 0; i < 6; ++i)
+            {
+                const float a = i * 1.0471976;
+                const int2 p = clamp(int2(float2(id.xy) + float2(cos(a), sin(a)) * rad), int2(0, 0), int2(W - 1, H - 1));
+                soft += Disp(T0.Load(int3(p, 0)).rgb);
+            }
+            d = lerp(d, soft / 7.0, w * 0.7);
+        }
+    }
+
+    // What lies around this pixel, far out: for the glare of a bright sky and light coming through skin
+    float around = 0.0;
+    if (B3 > 0.0 || C0 > 0.0)
+    {
+        const float rad = 0.08 * H;
+        [unroll] for (int i = 0; i < 8; ++i)
+        {
+            const float a = i * 0.7853982 + 0.3;
+            const int2 p = clamp(int2(float2(id.xy) + float2(cos(a), sin(a)) * rad), int2(0, 0), int2(W - 1, H - 1));
+            around += Luma(Disp(T0.Load(int3(p, 0)).rgb));
+        }
+        around /= 8.0;
+    }
+
+    // Light through skin: with bright light behind, ears, nose and fingers glow a little warm red
+    if (C0 > 0.0)
+    {
+        const float skin = SkinWeight(d);
+        const float backlit = saturate((around - Luma(d) - 0.05) * 2.0);
+        d += skin * backlit * float3(0.85, 0.32, 0.18) * saturate(C0) * 0.35;
+    }
+
+    // Glare of a bright sky: light scattering in the eye lays a thin veil over what stands against it
+    if (B3 > 0.0)
+    {
+        const float4 sky = T3.Load(int3(3, 0, 0));
+        const float veil = saturate((around - 0.7) / 0.3) * saturate(sky.y) * saturate(B3) * 0.22;
+        d += (1.0 - d) * veil * float3(1.0, 0.98, 0.95);
     }
 
     // Auto contrast: greyed blacks are taken back, a dull picture without real whites is stretched a little, the
@@ -622,16 +722,73 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         d = pow(saturate(FromOklab(lab)), 1.0 / 2.2);
     }
 
-    // Eye adaptation: the gain worked out from how far the light moved from what the eye is set for
+    // Colour adaptation: under torchlight or moonlight the eye takes out part of the light's colour after a while
+    if (B2 > 0.0)
+    {
+        const float4 avg = T3.Load(int3(2, 0, 0));
+        if (avg.w > 0.5 && all(isfinite(avg)) && Luma(avg.rgb) > 1e-4)
+        {
+            const float3 gain = clamp(Luma(avg.rgb) / max(avg.rgb, 1e-4), 0.8, 1.25);
+            const float3 lin = pow(saturate(d), 2.2) * lerp(1.0, gain, saturate(B2) * 0.5);
+            d = pow(saturate(lin), 1.0 / 2.2);
+        }
+    }
+
+    // Eye adaptation: the gain worked out from how far the light moved from what the eye is set for; indoors stronger
     if ((Flags & 16u) != 0)
     {
-        const float g = T3.Load(int3(0, 0, 0)).y;
+        const float indoors = C1 > 0.0 ? T3.Load(int3(3, 0, 0)).z * saturate(C1) : 0.0;
+        const float g = pow(max(T3.Load(int3(0, 0, 0)).y, 1e-3), 1.0 + indoors);
         if (isfinite(g) && g > 0.0)
             d = d * g / (1.0 + (g - 1.0) * d);
     }
 
     d = lerp(saturate(d), original, keep);
     Dst[id.xy] = float4(FromDisp(d), c4.a);
+}
+)";
+
+// Sharpening by distance and motion. T0 colour, T1 depth (Reg its region, Flags 2 inverted), T2 motion vectors
+// (A0, A1 their scale; C0..C3 their region), T3 HUD mask (Flags 8). A2 strength, A3 by distance (1), B0 by motion (1).
+const char* kSharpAdapt = R"(
+RWTexture2D<float4> Dst : register(u0);
+float DepthNear(float2 uv)
+{
+    const float d = T1.Load(int3(Reg(uv), 0)).x;
+    return (Flags & 2u) != 0 ? d : 1.0 - d;
+}
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H) return;
+    const float4 c4 = T0.Load(int3(id.xy, 0));
+    const float2 uv = (float2(id.xy) + 0.5) / float2(W, H);
+    const float3 c = Disp(c4.rgb);
+    float3 blur = 0.0;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        const int2 o = i == 0 ? int2(1, 0) : i == 1 ? int2(-1, 0) : i == 2 ? int2(0, 1) : int2(0, -1);
+        blur += Disp(T0.Load(int3(clamp(int2(id.xy) + o, int2(0, 0), int2(W - 1, H - 1)), 0)).rgb);
+    }
+    blur *= 0.25;
+    float amount = saturate(A2) * 0.6;
+    // Near things sharper, the distance softer (the sky not at all)
+    if (A3 > 0.5)
+    {
+        const float wc = DepthNear(uv);
+        amount *= wc < 1e-6 ? 0.0 : lerp(0.4, 1.3, saturate(sqrt(wc) * 4.0));
+    }
+    // Standing still: more detail; moving: less, so nothing shimmers
+    if (B0 > 0.5)
+    {
+        const uint2 mp = uint2(C0, C1) + min(uint2(uv * float2(C2, C3)), uint2(C2 - 1.0, C3 - 1.0));
+        const float motion = length(T2.Load(int3(mp, 0)).xy * float2(A0, A1));
+        amount *= lerp(1.25, 0.5, saturate(motion / 4.0));
+    }
+    float3 o = c + clamp(c - blur, -0.08, 0.08) * amount;
+    if ((Flags & 8u) != 0)
+        o = lerp(o, c, HudWeight(id.xy, T3));
+    Dst[id.xy] = float4(FromDisp(saturate(o)), c4.a);
 }
 )";
 
@@ -701,6 +858,7 @@ FinishedFx_Dx12::~FinishedFx_Dx12()
     DeferredRelease::Release(_stable);
     DeferredRelease::Release(_eyeMeasure);
     DeferredRelease::Release(_finish);
+    DeferredRelease::Release(_sharpAdapt);
     DeferredRelease::Release(_realism);
     DeferredRelease::Release(_sunFind);
     DeferredRelease::Release(_light);
@@ -714,7 +872,7 @@ bool FinishedFx_Dx12::Ensure()
     if (!_init || _device == nullptr || _failed)
         return false;
     if (_hudLearn && _hudRestore && _hudRestoreInPlace && _realism && _sunFind && _light && _lightHalf && _deband &&
-        _stable && _eyeMeasure && _finish)
+        _stable && _eyeMeasure && _finish && _sharpAdapt)
         return true;
     const auto make = [&](ID3D12PipelineState** pso, const std::string& body, bool lightParts = false)
     {
@@ -726,7 +884,8 @@ bool FinishedFx_Dx12::Ensure()
     if (!make(&_hudLearn, kHudLearn) || !make(&_hudRestore, kHudRestore) ||
         !make(&_hudRestoreInPlace, kHudRestoreInPlace) || !make(&_realism, kRealism) || !make(&_sunFind, kSunFind) ||
         !make(&_light, kLight, true) || !make(&_lightHalf, kLightHalf, true) || !make(&_deband, kDeband) ||
-        !make(&_stable, kStable) || !make(&_eyeMeasure, kEyeMeasure) || !make(&_finish, kFinish))
+        !make(&_stable, kStable) || !make(&_eyeMeasure, kEyeMeasure) || !make(&_finish, kFinish) ||
+        !make(&_sharpAdapt, kSharpAdapt))
     {
         LOG_ERROR("[{0}] Realism effects: the shaders could not be made", _name);
         _failed = true;
@@ -828,15 +987,17 @@ bool FinishedFx_Dx12::RestoreHudInPlace(ID3D12GraphicsCommandList* cmd, ID3D12Re
 }
 
 bool FinishedFx_Dx12::Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth,
-                              ID3D12Resource* mask, ID3D12Resource* out, const RealismSettings& s)
+                              ID3D12Resource* mask, ID3D12Resource* out, const RealismSettings& s,
+                              ID3D12Resource* measure)
 {
     if (!cmd || !in || !out || !Ensure())
         return false;
+    const bool indoor = measure && s.indoorStrength > 0.0f;
     FrameDescriptorHeap& heap = NextHeap();
     CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
     CreateShaderResourceView(_device, depth ? depth : in, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(2));
-    CreateShaderResourceView(_device, in, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, indoor ? measure : in, heap.GetSrvCPU(3));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const auto desc = out->GetDesc();
     FxConstants c {};
@@ -870,9 +1031,23 @@ bool FinishedFx_Dx12::Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in
     c.C[1] = clamp01(s.halationStrength);
     c.C[2] = std::clamp(std::isfinite(s.halationThreshold) ? s.halationThreshold : 0.8f, 0.3f, 0.98f);
     c.C[3] = s.vignette ? clamp01(s.vignetteStrength) : 0.0f;
+    c.A[3] = indoor ? clamp01(s.indoorStrength) : 0.0f;
+    c.Flags |= indoor ? 256u : 0u;
     if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
         return false;
+    if (indoor)
+    {
+        const auto toRead = CD3DX12_RESOURCE_BARRIER::Transition(measure, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        cmd->ResourceBarrier(1, &toRead);
+    }
     Bind(cmd, _rootSignature, _realism, heap, c.W, c.H);
+    if (indoor)
+    {
+        const auto back = CD3DX12_RESOURCE_BARRIER::Transition(measure, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        cmd->ResourceBarrier(1, &back);
+    }
     return true;
 }
 
@@ -1066,7 +1241,7 @@ bool FinishedFx_Dx12::Stabilize(ID3D12GraphicsCommandList* cmd, ID3D12Resource* 
 
 bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* motion,
                              ID3D12Resource* mask, ID3D12Resource* adapt, ID3D12Resource* out,
-                             const FinishSettings& s)
+                             const FinishSettings& s, ID3D12Resource* depth)
 {
     if (!cmd || !in || !out || !Ensure())
         return false;
@@ -1076,8 +1251,13 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     const bool eye = s.eye && adapt;
     const bool autoContrast = s.autoContrast && adapt;
     const bool perception = s.perception && adapt;
-    const bool measure = eye || autoContrast || perception;
-    if (!blur && !measure)
+    const bool colourAdapt = s.colourAdapt && adapt;
+    const bool glare = s.skyGlare && adapt && depth;
+    const bool indoor = s.indoor && adapt && depth;
+    const bool measure = eye || autoContrast || perception || colourAdapt || glare || indoor;
+    const bool softEdges = s.softEdges;
+    const bool skinLight = s.skinLight;
+    if (!blur && !measure && !softEdges && !skinLight)
         return false;
 
     FxConstants c {};
@@ -1089,18 +1269,33 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     c.A[0] = s.mvScaleX;
     c.A[1] = s.mvScaleY;
     c.A[2] = blur ? clamp01(s.motionBlurStrength) : 0.0f;
+    c.A[3] = softEdges ? clamp01(s.softEdgesStrength) : 0.0f;
     c.B[0] = clamp01(s.autoContrastStrength);
     c.B[1] = clamp01(s.perceptionStrength);
+    c.B[2] = colourAdapt ? clamp01(s.colourAdaptStrength) : 0.0f;
+    c.B[3] = glare ? clamp01(s.skyGlareStrength) : 0.0f;
+    c.C[0] = skinLight ? clamp01(s.skinLightStrength) : 0.0f;
+    c.C[1] = indoor ? clamp01(s.indoorStrength) : 0.0f;
 
     if (measure)
     {
         FxConstants e = c;
-        e.Flags = (s.isHdr ? 1u : 0u) | (s.eyeReset ? 4u : 0u);
+        e.Flags = (s.isHdr ? 1u : 0u) | (s.eyeReset ? 4u : 0u) | (s.depthInverted ? 2u : 0u) | (depth ? 128u : 0u);
+        if (depth)
+        {
+            const auto dd = depth->GetDesc();
+            const bool region = s.depthW > 0 && s.depthH > 0 && s.depthX + s.depthW <= dd.Width &&
+                                s.depthY + s.depthH <= dd.Height;
+            e.RegX = region ? s.depthX : 0;
+            e.RegY = region ? s.depthY : 0;
+            e.RegW = region ? s.depthW : (uint32_t) dd.Width;
+            e.RegH = region ? s.depthH : dd.Height;
+        }
         e.A[0] = clamp01(s.eyeStrength);
         e.A[1] = clamp01(s.eyeSpeed);
         FrameDescriptorHeap& heap = NextHeap();
         CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
-        CreateShaderResourceView(_device, in, heap.GetSrvCPU(1));
+        CreateShaderResourceView(_device, depth ? depth : in, heap.GetSrvCPU(1));
         CreateShaderResourceView(_device, in, heap.GetSrvCPU(2));
         CreateShaderResourceView(_device, in, heap.GetSrvCPU(3));
         CreateUnorderedAccessView(_device, adapt, heap.GetUavCPU(0), 0);
@@ -1133,4 +1328,64 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
         cmd->ResourceBarrier(1, &back);
     }
     return ok;
+}
+
+bool FinishedFx_Dx12::SharpAdapt(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth,
+                                 ID3D12Resource* motion, ID3D12Resource* mask, ID3D12Resource* out,
+                                 const SharpSettings& s)
+{
+    const bool byDistance = s.byDistance && depth;
+    const bool byMotion = s.byMotion && motion;
+    if (!cmd || !in || !out || (!byDistance && !byMotion) || !Ensure())
+        return false;
+    FrameDescriptorHeap& heap = NextHeap();
+    CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, byDistance ? depth : in, heap.GetSrvCPU(1));
+    CreateShaderResourceView(_device, byMotion ? motion : in, heap.GetSrvCPU(2));
+    CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(3));
+    CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
+    const auto desc = out->GetDesc();
+    FxConstants c {};
+    c.W = (uint32_t) desc.Width;
+    c.H = desc.Height;
+    c.Flags = (s.isHdr ? 1u : 0u) | (s.depthInverted ? 2u : 0u) | ((s.haveMask && mask) ? 8u : 0u);
+    if (byDistance)
+    {
+        const auto dd = depth->GetDesc();
+        const bool region = s.depthW > 0 && s.depthH > 0 && s.depthX + s.depthW <= dd.Width &&
+                            s.depthY + s.depthH <= dd.Height;
+        c.RegX = region ? s.depthX : 0;
+        c.RegY = region ? s.depthY : 0;
+        c.RegW = region ? s.depthW : (uint32_t) dd.Width;
+        c.RegH = region ? s.depthH : dd.Height;
+    }
+    else
+    {
+        c.RegW = c.W;
+        c.RegH = c.H;
+    }
+    if (byMotion)
+    {
+        FxConstants m = c;
+        MotionRegion(m, motion, s.motionX, s.motionY, s.motionW, s.motionH);
+        c.C[0] = (float) m.RegX;
+        c.C[1] = (float) m.RegY;
+        c.C[2] = (float) m.RegW;
+        c.C[3] = (float) m.RegH;
+    }
+    else
+    {
+        c.C[2] = 1.0f;
+        c.C[3] = 1.0f;
+    }
+    auto clamp01 = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
+    c.A[0] = s.mvScaleX;
+    c.A[1] = s.mvScaleY;
+    c.A[2] = clamp01(s.strength);
+    c.A[3] = byDistance ? 1.0f : 0.0f;
+    c.B[0] = byMotion ? 1.0f : 0.0f;
+    if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
+        return false;
+    Bind(cmd, _rootSignature, _sharpAdapt, heap, c.W, c.H);
+    return true;
 }

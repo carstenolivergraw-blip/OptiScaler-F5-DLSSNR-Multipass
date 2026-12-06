@@ -259,6 +259,7 @@ static bool inputDlssNr = false;
 static bool inputNrProfile = false;
 static bool inputNrProfileBack = false;
 static bool inputNrCompareShot = false;
+static bool inputLookToggle = false;
 static bool inputHdrCompare = false;
 static bool capturingKey = false;
 
@@ -405,6 +406,8 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
                       "NR profile back key pressed, will be loading the previous profile");
         CheckShortcut(config->DlssNrCompareShotKey.value_or_default(), inputNrCompareShot,
                       "NR comparison screenshot key pressed");
+        CheckShortcut(config->DlssNrLookToggleKey.value_or_default(), inputLookToggle,
+                      "My look key pressed, will be turning the look off or on");
         CheckShortcut(config->HdrCompareKey.value_or_default(), inputHdrCompare,
                       "HDR compare key pressed, will be flipping Convert");
     }
@@ -2014,6 +2017,15 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
         {
             inputNrCompareShot = false;
             DlssNr::RequestCompareShot();
+        }
+        if (inputLookToggle)
+        {
+            inputLookToggle = false;
+            DlssNr::ToggleLookBypass();
+            ImGuiToast toast { ImGuiToastType::Info, 1500 };
+            toast.setTitle("My look");
+            toast.setContent("%s", DlssNr::LookBypassed() ? "Off (DLSS 5 only)" : "On");
+            ImGui::InsertNotification(toast);
         }
         if (const std::string shot = DlssNr::TakeCompareShotMessage(); !shot.empty())
         {
@@ -9968,6 +9980,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         static auto nrProfile = Keybind("Next NR profile", 16);
         static auto nrProfileBack = Keybind("Previous NR profile", 17);
         static auto nrCompareShot = Keybind("NR comparison screenshot", 18);
+        static auto lookToggle = Keybind("My look on / off", 19);
 
         menu.Render(config->ShortcutKey);
         fpsOverlay.Render(config->FpsShortcutKey);
@@ -9978,6 +9991,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         nrProfile.Render(config->DlssNrProfileKey);
         nrProfileBack.Render(config->DlssNrProfileBackKey);
         nrCompareShot.Render(config->DlssNrCompareShotKey);
+        lookToggle.Render(config->DlssNrLookToggleKey);
     }
 }
 

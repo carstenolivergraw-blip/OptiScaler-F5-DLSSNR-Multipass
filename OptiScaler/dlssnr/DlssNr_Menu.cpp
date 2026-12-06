@@ -18,6 +18,8 @@
 
 #include <Config.h>
 #include <SimpleIni.h>
+#include <initializer_list>
+#include <cstdlib>
 #include <State.h>
 #include <Util.h>
 #include <menu/menu_common.h>
@@ -6746,6 +6748,88 @@ void RenderF5LutCard(Config* config, float menuResScale)
 
 }
 
+// Subtle / Normal / Strong for one page: sets the strengths of that page's effects at once (their switches stay)
+struct LevelItem
+{
+    CustomOptional<float>* value;
+    float subtle, normal, strong;
+};
+static void LevelButtons(const char* id, std::initializer_list<LevelItem> items)
+{
+    ImGui::TextDisabled("Strength of this page:");
+    const char* names[] = { "Subtle", "Normal", "Strong" };
+    for (int level = 0; level < 3; ++level)
+    {
+        ImGui::SameLine();
+        ImGui::PushID(id);
+        if (ImGui::SmallButton(names[level]))
+            for (const LevelItem& item : items)
+                *item.value = level == 0 ? item.subtle : level == 1 ? item.normal : item.strong;
+        ImGui::PopID();
+    }
+    ImGui::Spacing();
+}
+
+// The backup point: every switch and strength of the own pages, kept in OptiScaler\\MyLookBackup.ini
+struct LookBool { const char* name; CustomOptional<bool> Config::*field; };
+struct LookFloat { const char* name; CustomOptional<float> Config::*field; };
+#define LOOK_B(k) { #k, &Config::DlssNr##k }
+static const LookBool kLookBools[] = {
+    LOOK_B(AmbientOcclusion), LOOK_B(IndirectLight), LOOK_B(GodRays), LOOK_B(EyeAdapt), LOOK_B(SkyGlare),
+    LOOK_B(SkinLight), LOOK_B(AutoContrast), LOOK_B(Perception), LOOK_B(ColourAdapt), LOOK_B(ColourPerceptual),
+    LOOK_B(Haze), LOOK_B(NightVision), LOOK_B(Halation), LOOK_B(Vignette), LOOK_B(MotionBlur), LOOK_B(SoftEdges),
+    LOOK_B(Clarity), LOOK_B(ClarityFiguresOnly), LOOK_B(Deband), LOOK_B(Shimmer), LOOK_B(SpecularCalm),
+    LOOK_B(SharpByDistance), LOOK_B(SharpByMotion), LOOK_B(SharpenSkinOnly), LOOK_B(HudProtect), LOOK_B(IndoorMode),
+    LOOK_B(LightHalfRes), LOOK_B(MergePasses) };
+static const LookFloat kLookFloats[] = {
+    LOOK_B(AoStrength), LOOK_B(AoRadius), LOOK_B(IndirectStrength), LOOK_B(GodRaysStrength), LOOK_B(GodRaysLength),
+    LOOK_B(EyeAdaptStrength), LOOK_B(EyeAdaptSpeed), LOOK_B(SkyGlareStrength), LOOK_B(SkinLightStrength),
+    LOOK_B(AutoContrastStrength), LOOK_B(PerceptionStrength), LOOK_B(ColourAdaptStrength), LOOK_B(HazeStrength),
+    LOOK_B(HazeDistance), LOOK_B(NightStrength), LOOK_B(NightLevel), LOOK_B(HalationStrength),
+    LOOK_B(HalationThreshold), LOOK_B(VignetteStrength), LOOK_B(MotionBlurStrength), LOOK_B(SoftEdgesStrength),
+    LOOK_B(ClarityStrength), LOOK_B(DebandStrength), LOOK_B(DebandRadius), LOOK_B(ShimmerStrength),
+    LOOK_B(SpecularStrength), LOOK_B(SharpAdaptStrength), LOOK_B(SharpenSkinAmount), LOOK_B(SharpenOtherAmount),
+    LOOK_B(IndoorStrength), LOOK_B(DofGameplayStrength), LOOK_B(DofStrength), LOOK_B(FilmGrain),
+    LOOK_B(ColourGreenSat), LOOK_B(ColourGreenBright), LOOK_B(ColourSandSat), LOOK_B(ColourSandBright),
+    LOOK_B(ColourSkySat), LOOK_B(ColourSkyBright), LOOK_B(ColourSkinSat), LOOK_B(ColourSkinBright) };
+#undef LOOK_B
+
+static std::filesystem::path LookBackupPath()
+{
+    return std::filesystem::path(Config::Instance()->MainDllPath.value_or(Util::DllPath().parent_path().wstring())) /
+           L"MyLookBackup.ini";
+}
+
+static std::string SaveLookBackup(Config* config)
+{
+    CSimpleIniA file;
+    for (const LookBool& b : kLookBools)
+        file.SetValue("MyLook", b.name, (config->*b.field).value_or_default() ? "true" : "false");
+    for (const LookFloat& f : kLookFloats)
+        file.SetValue("MyLook", f.name, std::to_string((config->*f.field).value_or_default()).c_str());
+    return file.SaveFile(LookBackupPath().c_str()) == SI_OK ? "Saved. The backup point is this look now."
+                                                            : "Could not write MyLookBackup.ini.";
+}
+
+static std::string LoadLookBackup(Config* config)
+{
+    CSimpleIniA file;
+    if (file.LoadFile(LookBackupPath().c_str()) != SI_OK)
+        return "No backup point saved yet.";
+    for (const LookBool& b : kLookBools)
+        if (const char* v = file.GetValue("MyLook", b.name, nullptr))
+            config->*b.field = std::string(v) == "true";
+    for (const LookFloat& f : kLookFloats)
+        if (const char* v = file.GetValue("MyLook", f.name, nullptr))
+        {
+            char* end = nullptr;
+            const float value = std::strtof(v, &end);
+            if (end != v && std::isfinite(value))
+                config->*f.field = value;
+        }
+    return "Back to the backup point.";
+}
+
 // The build's own pages: 0 Model & Oracle, 1 Light, 2 Colour & tone, 3 Atmosphere, 4 Camera & motion, 5 Detail &
 // sharpness, 6 Profiles & auto, 7 Performance & stream
 void RenderExtrasCard(Config* config, float menuResScale, int part)
@@ -6792,6 +6876,12 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
 
     if (part == 1)
     {
+        LevelButtons("lvl1", { { &config->DlssNrAoStrength, 0.3f, 0.5f, 0.7f },
+                               { &config->DlssNrIndirectStrength, 0.2f, 0.3f, 0.5f },
+                               { &config->DlssNrGodRaysStrength, 0.15f, 0.25f, 0.4f },
+                               { &config->DlssNrEyeAdaptStrength, 0.25f, 0.4f, 0.6f },
+                               { &config->DlssNrSkyGlareStrength, 0.25f, 0.4f, 0.6f },
+                               { &config->DlssNrSkinLightStrength, 0.3f, 0.5f, 0.75f } });
         if (NrCard card("Light##extraslight", menuResScale); card.IsOpen())
         {
             {
@@ -6841,11 +6931,38 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             DeferredSlider("Adaptation strength##extras", &config->DlssNrEyeAdaptStrength, 0.0f, 1.0f, 0.4f);
             DeferredSlider("Adaptation speed##extras", &config->DlssNrEyeAdaptSpeed, 0.0f, 1.0f, 0.3f);
             ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrSkyGlare.value_or_default();
+                if (ImGui::Checkbox("Glare of a bright sky##my", &on))
+                    config->DlssNrSkyGlare = on;
+                HelpMarker("Looking toward a bright sky, what stands in front of it gets a thin milky veil, as light scatters in the eye. Measured from the sky in the picture.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrSkyGlare.value_or_default());
+            DeferredSlider("Glare strength##my", &config->DlssNrSkyGlareStrength, 0.0f, 1.0f, 0.4f);
+            ImGui::EndDisabled();
         }
+
+        if (NrCard card("Light through skin##mylightskin", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrSkinLight.value_or_default();
+                if (ImGui::Checkbox("Light through skin##my", &on))
+                    config->DlssNrSkinLight = on;
+                HelpMarker("With bright light behind a face, ears, nose and fingers glow a little warm red, as light shines through skin.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrSkinLight.value_or_default());
+            DeferredSlider("Skin light strength##my", &config->DlssNrSkinLightStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+        }
+
     }
 
     if (part == 2)
     {
+        LevelButtons("lvl2", { { &config->DlssNrAutoContrastStrength, 0.3f, 0.5f, 0.7f },
+                               { &config->DlssNrPerceptionStrength, 0.3f, 0.5f, 0.75f },
+                               { &config->DlssNrColourAdaptStrength, 0.3f, 0.5f, 0.7f } });
         if (NrCard card("Automatic tone##extrastone", menuResScale); card.IsOpen())
         {
             {
@@ -6871,6 +6988,17 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             ImGui::BeginDisabled(!config->DlssNrPerception.value_or_default());
             DeferredSlider("Perception strength##extras", &config->DlssNrPerceptionStrength, 0.0f, 1.0f, 0.5f);
             ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrColourAdapt.value_or_default();
+                if (ImGui::Checkbox("Colour adaptation (eye)##my", &on))
+                    config->DlssNrColourAdapt = on;
+                HelpMarker("Under torchlight or moonlight your eyes take out part of the light colour after a while. Slowly and only partly, so the mood stays. From the scene average colour.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrColourAdapt.value_or_default());
+            DeferredSlider("Colour adaptation strength##my", &config->DlssNrColourAdaptStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+
         }
 
         if (NrCard card("Colour ranges##extrascolour", menuResScale); card.IsOpen())
@@ -6896,6 +7024,10 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
 
     if (part == 3)
     {
+        LevelButtons("lvl3", { { &config->DlssNrHazeStrength, 0.2f, 0.35f, 0.5f },
+                               { &config->DlssNrNightStrength, 0.3f, 0.5f, 0.7f },
+                               { &config->DlssNrHalationStrength, 0.1f, 0.15f, 0.3f },
+                               { &config->DlssNrVignetteStrength, 0.05f, 0.08f, 0.15f } });
         if (NrCard card("Atmosphere##extrasrealism", menuResScale); card.IsOpen())
         {
             {
@@ -6946,6 +7078,9 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
 
     if (part == 4)
     {
+        LevelButtons("lvl4", { { &config->DlssNrDofGameplayStrength, 0.2f, 0.4f, 0.6f },
+                               { &config->DlssNrMotionBlurStrength, 0.2f, 0.35f, 0.5f },
+                               { &config->DlssNrSoftEdgesStrength, 0.2f, 0.3f, 0.5f } });
         if (NrCard card("Depth of field##extrasdof", menuResScale); card.IsOpen())
         {
             int mode = (int) std::min(config->DlssNrDofMode.value_or_default(), 2u);
@@ -6983,10 +7118,48 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             DeferredSlider("Blur strength##extras", &config->DlssNrMotionBlurStrength, 0.0f, 1.0f, 0.35f);
             ImGui::EndDisabled();
         }
+
+        if (NrCard card("Soft edges##mysoftedges", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrSoftEdges.value_or_default();
+                if (ImGui::Checkbox("Soft edges (eye)##my", &on))
+                    config->DlssNrSoftEdges = on;
+                HelpMarker("The eye sees sharply only in the middle: toward the corners the picture gets very lightly softer, so the look rests in the centre. The HUD stays sharp.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrSoftEdges.value_or_default());
+            DeferredSlider("Edge softness##my", &config->DlssNrSoftEdgesStrength, 0.0f, 1.0f, 0.3f);
+            ImGui::EndDisabled();
+        }
     }
 
     if (part == 5)
     {
+        LevelButtons("lvl5", { { &config->DlssNrClarityStrength, 0.1f, 0.15f, 0.25f },
+                               { &config->DlssNrSharpAdaptStrength, 0.3f, 0.5f, 0.7f },
+                               { &config->DlssNrShimmerStrength, 0.35f, 0.5f, 0.7f },
+                               { &config->DlssNrSpecularStrength, 0.35f, 0.5f, 0.7f },
+                               { &config->DlssNrDebandStrength, 0.35f, 0.5f, 0.7f } });
+        if (NrCard card("Adaptive sharpness##mysharp", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrSharpByDistance.value_or_default();
+                if (ImGui::Checkbox("Sharper near, softer far##my", &on))
+                    config->DlssNrSharpByDistance = on;
+                HelpMarker("Figures and the ground in front of you get a little more sharpness, the distance a little "
+                           "less, so far things look natural and shimmer less. From the depth.");
+            }
+            {
+                bool on = config->DlssNrSharpByMotion.value_or_default();
+                if (ImGui::Checkbox("Sharper when still##my", &on))
+                    config->DlssNrSharpByMotion = on;
+                HelpMarker("Standing still: more fine detail. Moving: less, so nothing flickers. From the motion.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrSharpByDistance.value_or_default() &&
+                                 !config->DlssNrSharpByMotion.value_or_default());
+            DeferredSlider("Adaptive sharpness strength##my", &config->DlssNrSharpAdaptStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+        }
         if (NrCard card("Sharpen characters##extrasskin", menuResScale); card.IsOpen())
         {
             bool skinOnly = config->DlssNrSharpenSkinOnly.value_or_default();
@@ -7071,6 +7244,37 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
 
     if (part == 6)
     {
+        if (NrCard card("Indoor mode (automatic)##myindoor", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrIndoorMode.value_or_default();
+                if (ImGui::Checkbox("Indoor mode##my", &on))
+                    config->DlssNrIndoorMode = on;
+                HelpMarker("Finds caves and houses by itself (no sky in view, dimmer light): indoors there is less haze and the eye adapts more strongly, as it does when you walk in.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrIndoorMode.value_or_default());
+            DeferredSlider("Indoor strength##my", &config->DlssNrIndoorStrength, 0.0f, 1.0f, 0.6f);
+            ImGui::EndDisabled();
+        }
+
+        if (NrCard card("Backup & compare##mybackup", menuResScale); card.IsOpen())
+        {
+            static std::string backupNote;
+            if (ImGui::Button("Save backup point##my"))
+                backupNote = SaveLookBackup(config);
+            ImGui::SameLine();
+            if (ImGui::Button("Back to backup point##my"))
+                backupNote = LoadLookBackup(config);
+            HelpMarker("Keeps every switch and strength of the My look pages. Try things freely, and go back with one "
+                       "click. Save Settings still saves the ini.");
+            if (!backupNote.empty())
+                ImGui::TextWrapped("%s", backupNote.c_str());
+            ImGui::Separator();
+            if (ImGui::Button(DlssNr::LookBypassed() ? "My look: OFF (turn on)##my" : "My look: ON (turn off)##my"))
+                DlssNr::ToggleLookBypass();
+            HelpMarker("Turns every step after DLSS 5 off and on again, to compare. Also on a key: Input > Keybinds > "
+                       "My look on / off.");
+        }
         if (NrCard card("HUD protection##extrashud", menuResScale); card.IsOpen())
         {
             {
@@ -7160,7 +7364,8 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
                 static const char* names[DlssNr::kFinishedStepCount] = {
                     "Neural Rendering (DLSS 5)", "Copies in and out", "Colour ranges", "Sharpening (+ by skin)",
                     "Fake HDR", "HUD protection", "Occlusion & god rays (half res.)", "Light & detail",
-                    "Shimmer & highlights", "Depth of field", "Realism (haze, night, glow, vignette)",
+                    "Shimmer & highlights", "Adaptive sharpening", "Depth of field",
+                "Realism (haze, night, glow, vignette)",
                     "Motion blur & eye", "Cloud gaming mode", "Debanding", "Film grain" };
                 float ms[DlssNr::kFinishedStepCount] = {};
                 bool running[DlssNr::kFinishedStepCount] = {};
