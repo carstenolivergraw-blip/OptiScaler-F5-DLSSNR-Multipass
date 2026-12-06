@@ -6,7 +6,7 @@
 #include <shaders/Shader_Dx12Utils.h>
 #include <shaders/Shader_Dx12.h>
 
-#define RCAS_NUM_OF_HEAPS 6
+#define RCAS_NUM_OF_HEAPS 12
 
 class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
 {
@@ -24,6 +24,9 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     ID3D12PipelineState* _pipelineStateGrain = nullptr;
     bool _grainFailed = false;
     uint32_t _grainFrame = 0;
+    // Cloud gaming mode on NR's finished picture: compiled on first use, from source
+    ID3D12PipelineState* _pipelineStateCloud = nullptr;
+    bool _cloudFailed = false;
 
     uint32_t InNumThreadsX = 16;
     uint32_t InNumThreadsY = 16;
@@ -46,6 +49,11 @@ class RCAS_Dx12 : public Shader_Dx12, public RCAS_Common
     // Film grain (amount 0..0.25) from InResource into OutResource, both the picture's size. False: not run.
     bool DispatchGrain(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* OutResource,
                        float InAmount, bool InIsHdr);
+
+    // Cloud gaming mode from InResource into OutResource; InHistory (the last frame's result, or null for none) calms
+    // tiny frame-to-frame changes. denoise, stabilize 0..1; threshold 0..0.2.
+    bool DispatchCloud(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource, ID3D12Resource* InHistory,
+                       ID3D12Resource* OutResource, float InDenoise, float InStabilize, float InThreshold, bool InIsHdr);
 
     ID3D12Resource* Buffer() { return _buffer; }
     bool CanRender() const { return _init && _buffer != nullptr; }

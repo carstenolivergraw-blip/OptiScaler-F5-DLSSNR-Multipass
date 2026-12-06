@@ -6647,6 +6647,38 @@ void RenderF5LutCard(Config* config, float menuResScale)
 
     if (NrCard card("Adjustments##f5lutadjust", menuResScale); card.IsOpen())
         RenderPostAdjustSection(config);
+
+    if (NrCard card("Cloud gaming & screenshot##nrcloud", menuResScale); card.IsOpen())
+    {
+        bool cloud = config->DlssNrCloudMode.value_or_default();
+        if (ImGui::Checkbox("Cloud gaming mode", &cloud))
+            config->DlssNrCloudMode = cloud;
+        HelpMarker("For streamed play (Shadow PC and the like): prepares the finished picture for the stream's video "
+                   "encoder, so less of it turns into blocks and flicker. Finished Picture, DirectX 12.");
+        ImGui::BeginDisabled(!cloud);
+        DeferredSlider("Denoise", &config->DlssNrCloudDenoise, 0.0f, 1.0f, 0.5f);
+        HelpMarker("Smooths fine noise on calm surfaces (sky, walls, skin); edges stay sharp. More = cleaner stream, "
+                   "less fine detail.");
+        DeferredSlider("Calm flicker", &config->DlssNrCloudStabilize, 0.0f, 1.0f, 0.5f);
+        HelpMarker("Calms tiny changes from frame to frame that the encoder would send as block noise. Movement is "
+                   "left alone.");
+        DeferredSlider("Threshold", &config->DlssNrCloudThreshold, 0.005f, 0.2f, 0.03f);
+        HelpMarker("From which strength a difference counts as real detail or movement and is left as it is.");
+        bool noGrain = config->DlssNrCloudNoGrain.value_or_default();
+        if (ImGui::Checkbox("Film grain off in cloud mode", &noGrain))
+            config->DlssNrCloudNoGrain = noGrain;
+        ImGui::EndDisabled();
+
+        ImGui::Separator();
+        int layout = config->DlssNrCompareShotLayout.value_or_default() == 2u ? 1 : 0;
+        const char* layouts[] = { "Side by side", "Split in the middle" };
+        if (ImGui::Combo("Screenshot layout", &layout, layouts, IM_ARRAYSIZE(layouts)))
+            config->DlssNrCompareShotLayout = layout == 1 ? 2u : 1u;
+        HelpMarker("The comparison screenshot key (Keybinds: NR comparison screenshot) saves Vanilla against Neural "
+                   "Rendering as a PNG in OptiScaler\\Screenshots.");
+        if (ImGui::Button("Take comparison screenshot"))
+            DlssNr::RequestCompareShot();
+    }
 }
 
 void RenderMenu(Config* config, float menuResScale, MenuPages::Page page)

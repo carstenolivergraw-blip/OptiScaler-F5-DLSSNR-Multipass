@@ -738,6 +738,9 @@ static std::unique_ptr<RCAS_Dx12> g_finishedRcas;
 static Late::ComPtr<ID3D12Resource> g_finishedSharpOut;
 
 static std::unique_ptr<FakeHdr_Dx12> g_finishedFakeHdr;
+// Cloud gaming mode's last result (NON_PIXEL_SHADER_RESOURCE between frames), valid while the mode ran last frame
+static Late::ComPtr<ID3D12Resource> g_cloudHistory;
+static bool g_cloudHistoryValid = false;
 
 // Sharpening, Fake HDR and film grain on NR's finished picture, in that order, each one that is wanted. The picture
 // is read through a copy (the RCAS buffer) and the steps go back and forth between that buffer and a scratch; the
@@ -745,10 +748,12 @@ static std::unique_ptr<FakeHdr_Dx12> g_finishedFakeHdr;
 // between frames. A step that cannot run is left out; with none run the picture stays as NR made it.
 static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, ID3D12Resource* motion,
                                    ID3D12Resource* depth, const DlssNrFrameInfo& frame, const D3D12_RESOURCE_DESC& desc,
-                                   bool hdr, bool sharpen, bool fakeHdr, float grain)
+                                   bool hdr, bool sharpen, bool fakeHdr, bool cloud, float grain)
 {
     sharpen = sharpen && motion != nullptr;
-    if (cmd == nullptr || picture == nullptr || (!sharpen && !fakeHdr && !(grain > 0.0f)))
+    if (!cloud)
+        g_cloudHistoryValid = false;
+    if (cmd == nullptr || picture == nullptr || (!sharpen && !fakeHdr && !cloud && !(grain > 0.0f)))
         return;
 
     if (!g_finishedRcas)
@@ -854,6 +859,57 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             LOG_INFO("Fake HDR after NR on the finished picture: running ({}x{})", desc.Width, desc.Height);
     }
 
+    if (cloud)
+    {
+        if (g_cloudHistory && (g_cloudHistory->GetDesc().Width != desc.Width ||
+                               g_cloudHistory->GetDesc().Height != desc.Height ||
+                               g_cloudHistory->GetDesc().Format != desc.Format))
+        {
+            g_cloudHistory.Reset();
+            g_cloudHistoryValid = false;
+        }
+        if (!g_cloudHistory)
+        {
+            // CreateScratch leaves it in UNORDERED_ACCESS: kept as a shader input between frames
+            g_cloudHistory.Attach(CreateScratch(Late::device.Get(), desc.Format, (unsigned) desc.Width, desc.Height));
+            if (g_cloudHistory)
+                Barrier(cmd, g_cloudHistory.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            g_cloudHistoryValid = false;
+        }
+        const auto* cfg = Config::Instance();
+        const auto [in, out] = prepare();
+        const bool ran = g_finishedRcas->DispatchCloud(
+            cmd, in, g_cloudHistoryValid ? g_cloudHistory.Get() : nullptr, out,
+            cfg->DlssNrCloudDenoise.value_or_default(), cfg->DlssNrCloudStabilize.value_or_default(),
+            cfg->DlssNrCloudThreshold.value_or_default(), hdr);
+        finish(ran);
+        // Keep this frame's result for the next one
+        if (ran && g_cloudHistory)
+        {
+            ID3D12Resource* const current = inScratch ? scratch : buffer;
+            if (inScratch)
+                Barrier(cmd, scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            else
+                g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            Barrier(cmd, g_cloudHistory.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_COPY_DEST);
+            cmd->CopyResource(g_cloudHistory.Get(), current);
+            Barrier(cmd, g_cloudHistory.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            if (inScratch)
+                Barrier(cmd, scratch, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            else
+                g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            g_cloudHistoryValid = true;
+        }
+        else
+            g_cloudHistoryValid = false;
+        static bool said = false;
+        if (ran && !std::exchange(said, true))
+            LOG_INFO("Cloud gaming mode on the finished picture: running ({}x{})", desc.Width, desc.Height);
+    }
+
     if (grain > 0.0f)
     {
         const auto [in, out] = prepare();
@@ -886,6 +942,265 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
     Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
 }
 
+// Comparison screenshot ([DlssNr] CompareShotKey): the key shows the comparison with labels for a few frames, the
+// finished picture of the last of them is copied to a readback buffer, and once the GPU is past it the pixels are
+// written as a PNG (OptiScaler\Screenshots) on a thread of its own. The comparison settings go back as they were.
+namespace CompareShot
+{
+static std::atomic<bool> g_request { false };
+static int g_framesLeft = -1;      // frames to wait with the comparison shown; -1 = none in progress
+static int g_waited = 0;           // frames since the request (gives up after a while)
+static std::optional<uint32_t> g_prevCompare;
+static std::optional<bool> g_prevTags;
+static std::optional<float> g_prevSplit;
+static Late::ComPtr<ID3D12Resource> g_readback;
+static Late::ComPtr<ID3D12Fence> g_fence;
+static uint64_t g_fenceValue = 0;
+static bool g_recorded = false;    // copied this frame, its fence not yet known
+static bool g_waitingGpu = false;  // copied and submitted, waiting for the GPU
+static D3D12_PLACED_SUBRESOURCE_FOOTPRINT g_footprint {};
+static DXGI_FORMAT g_format = DXGI_FORMAT_UNKNOWN;
+static std::mutex g_messageMutex;
+static std::string g_message;
+
+static void Say(std::string message)
+{
+    std::lock_guard guard(g_messageMutex);
+    g_message = std::move(message);
+}
+
+static void Restore()
+{
+    auto* cfg = Config::Instance();
+    if (g_prevCompare) cfg->DlssNrCompare.set_volatile_value(*g_prevCompare); else cfg->DlssNrCompare.reset_volatile();
+    if (g_prevTags) cfg->DlssNrCompareTags.set_volatile_value(*g_prevTags); else cfg->DlssNrCompareTags.reset_volatile();
+    if (g_prevSplit) cfg->DlssNrCompareSplit.set_volatile_value(*g_prevSplit); else cfg->DlssNrCompareSplit.reset_volatile();
+    g_framesLeft = -1;
+}
+
+static float HalfToFloat(uint16_t h)
+{
+    const uint32_t sign = (h >> 15) & 1u, exp = (h >> 10) & 0x1Fu, man = h & 0x3FFu;
+    float v;
+    if (exp == 0) v = std::ldexp((float) man, -24);
+    else if (exp == 31) v = man ? 0.0f : 65504.0f;
+    else v = std::ldexp((float) (man | 0x400u), (int) exp - 25);
+    return sign ? -v : v;
+}
+
+static uint8_t LinearToSrgb8(float v)
+{
+    v = std::clamp(v, 0.0f, 1.0f);
+    const float s = v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+    return (uint8_t) std::lround(std::clamp(s, 0.0f, 1.0f) * 255.0f);
+}
+
+// To 24-bit BGR rows. False: a format this does not know.
+static bool ToBgr(const uint8_t* src, uint32_t rowPitch, uint32_t w, uint32_t h, DXGI_FORMAT format,
+                  std::vector<uint8_t>& out)
+{
+    out.resize((size_t) w * h * 3);
+    for (uint32_t y = 0; y < h; ++y)
+    {
+        const uint8_t* row = src + (size_t) y * rowPitch;
+        uint8_t* o = out.data() + (size_t) y * w * 3;
+        for (uint32_t x = 0; x < w; ++x, o += 3)
+        {
+            switch (format)
+            {
+            case DXGI_FORMAT_R8G8B8A8_UNORM:
+            case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+            case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+                o[0] = row[x * 4 + 2]; o[1] = row[x * 4 + 1]; o[2] = row[x * 4 + 0];
+                break;
+            case DXGI_FORMAT_B8G8R8A8_UNORM:
+            case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+            case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+                o[0] = row[x * 4 + 0]; o[1] = row[x * 4 + 1]; o[2] = row[x * 4 + 2];
+                break;
+            case DXGI_FORMAT_R10G10B10A2_UNORM:
+            case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+            {
+                uint32_t v;
+                std::memcpy(&v, row + x * 4, 4);
+                o[2] = (uint8_t) ((v & 0x3FFu) >> 2);
+                o[1] = (uint8_t) (((v >> 10) & 0x3FFu) >> 2);
+                o[0] = (uint8_t) (((v >> 20) & 0x3FFu) >> 2);
+                break;
+            }
+            case DXGI_FORMAT_R16G16B16A16_FLOAT:
+            case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+            {
+                uint16_t c[4];
+                std::memcpy(c, row + x * 8, 8);
+                // scRGB: 1.0 = 80 nits; shown as SDR with 1.0 as white
+                o[2] = LinearToSrgb8(HalfToFloat(c[0]));
+                o[1] = LinearToSrgb8(HalfToFloat(c[1]));
+                o[0] = LinearToSrgb8(HalfToFloat(c[2]));
+                break;
+            }
+            default:
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool WritePng(const std::filesystem::path& file, const std::vector<uint8_t>& bgr, uint32_t w, uint32_t h)
+{
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool ok = false;
+    {
+        Late::ComPtr<IWICImagingFactory> factory;
+        Late::ComPtr<IWICStream> stream;
+        Late::ComPtr<IWICBitmapEncoder> encoder;
+        Late::ComPtr<IWICBitmapFrameEncode> frame;
+        WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+        ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+             SUCCEEDED(factory->CreateStream(&stream)) &&
+             SUCCEEDED(stream->InitializeFromFilename(file.c_str(), GENERIC_WRITE)) &&
+             SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+             SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+             SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
+             SUCCEEDED(frame->SetSize(w, h)) && SUCCEEDED(frame->SetPixelFormat(&format)) &&
+             IsEqualGUID(format, GUID_WICPixelFormat24bppBGR) &&
+             SUCCEEDED(frame->WritePixels(h, w * 3, (UINT) bgr.size(), const_cast<BYTE*>(bgr.data()))) &&
+             SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+    }
+    if (SUCCEEDED(co))
+        CoUninitialize();
+    return ok;
+}
+
+// Start of every finished-picture present: a new request, and a copy the GPU has finished
+static void Poll()
+{
+    if (g_request.exchange(false) && g_framesLeft < 0 && !g_waitingGpu && !g_recorded)
+    {
+        auto* cfg = Config::Instance();
+        g_prevCompare = cfg->DlssNrCompare.has_value() ? std::optional<uint32_t>(cfg->DlssNrCompare.value()) : std::nullopt;
+        g_prevTags = cfg->DlssNrCompareTags.has_value() ? std::optional<bool>(cfg->DlssNrCompareTags.value()) : std::nullopt;
+        g_prevSplit = cfg->DlssNrCompareSplit.has_value() ? std::optional<float>(cfg->DlssNrCompareSplit.value()) : std::nullopt;
+        const uint32_t layout = cfg->DlssNrCompareShotLayout.value_or_default() == 2u ? 2u : 1u;
+        cfg->DlssNrCompare.set_volatile_value(layout);
+        cfg->DlssNrCompareTags.set_volatile_value(true);
+        if (layout == 2u)
+            cfg->DlssNrCompareSplit.set_volatile_value(0.5f);
+        g_framesLeft = 4;
+        g_waited = 0;
+    }
+    if (g_framesLeft >= 0 && ++g_waited > 240)
+    {
+        Restore();
+        Say("Comparison screenshot: NR did not run on the finished picture (Finished Picture on, not with PQ output)");
+    }
+    if (g_waitingGpu && g_fence && g_fence->GetCompletedValue() >= g_fenceValue)
+    {
+        g_waitingGpu = false;
+        const auto fp = g_footprint;
+        const auto format = g_format;
+        std::vector<uint8_t> raw((size_t) fp.Footprint.RowPitch * fp.Footprint.Height);
+        void* mapped = nullptr;
+        const D3D12_RANGE range { 0, raw.size() };
+        if (SUCCEEDED(g_readback->Map(0, &range, &mapped)) && mapped != nullptr)
+        {
+            std::memcpy(raw.data(), mapped, raw.size());
+            const D3D12_RANGE none { 0, 0 };
+            g_readback->Unmap(0, &none);
+        }
+        else
+            raw.clear();
+        g_readback.Reset();
+        g_fence.Reset();
+        if (raw.empty())
+        {
+            Say("Comparison screenshot: the picture could not be read back");
+            return;
+        }
+        std::thread(
+            [raw = std::move(raw), fp, format]()
+            {
+                std::vector<uint8_t> bgr;
+                if (!ToBgr(raw.data(), fp.Footprint.RowPitch, fp.Footprint.Width, fp.Footprint.Height, format, bgr))
+                {
+                    Say("Comparison screenshot: this screen format is not supported");
+                    return;
+                }
+                std::error_code ec;
+                const auto folder = Util::DllPath().parent_path() / L"OptiScaler" / L"Screenshots";
+                std::filesystem::create_directories(folder, ec);
+                SYSTEMTIME st {};
+                GetLocalTime(&st);
+                wchar_t name[96];
+                swprintf_s(name, L"NR-Vergleich %04u-%02u-%02u %02u-%02u-%02u.png", st.wYear, st.wMonth, st.wDay,
+                           st.wHour, st.wMinute, st.wSecond);
+                const auto file = folder / name;
+                if (WritePng(file, bgr, fp.Footprint.Width, fp.Footprint.Height))
+                {
+                    LOG_INFO("Comparison screenshot saved: {}", file.string());
+                    Say("Saved: OptiScaler\\Screenshots\\" + std::filesystem::path(name).string());
+                }
+                else
+                    Say("Comparison screenshot: the PNG could not be written");
+            })
+            .detach();
+    }
+}
+
+// Inside the finished picture's list, after NR and everything after it (the picture in PRESENT)
+static void Capture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, const D3D12_RESOURCE_DESC& desc)
+{
+    if (g_framesLeft < 0 || cmd == nullptr || picture == nullptr)
+        return;
+    if (g_framesLeft > 0)
+    {
+        --g_framesLeft;
+        return;
+    }
+    UINT64 bytes = 0;
+    Late::device->GetCopyableFootprints(&desc, 0, 1, 0, &g_footprint, nullptr, nullptr, &bytes);
+    const auto heap = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
+    const auto buffer = CD3DX12_RESOURCE_DESC::Buffer(bytes);
+    g_readback.Reset();
+    if (FAILED(Late::device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
+                                                     D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                     IID_PPV_ARGS(&g_readback))))
+    {
+        Restore();
+        Say("Comparison screenshot: no memory for the copy");
+        return;
+    }
+    g_format = desc.Format;
+    Barrier(cmd, picture, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    const CD3DX12_TEXTURE_COPY_LOCATION dst(g_readback.Get(), g_footprint);
+    const CD3DX12_TEXTURE_COPY_LOCATION src(picture, 0);
+    cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT);
+    g_recorded = true;
+}
+
+// After the list was submitted and its fence signalled
+static void Submitted(ID3D12Fence* fence, uint64_t value)
+{
+    if (!g_recorded)
+        return;
+    g_recorded = false;
+    g_fence = fence;
+    g_fenceValue = value;
+    g_waitingGpu = true;
+    Restore();
+}
+} // namespace CompareShot
+
+void RequestCompareShot() { CompareShot::g_request = true; }
+
+std::string TakeCompareShotMessage()
+{
+    std::lock_guard guard(CompareShot::g_messageMutex);
+    return std::exchange(CompareShot::g_message, std::string());
+}
+
 static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queue, DXGI_COLOR_SPACE_TYPE colorSpace,
                                bool gameFrameHandoff, const D3D12_RESOURCE_DESC& desc, uint64_t snapshot)
 {
@@ -897,6 +1212,7 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
     }
     if (!picture || !queue || State::Instance().swapchainInteropApi != SwapchainInteropApi::None)
         return;
+    CompareShot::Poll();
     Late::QuarantineAbandoned();
     // Nothing captured from the game's own upscaler is waiting: leave the history alone. With native input the
     // picture is owned by ApplyNativeInput, and rejecting a swapchain format here (B8G8R8A8 in World of Warcraft)
@@ -1160,12 +1476,20 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
         {
             const bool sharpen = Config::Instance()->SharpenAfterNr.value_or_default() &&
                                  Config::Instance()->RcasEnabled.value_or_default();
-            const float grain = Config::Instance()->DlssNrFilmGrain.value_or_default();
             const bool fakeHdr = Config::Instance()->FakeHdrEnabled.value_or_default() &&
                                  Config::Instance()->FakeHdrAfterNr.value_or_default();
-            if (sharpen || fakeHdr || grain > 0.0f)
+            // Cloud gaming mode ([DlssNr] CloudMode): after sharpening and Fake HDR, film grain off while it runs
+            // when CloudNoGrain asks
+            const bool cloud = Config::Instance()->DlssNrCloudMode.value_or_default();
+            const float grain = cloud && Config::Instance()->DlssNrCloudNoGrain.value_or_default()
+                                    ? 0.0f
+                                    : Config::Instance()->DlssNrFilmGrain.value_or_default();
+            if (sharpen || fakeHdr || cloud || grain > 0.0f)
                 SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb, sharpen, fakeHdr,
-                                       grain);
+                                       cloud, grain);
+            else
+                g_cloudHistoryValid = false;
+            CompareShot::Capture(cmd, color.Get(), desc);
         }
         Barrier(cmd, slot.motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         if (slot.depth) Barrier(cmd, slot.depth.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1189,6 +1513,7 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
         Late::Say("The graphics queue stopped. Restart the game to retry.");
         return;
     }
+    CompareShot::Submitted(slot.fence.Get(), slot.done);
     const bool ran = slot.residualOnly ? appliedResidual : g_nr.successfulDispatches > before;
     Late::reset = !ran;
     if (ran)

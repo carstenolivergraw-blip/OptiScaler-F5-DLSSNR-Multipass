@@ -151,6 +151,10 @@ float DayNightExposure();
 // Once per frame, with [DlssNr] DayNightAuto on: loads the day or the night profile when the scene turned day or
 // night and stayed so for DayNightHoldSeconds. Empty when nothing was switched; else what to show in a toast.
 std::string DayNightTick(::Config* config);
+// The comparison screenshot key: shows the comparison for a few frames and saves the finished picture as a PNG
+// (DlssNr_Late.inl). TakeCompareShotMessage: what to show in a toast once, empty when nothing new.
+void RequestCompareShot();
+std::string TakeCompareShotMessage();
 
 // Once per frame: one toast per session when the game draws several views into one picture (a multi-monitor layout) and NR
 // stood down for it, pointing to where the view is picked (Neural Rendering > Input).

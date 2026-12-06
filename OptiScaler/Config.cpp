@@ -1361,6 +1361,13 @@ void Config::ReadDlssNr()
     DlssNrToggleKey.set_from_config(readInt("DlssNr", "ToggleKey"));
     DlssNrProfileKey.set_from_config(readInt("DlssNr", "ProfileKey"));
     DlssNrProfileBackKey.set_from_config(readInt("DlssNr", "ProfileBackKey"));
+    DlssNrCompareShotKey.set_from_config(readInt("DlssNr", "CompareShotKey"));
+    DlssNrCompareShotLayout.set_from_config(readUInt("DlssNr", "CompareShotLayout"));
+    DlssNrCloudMode.set_from_config(readBool("DlssNr", "CloudMode"));
+    DlssNrCloudDenoise.set_from_config(readFloat("DlssNr", "CloudDenoise"));
+    DlssNrCloudStabilize.set_from_config(readFloat("DlssNr", "CloudStabilize"));
+    DlssNrCloudThreshold.set_from_config(readFloat("DlssNr", "CloudThreshold"));
+    DlssNrCloudNoGrain.set_from_config(readBool("DlssNr", "CloudNoGrain"));
     DlssNrDayNightAuto.set_from_config(readBool("DlssNr", "DayNightAuto"));
     DlssNrDayNightDayProfile.set_from_config(readString("DlssNr", "DayNightDayProfile"));
     DlssNrDayNightNightProfile.set_from_config(readString("DlssNr", "DayNightNightProfile"));
@@ -1684,6 +1691,14 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "ProfileKey", GetIntValue(profileKey, profileKey > 0).c_str());
         auto profileBackKey = c.DlssNrProfileBackKey.value_for_config();
         out.SetValue("DlssNr", "ProfileBackKey", GetIntValue(profileBackKey, profileBackKey > 0).c_str());
+        auto shotKey = c.DlssNrCompareShotKey.value_for_config();
+        out.SetValue("DlssNr", "CompareShotKey", GetIntValue(shotKey, shotKey > 0).c_str());
+        out.SetValue("DlssNr", "CompareShotLayout", GetIntValue(c.DlssNrCompareShotLayout.value_for_config()).c_str());
+        out.SetValue("DlssNr", "CloudMode", GetBoolValue(c.DlssNrCloudMode.value_for_config()).c_str());
+        out.SetValue("DlssNr", "CloudDenoise", GetFloatValue(c.DlssNrCloudDenoise.value_for_config()).c_str());
+        out.SetValue("DlssNr", "CloudStabilize", GetFloatValue(c.DlssNrCloudStabilize.value_for_config()).c_str());
+        out.SetValue("DlssNr", "CloudThreshold", GetFloatValue(c.DlssNrCloudThreshold.value_for_config()).c_str());
+        out.SetValue("DlssNr", "CloudNoGrain", GetBoolValue(c.DlssNrCloudNoGrain.value_for_config()).c_str());
         out.SetValue("DlssNr", "DayNightAuto", GetBoolValue(c.DlssNrDayNightAuto.value_for_config()).c_str());
         out.SetValue("DlssNr", "DayNightDayProfile", c.DlssNrDayNightDayProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "DayNightNightProfile",

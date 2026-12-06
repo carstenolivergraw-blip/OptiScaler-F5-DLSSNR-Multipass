@@ -11,6 +11,10 @@
 #include <misc/IdentifyGpu.h>
 
 #include <set>
+#include <optional>
+#include <thread>
+#include <wincodec.h>
+#pragma comment(lib, "windowscodecs.lib")
 #include <wrl/client.h>
 #include <resource_tracking/ResTrack_Dx12.h>
 

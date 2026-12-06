@@ -248,6 +248,136 @@ bool RCAS_Dx12::DispatchGrain(ID3D12GraphicsCommandList* InCmdList, ID3D12Resour
     return true;
 }
 
+// Cloud gaming mode: an edge-keeping 5x5 smoothing of low-contrast detail (a range filter: a neighbour differing by
+// more than the threshold counts as an edge and is left out), then a blend toward the last frame where this pixel
+// changed by less than the threshold (encoder flicker), never where it changed more (motion, real change).
+// Works on display values: SDR as encoded, HDR (linear scRGB) through a log-like curve.
+static const char* kCloudCode = R"(
+Texture2D<float4> Src : register(t0);
+Texture2D<float4> Hist : register(t1);
+RWTexture2D<float4> Dst : register(u0);
+cbuffer Params : register(b0)
+{
+    uint W;
+    uint H;
+    float Denoise;
+    float Stabilize;
+    float Threshold;
+    uint IsHdr;
+    uint HaveHistory;
+    uint Pad0;
+};
+float3 ToDisplay(float3 c) { return IsHdr != 0 ? log2(1.0 + max(c, 0.0)) : c; }
+float3 FromDisplay(float3 d) { return IsHdr != 0 ? exp2(d) - 1.0 : d; }
+float Luma(float3 d) { return dot(d, float3(0.2126, 0.7152, 0.0722)); }
+[numthreads(16, 16, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= W || id.y >= H)
+        return;
+    const int2 hi = int2(W - 1, H - 1);
+    const float4 c4 = Src.Load(int3(id.xy, 0));
+    const float3 c = ToDisplay(c4.rgb);
+    const float lc = Luma(c);
+    const float t = max(Threshold, 1e-4);
+
+    float3 acc = c;
+    float wsum = 1.0;
+    [unroll] for (int y = -2; y <= 2; ++y)
+    {
+        [unroll] for (int x = -2; x <= 2; ++x)
+        {
+            if (x == 0 && y == 0)
+                continue;
+            const int2 p = clamp(int2(id.xy) + int2(x, y), int2(0, 0), hi);
+            const float3 s = ToDisplay(Src.Load(int3(p, 0)).rgb);
+            const float d = abs(Luma(s) - lc) / t;
+            const float w = exp(-0.5 * (x * x + y * y) / 2.25) * saturate(1.0 - d * d);
+            acc += s * w;
+            wsum += w;
+        }
+    }
+    float3 o = lerp(c, acc / wsum, saturate(Denoise));
+
+    if (HaveHistory != 0 && Stabilize > 0.0)
+    {
+        const float3 h = ToDisplay(Hist.Load(int3(id.xy, 0)).rgb);
+        const float change = abs(Luma(o) - Luma(h)) / t;
+        const float keep = saturate(Stabilize) * 0.75 * saturate(1.0 - change);
+        o = lerp(o, h, keep);
+    }
+    Dst[id.xy] = float4(max(FromDisplay(o), 0.0), c4.a);
+}
+)";
+
+struct CloudConstants
+{
+    uint32_t W;
+    uint32_t H;
+    float Denoise;
+    float Stabilize;
+    float Threshold;
+    uint32_t IsHdr;
+    uint32_t HaveHistory;
+    uint32_t Pad[57]; // a CBV is a whole 256 bytes
+};
+static_assert(sizeof(CloudConstants) == 256);
+
+bool RCAS_Dx12::DispatchCloud(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InResource,
+                              ID3D12Resource* InHistory, ID3D12Resource* OutResource, float InDenoise,
+                              float InStabilize, float InThreshold, bool InIsHdr)
+{
+    if (!_init || _device == nullptr || InCmdList == nullptr || InResource == nullptr || OutResource == nullptr ||
+        _cloudFailed)
+        return false;
+
+    if (_pipelineStateCloud == nullptr)
+    {
+        Microsoft::WRL::ComPtr<ID3DBlob> blob;
+        blob.Attach(CompileShader(kCloudCode, "CSMain", "cs_5_0"));
+        if (!blob || !CreateComputeShader(_device, _rootSignature, &_pipelineStateCloud, blob.Get(), {}))
+        {
+            LOG_ERROR("[{0}] Cloud mode: its shader could not be made, no cloud mode", _name);
+            _cloudFailed = true;
+            _pipelineStateCloud = nullptr;
+            return false;
+        }
+    }
+
+    _counter++;
+    _counter = _counter % RCAS_NUM_OF_HEAPS;
+    FrameDescriptorHeap& currentHeap = _frameHeaps[_counter];
+
+    CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(0));
+    CreateShaderResourceView(_device, InHistory != nullptr ? InHistory : InResource, currentHeap.GetSrvCPU(1));
+    CreateShaderResourceView(_device, InResource, currentHeap.GetSrvCPU(2));
+    CreateUnorderedAccessView(_device, OutResource, currentHeap.GetUavCPU(0), 0);
+
+    const auto outDesc = OutResource->GetDesc();
+    CloudConstants constants {};
+    constants.W = (uint32_t) outDesc.Width;
+    constants.H = outDesc.Height;
+    constants.Denoise = std::clamp(InDenoise, 0.0f, 1.0f);
+    constants.Stabilize = std::clamp(InStabilize, 0.0f, 1.0f);
+    constants.Threshold = std::clamp(InThreshold, 0.001f, 0.2f);
+    constants.IsHdr = InIsHdr ? 1u : 0u;
+    constants.HaveHistory = InHistory != nullptr ? 1u : 0u;
+
+    if (!CreateConstantsBuffer(_device, currentHeap, constants, currentHeap.GetCbvCPU(0)))
+    {
+        LOG_ERROR("[{0}] Cloud mode: failed to create a constants buffer", _name);
+        return false;
+    }
+
+    ID3D12DescriptorHeap* heaps[] = { currentHeap.GetHeapCSU() };
+    InCmdList->SetDescriptorHeaps(_countof(heaps), heaps);
+    InCmdList->SetComputeRootSignature(_rootSignature);
+    InCmdList->SetPipelineState(_pipelineStateCloud);
+    InCmdList->SetComputeRootDescriptorTable(0, currentHeap.GetTableGPUStart());
+    InCmdList->Dispatch((constants.W + 15) / 16, (constants.H + 15) / 16, 1);
+    return true;
+}
+
 bool RCAS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource, D3D12_RESOURCE_STATES InState)
 {
     auto resourceFlags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -386,6 +516,7 @@ RCAS_Dx12::~RCAS_Dx12()
     DeferredRelease::Release(_pipelineStateDASDA);
     DeferredRelease::Release(_pipelineStateBaba);
     DeferredRelease::Release(_pipelineStateGrain);
+    DeferredRelease::Release(_pipelineStateCloud);
 
     for (int i = 0; i < RCAS_NUM_OF_HEAPS; i++)
     {

@@ -257,6 +257,7 @@ static int lastKey = 0;
 static bool inputDlssNr = false;
 static bool inputNrProfile = false;
 static bool inputNrProfileBack = false;
+static bool inputNrCompareShot = false;
 static bool inputHdrCompare = false;
 static bool capturingKey = false;
 
@@ -401,6 +402,8 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
                       "NR profile key pressed, will be loading the next profile");
         CheckShortcut(config->DlssNrProfileBackKey.value_or_default(), inputNrProfileBack,
                       "NR profile back key pressed, will be loading the previous profile");
+        CheckShortcut(config->DlssNrCompareShotKey.value_or_default(), inputNrCompareShot,
+                      "NR comparison screenshot key pressed");
         CheckShortcut(config->HdrCompareKey.value_or_default(), inputHdrCompare,
                       "HDR compare key pressed, will be flipping Convert");
     }
@@ -1995,6 +1998,19 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
             ImGuiToast toast { ImGuiToastType::Info, 2000 };
             toast.setTitle("NR Day/Night");
             toast.setContent("%s", dayNight.c_str());
+            ImGui::InsertNotification(toast);
+        }
+
+        if (inputNrCompareShot)
+        {
+            inputNrCompareShot = false;
+            DlssNr::RequestCompareShot();
+        }
+        if (const std::string shot = DlssNr::TakeCompareShotMessage(); !shot.empty())
+        {
+            ImGuiToast toast { ImGuiToastType::Info, 3000 };
+            toast.setTitle("NR Screenshot");
+            toast.setContent("%s", shot.c_str());
             ImGui::InsertNotification(toast);
         }
 
@@ -9926,6 +9942,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         static auto hdrCompare = Keybind("HDR compare", 15);
         static auto nrProfile = Keybind("Next NR profile", 16);
         static auto nrProfileBack = Keybind("Previous NR profile", 17);
+        static auto nrCompareShot = Keybind("NR comparison screenshot", 18);
 
         menu.Render(config->ShortcutKey);
         fpsOverlay.Render(config->FpsShortcutKey);
@@ -9935,6 +9952,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         hdrCompare.Render(config->HdrCompareKey);
         nrProfile.Render(config->DlssNrProfileKey);
         nrProfileBack.Render(config->DlssNrProfileBackKey);
+        nrCompareShot.Render(config->DlssNrCompareShotKey);
     }
 }
 

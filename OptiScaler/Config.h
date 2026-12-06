@@ -400,6 +400,20 @@ class Config
     CustomOptional<int> DlssNrProfileKey { UnboundKey };
     // Loads the previous NR profile in game. Unbound by default.
     CustomOptional<int> DlssNrProfileBackKey { UnboundKey };
+    // Comparison screenshot: the key shows the comparison (CompareShotLayout: 1 side by side, 2 split in the middle,
+    // with labels) for a few frames and saves the finished picture as a PNG in OptiScaler\Screenshots. Unbound by
+    // default. D3D12, Finished Picture.
+    CustomOptional<int> DlssNrCompareShotKey { UnboundKey };
+    CustomOptional<uint32_t> DlssNrCompareShotLayout { 1 };
+    // Cloud gaming mode (Shadow PC and the like): prepares the finished picture for the stream's video encoder. Fine
+    // noise on calm surfaces is smoothed (Denoise), tiny frame-to-frame flicker is calmed (Stabilize); a difference
+    // above Threshold (0..0.2 of full brightness) counts as real detail or motion and is left alone. NoGrain switches
+    // film grain off while it runs. Finished Picture, D3D12, not with PQ output.
+    CustomOptional<bool> DlssNrCloudMode { false };
+    CustomOptional<float> DlssNrCloudDenoise { 0.5f };
+    CustomOptional<float> DlssNrCloudStabilize { 0.5f };
+    CustomOptional<float> DlssNrCloudThreshold { 0.03f };
+    CustomOptional<bool> DlssNrCloudNoGrain { true };
     // Day/night: loads DayProfile or NightProfile (OptiScaler\NRProfiles) by itself when the scene's exposure says it
     // turned day or night, and stays there for HoldSeconds before it may switch back. Off by default.
     // Threshold: the exposure (the game's, else NR's own metered one) from which on it is night; 0 = learn it
