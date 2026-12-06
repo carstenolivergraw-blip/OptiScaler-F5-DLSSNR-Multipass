@@ -67,9 +67,19 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float m = Mask[id.xy];
     if (moved)
     {
-        const float3 d = abs(Disp(T0.Load(int3(id.xy, 0)).rgb) - Disp(T1.Load(int3(id.xy, 0)).rgb));
+        const float3 c = Disp(T0.Load(int3(id.xy, 0)).rgb);
+        const float3 d = abs(c - Disp(T1.Load(int3(id.xy, 0)).rgb));
         const bool same = max(d.r, max(d.g, d.b)) < 0.015;
-        m = lerp(m, same ? 1.0 : 0.0, same ? 0.06 : 0.25);
+        // HUD has edges (text, icons, frames); a smooth sky or wall that merely looks the same is not HUD
+        float edge = 0.0;
+        [unroll] for (int i = 0; i < 4; ++i)
+        {
+            const int2 o = i == 0 ? int2(2, 0) : i == 1 ? int2(-2, 0) : i == 2 ? int2(0, 2) : int2(0, -2);
+            const float3 s = Disp(T0.Load(int3(clamp(int2(id.xy) + o, int2(0, 0), int2(W - 1, H - 1)), 0)).rgb);
+            edge = max(edge, abs(Luma(s) - Luma(c)));
+        }
+        const bool hud = same && edge > 0.06;
+        m = lerp(m, hud ? 1.0 : 0.0, hud ? 0.06 : 0.25);
     }
     Mask[id.xy] = m;
 }
@@ -136,10 +146,10 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     if (A0 > 0.5)
     {
         const float w = DepthNear(uv);
-        if (w > 1e-7)
         {
+            // The sky counts as the farthest: clouds at its edge get the same haze as the sky beside them
             const float k = exp2(lerp(-19.0, -11.0, saturate(A2)));
-            float haze = (1.0 - exp(-k / w)) * saturate(A1);
+            float haze = (1.0 - exp(-k / max(w, 1e-7))) * saturate(A1);
             // Indoors (the scene measure, Flags 256) there is little air between you and the wall
             if ((Flags & 256u) != 0 && A3 > 0.0)
             {
@@ -159,7 +169,10 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                 sky += Disp(T0.Load(int3(int((i + 0.5) / 8.0 * W), int(H * 0.12), 0)).rgb);
             sky /= 8.0;
             // Haze is brighter and paler than the distant scene: a light, desaturated version of the sky
-            const float3 hazeColour = lerp(float3(Luma(sky), Luma(sky), Luma(sky)), sky, 0.6) * 0.9 + 0.05;
+            // Half the sky's light, half this pixel made paler: the sky keeps its gradient, far land loses contrast
+            const float3 skyHaze = lerp(float3(Luma(sky), Luma(sky), Luma(sky)), sky, 0.6) * 0.9 + 0.05;
+            const float3 ownHaze = saturate(lerp(float3(Luma(d), Luma(d), Luma(d)), d, 0.75) * 0.92 + 0.08);
+            const float3 hazeColour = lerp(skyHaze, ownHaze, 0.5);
             d = lerp(d, hazeColour, saturate(haze));
         }
     }
@@ -324,7 +337,7 @@ float Rays(float2 uv, float noise)
     const float f = skySteps / steps;
     rays *= saturate(4.0 * f * (1.0 - f));
     // and not on the sky itself, only in the air in front of things
-    rays *= DepthNear(uv) < 1e-6 ? 0.15 : 1.0;
+    rays *= lerp(0.15, 1.0, saturate(DepthNear(uv) * 2e5));
     const float dist = length(toSun * float2(float(W) / float(H), 1.0));
     const float fall = saturate(1.0 - dist * 0.8);
     return rays * fall * sun.z * saturate(C1) * 1.5;
@@ -820,7 +833,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     if (A3 > 0.5)
     {
         const float wc = DepthNear(uv);
-        amount *= wc < 1e-6 ? 0.0 : lerp(0.4, 1.3, saturate(sqrt(wc) * 4.0));
+        amount *= lerp(0.4, 1.3, saturate(sqrt(wc) * 4.0)) * saturate(wc * 2e5);
     }
     // Standing still: more detail; moving: less, so nothing shimmers
     if (B0 > 0.5)
