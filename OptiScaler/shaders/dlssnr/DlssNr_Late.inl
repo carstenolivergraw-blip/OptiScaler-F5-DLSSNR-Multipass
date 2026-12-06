@@ -745,6 +745,9 @@ static std::unique_ptr<FinishedFx_Dx12> g_finishedFx;
 static Late::ComPtr<ID3D12Resource> g_hudMask;
 static Late::ComPtr<ID3D12Resource> g_hudPrev;
 static bool g_hudPrevValid = false;
+// God rays' sun (1x1, UNORDERED_ACCESS between frames)
+static Late::ComPtr<ID3D12Resource> g_sunSpot;
+static unsigned g_debandFrame = 0;
 // Sharpening by skin: where the weighted mix is written before it goes back into the chain (UNORDERED_ACCESS)
 static Late::ComPtr<ID3D12Resource> g_skinMixOut;
 // The finished picture's width, for the TV profile (DlssNr_Menu.cpp)
@@ -764,7 +767,7 @@ static bool g_dofFresh = false; // the pair was just made: the next one to write
 static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, ID3D12Resource* motion,
                                    ID3D12Resource* depth, const DlssNrFrameInfo& frame, const D3D12_RESOURCE_DESC& desc,
                                    bool hdr, bool sharpen, bool fakeHdr, bool cloud, float grain, bool dof,
-                                   bool colour, bool realism)
+                                   bool colour, bool realism, bool light, bool deband)
 {
     sharpen = sharpen && motion != nullptr;
     dof = dof && depth != nullptr;
@@ -773,7 +776,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
     if (!dof)
         g_dofValid = false;
     if (cmd == nullptr || picture == nullptr ||
-        (!sharpen && !fakeHdr && !cloud && !dof && !colour && !realism && !(grain > 0.0f)))
+        (!sharpen && !fakeHdr && !cloud && !dof && !colour && !realism && !light && !deband && !(grain > 0.0f)))
         return;
 
     if (!g_finishedRcas)
@@ -943,7 +946,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
 
     // The HUD mask: learned from this frame and the last one where the world moves (game motion vectors)
     bool hudMaskReadable = false;
-    const bool hudWanted = Config::Instance()->DlssNrHudProtect.value_or_default() && (dof || realism) &&
+    const bool hudWanted = Config::Instance()->DlssNrHudProtect.value_or_default() && (dof || realism || light) &&
                            motion != nullptr;
     if (!hudWanted)
         g_hudPrevValid = false;
@@ -1015,6 +1018,42 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             static bool said = false;
             if (!std::exchange(said, true))
                 LOG_INFO("HUD protection on the finished picture: learning");
+        }
+    }
+
+    if (light)
+    {
+        if (!g_finishedFx)
+            g_finishedFx = std::make_unique<FinishedFx_Dx12>("Finished picture realism", Late::device.Get());
+        if (!g_sunSpot)
+            g_sunSpot.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1));
+        if (g_finishedFx && g_finishedFx->IsInit())
+        {
+            const auto* cfg = Config::Instance();
+            FinishedFx_Dx12::LightSettings ls;
+            ls.ao = cfg->DlssNrAmbientOcclusion.value_or_default();
+            ls.aoStrength = cfg->DlssNrAoStrength.value_or_default();
+            ls.aoRadius = cfg->DlssNrAoRadius.value_or_default();
+            ls.clarity = cfg->DlssNrClarity.value_or_default();
+            ls.clarityStrength = cfg->DlssNrClarityStrength.value_or_default();
+            ls.clarityFiguresOnly = cfg->DlssNrClarityFiguresOnly.value_or_default();
+            ls.godRays = cfg->DlssNrGodRays.value_or_default() && g_sunSpot;
+            ls.godRaysStrength = cfg->DlssNrGodRaysStrength.value_or_default();
+            ls.godRaysLength = cfg->DlssNrGodRaysLength.value_or_default();
+            ls.depthInverted = frame.DepthInverted;
+            ls.isHdr = hdr;
+            ls.haveMask = hudMaskReadable;
+            ls.depthX = frame.DepthSubrectBaseX;
+            ls.depthY = frame.DepthSubrectBaseY;
+            ls.depthW = frame.RenderSubrectWidth;
+            ls.depthH = frame.RenderSubrectHeight;
+            const auto [in, out] = prepare();
+            const bool ran = g_finishedFx->Light(cmd, in, depth, hudMaskReadable ? g_hudMask.Get() : nullptr,
+                                                 g_sunSpot.Get(), out, ls);
+            finish(ran);
+            static bool said = false;
+            if (ran && !std::exchange(said, true))
+                LOG_INFO("Ambient occlusion / clarity / god rays on the finished picture: running");
         }
     }
 
@@ -1200,6 +1239,23 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         static bool said = false;
         if (ran && !std::exchange(said, true))
             LOG_INFO("Cloud gaming mode on the finished picture: running ({}x{})", desc.Width, desc.Height);
+    }
+
+    if (deband)
+    {
+        if (!g_finishedFx)
+            g_finishedFx = std::make_unique<FinishedFx_Dx12>("Finished picture realism", Late::device.Get());
+        if (g_finishedFx && g_finishedFx->IsInit())
+        {
+            const auto [in, out] = prepare();
+            const bool ran = g_finishedFx->Deband(cmd, in, out, Config::Instance()->DlssNrDebandStrength.value_or_default(),
+                                                  Config::Instance()->DlssNrDebandRadius.value_or_default(), hdr,
+                                                  ++g_debandFrame);
+            finish(ran);
+            static bool said = false;
+            if (ran && !std::exchange(said, true))
+                LOG_INFO("Debanding on the finished picture: running");
+        }
     }
 
     if (grain > 0.0f)
@@ -1797,9 +1853,12 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
             g_finishedHeight = desc.Height;
             const bool realism = c->DlssNrHaze.value_or_default() || c->DlssNrNightVision.value_or_default() ||
                                  c->DlssNrHalation.value_or_default() || c->DlssNrVignette.value_or_default();
-            if (sharpen || fakeHdr || cloud || dof || colour || realism || grain > 0.0f)
+            const bool light = c->DlssNrAmbientOcclusion.value_or_default() || c->DlssNrClarity.value_or_default() ||
+                               c->DlssNrGodRays.value_or_default();
+            const bool deband = c->DlssNrDeband.value_or_default();
+            if (sharpen || fakeHdr || cloud || dof || colour || realism || light || deband || grain > 0.0f)
                 SharpenFinishedPicture(cmd, color.Get(), motion, slot.depth.Get(), frame, desc, scrgb, sharpen, fakeHdr,
-                                       cloud, grain, dof, colour, realism);
+                                       cloud, grain, dof, colour, realism, light, deband);
             else
                 g_cloudHistoryValid = false;
             CompareShot::Capture(cmd, color.Get(), desc);

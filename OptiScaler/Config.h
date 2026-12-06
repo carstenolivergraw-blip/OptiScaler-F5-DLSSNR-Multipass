@@ -447,6 +447,21 @@ class Config
     CustomOptional<float> DlssNrHalationThreshold { 0.8f };
     CustomOptional<bool> DlssNrVignette { false };
     CustomOptional<float> DlssNrVignetteStrength { 0.15f };
+    // More on the finished picture, each with its own switch: ambient occlusion (darker creases and contact, from the
+    // depth), clarity (local contrast; ClarityFiguresOnly keeps it to skin), god rays (light shafts from the brightest
+    // sky) and debanding (smooths steps in gradients, with a fine dither).
+    CustomOptional<bool> DlssNrAmbientOcclusion { false };
+    CustomOptional<float> DlssNrAoStrength { 0.5f };
+    CustomOptional<float> DlssNrAoRadius { 0.5f };
+    CustomOptional<bool> DlssNrClarity { false };
+    CustomOptional<float> DlssNrClarityStrength { 0.3f };
+    CustomOptional<bool> DlssNrClarityFiguresOnly { false };
+    CustomOptional<bool> DlssNrGodRays { false };
+    CustomOptional<float> DlssNrGodRaysStrength { 0.3f };
+    CustomOptional<float> DlssNrGodRaysLength { 0.5f };
+    CustomOptional<bool> DlssNrDeband { false };
+    CustomOptional<float> DlssNrDebandStrength { 0.5f };
+    CustomOptional<float> DlssNrDebandRadius { 0.5f };
     CustomOptional<std::string> DlssNrTvProfile { "3 TV" };
     CustomOptional<std::string> DlssNrTvNormalProfile { "7 Perfekt" };
     CustomOptional<uint32_t> DlssNrTvMinWidth { 2560 };

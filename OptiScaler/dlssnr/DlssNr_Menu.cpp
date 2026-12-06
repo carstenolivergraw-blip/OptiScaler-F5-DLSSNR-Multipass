@@ -6883,6 +6883,57 @@ void RenderExtrasCard(Config* config, float menuResScale)
         ImGui::EndDisabled();
     }
 
+    if (NrCard card("Light & detail##extraslight", menuResScale); card.IsOpen())
+    {
+        {
+            bool on = config->DlssNrAmbientOcclusion.value_or_default();
+            if (ImGui::Checkbox("Ambient occlusion##extras", &on))
+                config->DlssNrAmbientOcclusion = on;
+            HelpMarker("Creases, contact points and tight gaps get a little darker, as in real light. From the depth.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrAmbientOcclusion.value_or_default());
+        DeferredSlider("Occlusion strength##extras", &config->DlssNrAoStrength, 0.0f, 1.0f, 0.5f);
+        DeferredSlider("Occlusion radius##extras", &config->DlssNrAoRadius, 0.0f, 1.0f, 0.5f);
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        {
+            bool on = config->DlssNrClarity.value_or_default();
+            if (ImGui::Checkbox("Clarity##extras", &on))
+                config->DlssNrClarity = on;
+            HelpMarker("Local contrast of mid-sized detail (cloth, bark, faces), like the clarity slider of a photo editor.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrClarity.value_or_default());
+        DeferredSlider("Clarity strength##extras", &config->DlssNrClarityStrength, 0.0f, 1.0f, 0.3f);
+        {
+            bool figures = config->DlssNrClarityFiguresOnly.value_or_default();
+            if (ImGui::Checkbox("Only on faces and skin##extrasclarity", &figures))
+                config->DlssNrClarityFiguresOnly = figures;
+        }
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        {
+            bool on = config->DlssNrGodRays.value_or_default();
+            if (ImGui::Checkbox("God rays##extras", &on))
+                config->DlssNrGodRays = on;
+            HelpMarker("Light shafts from the brightest sky, when the sun or a bright sky is in the picture.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrGodRays.value_or_default());
+        DeferredSlider("Rays strength##extras", &config->DlssNrGodRaysStrength, 0.0f, 1.0f, 0.3f);
+        DeferredSlider("Rays length##extras", &config->DlssNrGodRaysLength, 0.0f, 1.0f, 0.5f);
+        ImGui::EndDisabled();
+        ImGui::Separator();
+        {
+            bool on = config->DlssNrDeband.value_or_default();
+            if (ImGui::Checkbox("Debanding##extras", &on))
+                config->DlssNrDeband = on;
+            HelpMarker("Smooths visible steps in gradients (sky, fog, dark ramps) and adds a very fine dither.");
+        }
+        ImGui::BeginDisabled(!config->DlssNrDeband.value_or_default());
+        DeferredSlider("Debanding strength##extras", &config->DlssNrDebandStrength, 0.0f, 1.0f, 0.5f);
+        DeferredSlider("Debanding radius##extras", &config->DlssNrDebandRadius, 0.0f, 1.0f, 0.5f);
+        ImGui::EndDisabled();
+    }
+
     if (NrCard card("Cloud gaming & screenshot##nrcloud", menuResScale); card.IsOpen())
     {
         bool cloud = config->DlssNrCloudMode.value_or_default();

@@ -20,6 +20,9 @@ class FinishedFx_Dx12 : public Shader_Dx12
     ID3D12PipelineState* _hudLearn = nullptr;
     ID3D12PipelineState* _hudRestore = nullptr;
     ID3D12PipelineState* _realism = nullptr;
+    ID3D12PipelineState* _sunFind = nullptr;
+    ID3D12PipelineState* _light = nullptr;
+    ID3D12PipelineState* _deband = nullptr;
     bool _failed = false;
 
     bool Ensure();
@@ -60,6 +63,29 @@ class FinishedFx_Dx12 : public Shader_Dx12
     // Depth may be null (no haze then); Mask may be null (no HUD protection then).
     bool Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth, ID3D12Resource* mask,
                  ID3D12Resource* out, const RealismSettings& s);
+
+    struct LightSettings
+    {
+        bool ao = false;
+        float aoStrength = 0.5f, aoRadius = 0.5f;
+        bool clarity = false;
+        float clarityStrength = 0.3f;
+        bool clarityFiguresOnly = false;
+        bool godRays = false;
+        float godRaysStrength = 0.3f, godRaysLength = 0.5f;
+        bool depthInverted = true;
+        bool isHdr = false;
+        bool haveMask = false;
+        unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0;
+    };
+    // Ambient occlusion, clarity and god rays. Sun (1x1 R32G32B32A32_FLOAT, UNORDERED_ACCESS) is where the brightest
+    // sky is, found first; it ends as UNORDERED_ACCESS again. Depth is needed for occlusion and rays.
+    bool Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* depth, ID3D12Resource* mask,
+               ID3D12Resource* sun, ID3D12Resource* out, const LightSettings& s);
+
+    // Debanding: smooth steps in gradients (sky, fog, dark ramps), with a fine dither
+    bool Deband(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* out, float strength, float radius,
+                bool isHdr, unsigned frame);
 
     FinishedFx_Dx12(std::string InName, ID3D12Device* InDevice);
     ~FinishedFx_Dx12();
