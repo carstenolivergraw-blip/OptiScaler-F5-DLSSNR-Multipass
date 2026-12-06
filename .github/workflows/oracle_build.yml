@@ -76,7 +76,8 @@ jobs:
         $date = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Date).ToUniversalTime(), "W. Europe Standard Time").ToString("yyyy-MM-dd_HH-mm")
         
         # Construct the output filename with version and date
-        $outputFileName = "OptiScaler_${version}_Oracle_FakeHDR_${date}"
+        $testNumber = [int]$env:GITHUB_RUN_NUMBER - 4
+        $outputFileName = "OptiScaler_Test_${testNumber}"
         
         # Output the generated filename
         Write-Output "Generated Filename: $outputFileName"
