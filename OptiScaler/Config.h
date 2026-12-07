@@ -506,6 +506,19 @@ class Config
     CustomOptional<int> DlssNrLookToggleKey { UnboundKey };
     // Looks: a profile keeps the whole look ([Look] section); a change of look fades over LookFadeSeconds (0 = at
     // once); a split view shows the look on one side and the picture without it on the other
+    // Test 21: contact shadows, wet ground, colour with distance, light of the time of day, catch light in the eyes
+    CustomOptional<bool> DlssNrContactShadows { false };
+    CustomOptional<float> DlssNrContactShadowsStrength { 0.5f };
+    CustomOptional<float> DlssNrContactShadowsLength { 0.5f };
+    CustomOptional<bool> DlssNrWetness { false };
+    CustomOptional<float> DlssNrWetnessStrength { 0.6f };
+    CustomOptional<bool> DlssNrWetnessAlways { false };
+    CustomOptional<bool> DlssNrDistanceColour { false };
+    CustomOptional<float> DlssNrDistanceColourStrength { 0.5f };
+    CustomOptional<bool> DlssNrDayLight { false };
+    CustomOptional<float> DlssNrDayLightStrength { 0.5f };
+    CustomOptional<bool> DlssNrEyeSparkle { false };
+    CustomOptional<float> DlssNrEyeSparkleStrength { 0.4f };
     CustomOptional<bool> DlssNrProfileWithLook { true };
     CustomOptional<float> DlssNrLookFadeSeconds { 2.0f };
     CustomOptional<bool> DlssNrLookSplit { false };

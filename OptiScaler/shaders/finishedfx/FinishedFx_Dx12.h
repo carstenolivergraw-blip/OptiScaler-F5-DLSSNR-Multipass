@@ -69,6 +69,11 @@ class FinishedFx_Dx12 : public Shader_Dx12
         float vignetteStrength = 0.15f;
         float indoorStrength = 0.0f; // with the scene measure: less haze indoors
         float sceneStrength = 0.0f;  // with the scene measure: haze and glow by the kind of scene
+        bool wet = false;            // wet ground: always, or by the weather read from the sky
+        float wetStrength = 0.6f;
+        bool wetAlways = false;
+        bool distanceColour = false; // far things paler and bluer
+        float distanceColourStrength = 0.5f;
         bool depthInverted = true;
         bool isHdr = false;
         bool haveMask = false;
@@ -90,6 +95,8 @@ class FinishedFx_Dx12 : public Shader_Dx12
         float godRaysStrength = 0.3f, godRaysLength = 0.5f;
         bool indirect = false;
         float indirectStrength = 0.3f;
+        bool contact = false; // contact shadows
+        float contactStrength = 0.5f, contactLength = 0.5f;
         bool depthInverted = true;
         bool isHdr = false;
         bool haveMask = false;
@@ -146,6 +153,10 @@ class FinishedFx_Dx12 : public Shader_Dx12
         bool scene = false;
         float sceneStrength = 0.6f;
         bool eyeNatural = false; // fast into brightness, slow into the dark
+        bool dayLight = false;   // light of the time of day
+        float dayLightStrength = 0.5f;
+        bool eyeSparkle = false; // catch light in the eyes (DLSS 5's skin mask)
+        float eyeSparkleStrength = 0.4f;
         bool depthInverted = true;
         unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0;
         bool eyeReset = false; // the scene measure starts over
@@ -158,7 +169,8 @@ class FinishedFx_Dx12 : public Shader_Dx12
     // Adapt: 4x1 R32G32B32A32_FLOAT in UNORDERED_ACCESS, kept between frames (the scene measure); it ends in
     // UNORDERED_ACCESS again. Depth (may be null) is for the sky and indoors. False when none can run.
     bool Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* motion, ID3D12Resource* mask,
-                ID3D12Resource* adapt, ID3D12Resource* out, const FinishSettings& s, ID3D12Resource* depth = nullptr);
+                ID3D12Resource* adapt, ID3D12Resource* out, const FinishSettings& s, ID3D12Resource* depth = nullptr,
+                ID3D12Resource* skinMask = nullptr);
 
     struct SharpSettings
     {

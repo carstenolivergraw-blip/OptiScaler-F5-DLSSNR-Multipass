@@ -1438,6 +1438,18 @@ void Config::ReadDlssNr()
     DlssNrIndoorMode.set_from_config(readBool("DlssNr", "IndoorMode"));
     DlssNrIndoorStrength.set_from_config(readFloat("DlssNr", "IndoorStrength"));
     DlssNrLookToggleKey.set_from_config(readInt("DlssNr", "LookToggleKey"));
+    DlssNrContactShadows.set_from_config(readBool("DlssNr", "ContactShadows"));
+    DlssNrContactShadowsStrength.set_from_config(readFloat("DlssNr", "ContactShadowsStrength"));
+    DlssNrContactShadowsLength.set_from_config(readFloat("DlssNr", "ContactShadowsLength"));
+    DlssNrWetness.set_from_config(readBool("DlssNr", "Wetness"));
+    DlssNrWetnessStrength.set_from_config(readFloat("DlssNr", "WetnessStrength"));
+    DlssNrWetnessAlways.set_from_config(readBool("DlssNr", "WetnessAlways"));
+    DlssNrDistanceColour.set_from_config(readBool("DlssNr", "DistanceColour"));
+    DlssNrDistanceColourStrength.set_from_config(readFloat("DlssNr", "DistanceColourStrength"));
+    DlssNrDayLight.set_from_config(readBool("DlssNr", "DayLight"));
+    DlssNrDayLightStrength.set_from_config(readFloat("DlssNr", "DayLightStrength"));
+    DlssNrEyeSparkle.set_from_config(readBool("DlssNr", "EyeSparkle"));
+    DlssNrEyeSparkleStrength.set_from_config(readFloat("DlssNr", "EyeSparkleStrength"));
     DlssNrProfileWithLook.set_from_config(readBool("DlssNr", "ProfileWithLook"));
     DlssNrLookFadeSeconds.set_from_config(readFloat("DlssNr", "LookFadeSeconds"));
     DlssNrLookSplit.set_from_config(readBool("DlssNr", "LookSplit"));
@@ -1885,6 +1897,18 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
             auto lookKey = c.DlssNrLookToggleKey.value_for_config();
             out.SetValue("DlssNr", "LookToggleKey", GetIntValue(lookKey, lookKey > 0).c_str());
         }
+        out.SetValue("DlssNr", "ContactShadows", GetBoolValue(c.DlssNrContactShadows.value_for_config()).c_str());
+        out.SetValue("DlssNr", "ContactShadowsStrength", GetFloatValue(c.DlssNrContactShadowsStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "ContactShadowsLength", GetFloatValue(c.DlssNrContactShadowsLength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "Wetness", GetBoolValue(c.DlssNrWetness.value_for_config()).c_str());
+        out.SetValue("DlssNr", "WetnessStrength", GetFloatValue(c.DlssNrWetnessStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "WetnessAlways", GetBoolValue(c.DlssNrWetnessAlways.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DistanceColour", GetBoolValue(c.DlssNrDistanceColour.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DistanceColourStrength", GetFloatValue(c.DlssNrDistanceColourStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DayLight", GetBoolValue(c.DlssNrDayLight.value_for_config()).c_str());
+        out.SetValue("DlssNr", "DayLightStrength", GetFloatValue(c.DlssNrDayLightStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "EyeSparkle", GetBoolValue(c.DlssNrEyeSparkle.value_for_config()).c_str());
+        out.SetValue("DlssNr", "EyeSparkleStrength", GetFloatValue(c.DlssNrEyeSparkleStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "ProfileWithLook", GetBoolValue(c.DlssNrProfileWithLook.value_for_config()).c_str());
         out.SetValue("DlssNr", "LookFadeSeconds", GetFloatValue(c.DlssNrLookFadeSeconds.value_for_config()).c_str());
         out.SetValue("DlssNr", "LookSplit", GetBoolValue(c.DlssNrLookSplit.value_for_config()).c_str());
@@ -2857,6 +2881,18 @@ static const std::vector<LookField>& LookFields()
         LOOK_FIELD("SceneStrength", "", DlssNrSceneStrength),
         LOOK_FIELD("AutoDisplay", "", DlssNrAutoDisplay),
         LOOK_FIELD("AutoEyeSpeed", "", DlssNrAutoEyeSpeed),
+        LOOK_FIELD("ContactShadows", "ContactShadowsStrength", DlssNrContactShadows),
+        LOOK_FIELD("ContactShadowsStrength", "", DlssNrContactShadowsStrength),
+        LOOK_FIELD("ContactShadowsLength", "", DlssNrContactShadowsLength),
+        LOOK_FIELD("Wetness", "WetnessStrength", DlssNrWetness),
+        LOOK_FIELD("WetnessStrength", "", DlssNrWetnessStrength),
+        LOOK_FIELD("WetnessAlways", "", DlssNrWetnessAlways),
+        LOOK_FIELD("DistanceColour", "DistanceColourStrength", DlssNrDistanceColour),
+        LOOK_FIELD("DistanceColourStrength", "", DlssNrDistanceColourStrength),
+        LOOK_FIELD("DayLight", "DayLightStrength", DlssNrDayLight),
+        LOOK_FIELD("DayLightStrength", "", DlssNrDayLightStrength),
+        LOOK_FIELD("EyeSparkle", "EyeSparkleStrength", DlssNrEyeSparkle),
+        LOOK_FIELD("EyeSparkleStrength", "", DlssNrEyeSparkleStrength),
         LOOK_FIELD("FakeHdrEnabled", "", FakeHdrEnabled),
         LOOK_FIELD("FakeHdrAfterNr", "", FakeHdrAfterNr),
         LOOK_FIELD("FakeHdrPower", "", FakeHdrPower),

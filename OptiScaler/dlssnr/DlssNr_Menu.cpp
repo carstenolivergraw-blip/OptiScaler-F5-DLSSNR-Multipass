@@ -7470,8 +7470,11 @@ static const LookBool kLookBools[] = {
     LOOK_B(Haze), LOOK_B(NightVision), LOOK_B(Halation), LOOK_B(Vignette), LOOK_B(MotionBlur), LOOK_B(SoftEdges),
     LOOK_B(Clarity), LOOK_B(ClarityFiguresOnly), LOOK_B(Deband), LOOK_B(Shimmer), LOOK_B(SpecularCalm),
     LOOK_B(SharpByDistance), LOOK_B(SharpByMotion), LOOK_B(SharpenSkinOnly), LOOK_B(HudProtect), LOOK_B(IndoorMode),
-    LOOK_B(LightHalfRes), LOOK_B(MergePasses) };
+    LOOK_B(LightHalfRes), LOOK_B(MergePasses), LOOK_B(ContactShadows), LOOK_B(Wetness), LOOK_B(WetnessAlways),
+    LOOK_B(DistanceColour), LOOK_B(DayLight), LOOK_B(EyeSparkle) };
 static const LookFloat kLookFloats[] = {
+    LOOK_B(ContactShadowsStrength), LOOK_B(ContactShadowsLength), LOOK_B(WetnessStrength),
+    LOOK_B(DistanceColourStrength), LOOK_B(DayLightStrength), LOOK_B(EyeSparkleStrength),
     LOOK_B(AoStrength), LOOK_B(AoRadius), LOOK_B(IndirectStrength), LOOK_B(GodRaysStrength), LOOK_B(GodRaysLength),
     LOOK_B(EyeAdaptStrength), LOOK_B(EyeAdaptSpeed), LOOK_B(SkyGlareStrength), LOOK_B(SkinLightStrength),
     LOOK_B(AutoContrastStrength), LOOK_B(PerceptionStrength), LOOK_B(ColourAdaptStrength), LOOK_B(HazeStrength),
@@ -7612,6 +7615,30 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             DeferredSlider("Rays strength##extras", &config->DlssNrGodRaysStrength, 0.0f, 1.0f, 0.3f);
             DeferredSlider("Rays length##extras", &config->DlssNrGodRaysLength, 0.0f, 1.0f, 0.5f);
             ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrContactShadows.value_or_default();
+                if (ImGui::Checkbox("Contact shadows##my", &on))
+                    config->DlssNrContactShadows = on;
+                HelpMarker("A thin shade right where things touch: feet on the ground, stones in the grass, a cup on a "
+                           "table. Without it things often seem to float a little. From the depth.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrContactShadows.value_or_default());
+            DeferredSlider("Contact strength##my", &config->DlssNrContactShadowsStrength, 0.0f, 1.0f, 0.5f);
+            DeferredSlider("Contact length##my", &config->DlssNrContactShadowsLength, 0.0f, 1.0f, 0.5f);
+            HelpMarker("Higher: the shade reaches a little further from where things touch.");
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrDayLight.value_or_default();
+                if (ImGui::Checkbox("Light of the time of day##my", &on))
+                    config->DlssNrDayLight = on;
+                HelpMarker("A low sun outdoors (morning, evening) gives warm golden light with cooler, bluish shade; a high "
+                           "sun a clear, neutral light. From the scene measure (needs Auto look).");
+            }
+            ImGui::BeginDisabled(!config->DlssNrDayLight.value_or_default());
+            DeferredSlider("Time of day strength##my", &config->DlssNrDayLightStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
         }
 
         if (NrCard card("Eye adaptation##extraseye", menuResScale); card.IsOpen())
@@ -7650,6 +7677,21 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             ImGui::BeginDisabled(!config->DlssNrSkinLight.value_or_default());
             DeferredSlider("Skin light strength##my", &config->DlssNrSkinLightStrength, 0.0f, 1.0f, 0.5f);
             ImGui::EndDisabled();
+            ImGui::TextDisabled("Finds skin by: %s", FinishedSkinMaskInUse() ? "DLSS 5's skin" : "colour");
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrEyeSparkle.value_or_default();
+                if (ImGui::Checkbox("Catch light in the eyes##my", &on))
+                    config->DlssNrEyeSparkle = on;
+                HelpMarker("The small reflection of light in the eyes gets a little brighter, so faces look more alive. "
+                           "Needs DLSS 5's skin (Detail & Sharpness > Skin from DLSS 5): eyes are found as small gaps "
+                           "in the skin of a face. Experimental.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrEyeSparkle.value_or_default());
+            DeferredSlider("Catch light strength##my", &config->DlssNrEyeSparkleStrength, 0.0f, 1.0f, 0.4f);
+            ImGui::EndDisabled();
+            if (config->DlssNrEyeSparkle.value_or_default() && !FinishedSkinMaskInUse())
+                ImGui::TextColored(kWarnAmber, "No DLSS 5 skin now: catch light does nothing.");
         }
 
     }
@@ -7736,6 +7778,34 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             DeferredSlider("Haze strength##extras", &config->DlssNrHazeStrength, 0.0f, 1.0f, 0.35f);
             DeferredSlider("Haze starts nearer##extras", &config->DlssNrHazeDistance, 0.0f, 1.0f, 0.5f);
             HelpMarker("Higher: the haze begins closer to you.");
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrDistanceColour.value_or_default();
+                if (ImGui::Checkbox("Colour with distance##my", &on))
+                    config->DlssNrDistanceColour = on;
+                HelpMarker("Far hills and forests turn paler and a little blue, as the air does to them in nature. "
+                           "Gives depth. Works with or without the haze; its distance follows Haze starts nearer.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrDistanceColour.value_or_default());
+            DeferredSlider("Distance colour strength##my", &config->DlssNrDistanceColourStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrWetness.value_or_default();
+                if (ImGui::Checkbox("Wet ground##my", &on))
+                    config->DlssNrWetness = on;
+                HelpMarker("Ground and what faces up get darker, deeper in colour and a faint sheen of the sky, as when "
+                           "wet. By the weather: read from the sky -- grey, even and colourless means overcast or rain; "
+                           "not indoors, not in the desert. A grey sky without rain can look wet too.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrWetness.value_or_default());
+            DeferredSlider("Wet strength##my", &config->DlssNrWetnessStrength, 0.0f, 1.0f, 0.6f);
+            {
+                bool always = config->DlssNrWetnessAlways.value_or_default();
+                if (ImGui::Checkbox("Always wet (ignore the weather)##my", &always))
+                    config->DlssNrWetnessAlways = always;
+            }
             ImGui::EndDisabled();
             ImGui::Separator();
             {

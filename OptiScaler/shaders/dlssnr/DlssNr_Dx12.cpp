@@ -3144,7 +3144,9 @@ bool DlssNr_Dx12::DispatchPass(ID3D12GraphicsCommandList* InCmdList, const DlssN
 // Our sharpening by skin on the finished picture (DlssNr_Late.inl) reads the model's skin mask too, when there is one
 static bool FinishedSkinWantsModelMask(const Config& cfg)
 {
-    return cfg.DlssNrFinishedPicture.value_or_default() && cfg.DlssNrSharpenSkinOnly.value_or_default() &&
+    return cfg.DlssNrFinishedPicture.value_or_default() &&
+           (cfg.DlssNrSharpenSkinOnly.value_or_default() || cfg.DlssNrSkinLight.value_or_default() ||
+            cfg.DlssNrEyeSparkle.value_or_default()) &&
            ModelTap::Enabled() &&
            DlssNrSkinMask::ClampSource(cfg.DlssNrSkinMaskSource.value_or_default()) != DlssNrSkinMask::kColour;
 }

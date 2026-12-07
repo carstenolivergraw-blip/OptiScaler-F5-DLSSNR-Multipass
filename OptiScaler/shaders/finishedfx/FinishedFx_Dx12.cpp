@@ -17,6 +17,7 @@ Texture2D<float4> T0 : register(t0);
 Texture2D<float4> T1 : register(t1);
 Texture2D<float4> T2 : register(t2);
 Texture2D<float4> T3 : register(t3);
+Texture2D<float4> T4 : register(t4);              // the finish: DLSS 5's skin mask (D2 = 1), else unused
 cbuffer Params : register(b0)
 {
     uint W; uint H; uint Flags; uint Pad0;        // Flags: 1 HDR, 2 depth inverted, 4 reset, 8 mask present
@@ -24,6 +25,8 @@ cbuffer Params : register(b0)
     float A0; float A1; float A2; float A3;       // per shader
     float B0; float B1; float B2; float B3;
     float C0; float C1; float C2; float C3;
+    float D0; float D1; float D2; float D3;
+    float E0; float E1; float E2; float E3;
 };
 float3 Disp(float3 c) { return (Flags & 1u) != 0 ? max(c, 0.0) / (1.0 + max(c, 0.0)) : saturate(c); }
 float3 FromDisp(float3 d) { return (Flags & 1u) != 0 ? d / max(1.0 - d, 1e-4) : d; }
@@ -142,6 +145,83 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float keep = (Flags & 8u) != 0 ? HudWeight(id.xy, T2) : 0.0; // 1 = HUD: untouched
     const float3 original = d;
 
+    // The sky's colour, from a row high in the picture (haze and wet ground take it)
+    float3 skyRow = 0.0;
+    if (A0 > 0.5 || E0 > 0.0)
+    {
+        [unroll] for (int i = 0; i < 8; ++i)
+            skyRow += Disp(T0.Load(int3(int((i + 0.5) / 8.0 * W), int(H * 0.12), 0)).rgb);
+        skyRow /= 8.0;
+    }
+
+    // Wet ground (E0 strength; E1 1 = always, 0 = by the weather): what faces up gets darker, deeper in colour and a
+    // faint sheen of the sky, more at a glancing look. The weather is read from the sky: grey, even and colourless
+    // means overcast or rain; a blue sky or a sunny one means dry.
+    if (E0 > 0.0)
+    {
+        float weather = 1.0;
+        if (E1 < 0.5)
+        {
+            const float skyL = Luma(skyRow);
+            const float skySat = max(skyRow.r, max(skyRow.g, skyRow.b)) - min(skyRow.r, min(skyRow.g, skyRow.b));
+            weather = (1.0 - smoothstep(0.05, 0.12, skySat)) * smoothstep(0.2, 0.4, skyL) * (1.0 - smoothstep(0.85, 0.97, skyL));
+            if ((Flags & 256u) != 0)
+            {
+                const float4 sky = T3.Load(int3(3, 0, 0));
+                const float4 sc = T3.Load(int3(4, 0, 0));
+                if (all(isfinite(sky)) && all(isfinite(sc)))
+                {
+                    weather = saturate(weather + 0.35 * saturate(sc.z));  // fog: damp air
+                    weather *= 1.0 - saturate(sky.z);                     // indoors: dry floors
+                    weather *= 1.0 - 0.8 * saturate(sc.y);                // desert: dry
+                }
+            }
+        }
+        const float wc = DepthNear(uv);
+        if (wc > 1e-7 && weather > 0.01)
+        {
+            const float wu = DepthNear(saturate(uv - float2(0.0, 2.0 / H)));
+            const float wd = DepthNear(saturate(uv + float2(0.0, 2.0 / H)));
+            const float wl = DepthNear(saturate(uv - float2(2.0 / W, 0.0)));
+            const float wr = DepthNear(saturate(uv + float2(2.0 / W, 0.0)));
+            if (wu > 1e-7 && wd > 1e-7 && wl > 1e-7 && wr > 1e-7)
+            {
+                // Relative change of distance two pixels up and down: ground gets farther up the screen, a wall
+                // facing you hardly changes, an edge jumps
+                const float gy = (wc / wu - wc / wd);
+                const float gx = abs(wc / wl - wc / wr);
+                float up = smoothstep(0.002, 0.008, gy) * (1.0 - smoothstep(0.12, 0.3, gy));
+                up *= saturate(1.0 - gx / max(gy, 1e-6) * 0.6);
+                const float wet = up * weather * saturate(E0);
+                if (wet > 0.001)
+                {
+                    float3 lin = pow(saturate(d), 2.2) * 0.6;                 // water darkens what it soaks
+                    const float ll = Luma(lin);
+                    lin = max(ll + (lin - ll) * 1.2, 0.0);                    // and deepens its colour
+                    const float glance = smoothstep(0.004, 0.04, gy);
+                    lin += pow(saturate(skyRow), 2.2) * (0.02 + 0.1 * glance); // the sky's sheen
+                    d = lerp(d, pow(saturate(lin), 1.0 / 2.2), wet);
+                }
+            }
+        }
+    }
+
+    // Colour with distance (E2): far hills and forests turn paler and a little blue, as air does to them
+    if (E2 > 0.0)
+    {
+        const float w = DepthNear(uv);
+        if (w > 1e-7)
+        {
+            const float k = exp2(lerp(-19.0, -11.0, saturate(A2)));
+            const float f = (1.0 - exp(-k * 0.7 / w)) * saturate(E2);
+            float3 lab = ToOklab(pow(saturate(d), 2.2));
+            lab.yz *= 1.0 - 0.45 * f;
+            lab.z -= 0.022 * f;
+            lab.x = lerp(lab.x, max(lab.x, 0.6), 0.2 * f);
+            d = pow(saturate(FromOklab(lab)), 1.0 / 2.2);
+        }
+    }
+
     // Aerial perspective: toward the sky's colour with distance (the sky itself, at infinity, is left as it is)
     if (A0 > 0.5)
     {
@@ -164,10 +244,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                 if (all(isfinite(sc)))
                     haze *= max(0.0, 1.0 + saturate(B3) * (0.4 * saturate(sc.y) - 0.4 * saturate(sc.z) - 0.2 * saturate(sc.x)));
             }
-            float3 sky = 0.0;
-            [unroll] for (int i = 0; i < 8; ++i)
-                sky += Disp(T0.Load(int3(int((i + 0.5) / 8.0 * W), int(H * 0.12), 0)).rgb);
-            sky /= 8.0;
+            const float3 sky = skyRow;
             // Haze is brighter and paler than the distant scene: a light, desaturated version of the sky
             // Half the sky's light, half this pixel made paler: the sky keeps its gradient, far land loses contrast
             const float3 skyHaze = lerp(float3(Luma(sky), Luma(sky), Luma(sky)), sky, 0.6) * 0.9 + 0.05;
@@ -425,6 +502,28 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     if (A0 > 0.5)
         d *= 1.0 - saturate(A1) * parts.x * 0.85;
 
+    // Contact shadows (D0 strength, D1 length): where something stands close above a surface, a thin shade beneath
+    // it -- feet on the ground, stones in the grass, a cup on a table. A fan of samples opening up the screen: what
+    // shades a surface lies above it, a little nearer (touching), not much nearer (something far in front).
+    if (D0 > 0.0)
+    {
+        const float wc = DepthNear(uv);
+        if (wc > 1e-7)
+        {
+            const float rpx = lerp(0.004, 0.016, saturate(D1)) * H;
+            float shade = 0.0;
+            [unroll] for (int i = 0; i < 8; ++i)
+            {
+                const float a = -1.5707963 + ((i + noise) / 8.0 - 0.5) * 2.4;
+                const float r = (0.25 + 0.75 * frac(noise + i * 0.618)) * rpx;
+                const float ws = DepthNear(saturate(uv + float2(cos(a), sin(a)) * r / float2(W, H)));
+                const float n = ws > 1e-7 ? 1.0 - wc / ws : -1.0;
+                shade += smoothstep(0.003, 0.015, n) * (1.0 - smoothstep(0.05, 0.12, n));
+            }
+            d *= 1.0 - saturate(D0) * (shade / 8.0) * 0.7;
+        }
+    }
+
     // Indirect light (A3 strength): colour bounced off lit surfaces nearby at about the same distance, so a sunny
     // meadow tints the shade beside it; strongest in the shade, little on what is bright already
     if (A3 > 0.0)
@@ -649,6 +748,15 @@ float SkinWeight(float3 d)
     const float lit = smoothstep(0.12, 0.2, y) * (1.0 - smoothstep(0.92, 0.98, y));
     return inCr * inCb * lit;
 }
+// DLSS 5's own skin mask (T4, D2 = 1), scaled to this picture: 1 = skin
+float ModelSkin(int2 p)
+{
+    uint mw, mh;
+    T4.GetDimensions(mw, mh);
+    const int2 q = clamp(p, int2(0, 0), int2(W - 1, H - 1));
+    const uint2 mp = min(uint2(float2(q) * float2(mw, mh) / float2(W, H)), uint2(mw - 1, mh - 1));
+    return saturate(T4.Load(int3(mp, 0)).r);
+}
 [numthreads(16, 16, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
@@ -658,6 +766,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float3 d = Disp(c4.rgb);
     const float3 original = d;
     const float keep = (Flags & 8u) != 0 ? HudWeight(id.xy, T2) : 0.0;
+    const bool modelSkin = D2 > 0.5;
+
+    // The scene (4x1 measure) as the steps below use it
+    const float4 scene = C2 > 0.0 ? T3.Load(int3(4, 0, 0)) * saturate(C2) : float4(0.0, 0.0, 0.0, 0.0);
+    const bool sceneOk = all(isfinite(scene));
+    const float fogNow = sceneOk ? saturate(scene.z) : 0.0;
 
     // Motion blur: along this pixel's own motion, half of it, as a film camera's shutter
     if (A2 > 0.0)
@@ -713,10 +827,11 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         around /= 8.0;
     }
 
-    // Light through skin: with bright light behind, ears, nose and fingers glow a little warm red
+    // Light through skin: with bright light behind, ears, nose and fingers glow a little warm red (on DLSS 5's skin
+    // mask when there is one, else by colour)
     if (C0 > 0.0)
     {
-        const float skin = SkinWeight(d);
+        const float skin = modelSkin ? ModelSkin(int2(id.xy)) : SkinWeight(d);
         const float backlit = saturate((around - Luma(d) - 0.05) * 2.0);
         d += skin * backlit * float3(0.85, 0.32, 0.18) * saturate(C0) * 0.35;
     }
@@ -730,11 +845,59 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         d += (1.0 - d) * veil * float3(1.0, 0.98, 0.95);
     }
 
+    // Catch light in the eyes (D1, only on DLSS 5's skin mask): a small hole in the skin with skin all round is an
+    // eye; its brightest bit, the light the eye already reflects, gets a little brighter
+    if (D1 > 0.0 && modelSkin)
+    {
+        if (ModelSkin(int2(id.xy)) < 0.35)
+        {
+            float ring = 0.0;
+            const float r = max(0.006 * H, 3.0);
+            [unroll] for (int i = 0; i < 8; ++i)
+            {
+                const float a = i * 0.7853982;
+                ring += step(0.6, ModelSkin(int2(float2(id.xy) + float2(cos(a), sin(a)) * r)));
+            }
+            const float hole = saturate((ring - 6.0) / 2.0);
+            if (hole > 0.0)
+            {
+                float mean = 0.0;
+                [unroll] for (int j = 0; j < 8; ++j)
+                {
+                    const float a = j * 0.7853982 + 0.39;
+                    const int2 p = clamp(int2(float2(id.xy) + float2(cos(a), sin(a)) * 2.0), int2(0, 0), int2(W - 1, H - 1));
+                    mean += Luma(Disp(T0.Load(int3(p, 0)).rgb));
+                }
+                mean /= 8.0;
+                const float peak = saturate((Luma(d) - mean) * 6.0);
+                d += (1.0 - d) * peak * hole * saturate(D1) * 0.5;
+            }
+        }
+    }
+
+    // Light of the time of day (D0): a low sun outdoors gives warm golden light with cooler, bluish shade; a bright
+    // high sun a clear, neutral, slightly cool light
+    if (D0 > 0.0)
+    {
+        const float4 sc = T3.Load(int3(4, 0, 0));
+        const float4 sk = T3.Load(int3(3, 0, 0));
+        const float bright0 = T3.Load(int3(0, 0, 0)).x;
+        if (all(isfinite(sc)) && all(isfinite(sk)) && isfinite(bright0))
+        {
+            const float outdoors = 1.0 - saturate(sk.z);
+            const float golden = saturate(sc.w) * outdoors * saturate(D0);
+            const float noon = saturate((bright0 + 4.0) / 3.5) * (1.0 - saturate(sc.w)) * outdoors * saturate(D0);
+            const float L = Luma(d);
+            float3 lin = pow(saturate(d), 2.2);
+            lin *= lerp(1.0, float3(1.10, 1.0, 0.82), golden * 0.8);
+            lin += (1.0 - L) * (1.0 - L) * float3(-0.004, 0.0, 0.012) * golden;
+            lin *= lerp(1.0, float3(0.98, 1.0, 1.03), noon * 0.5);
+            d = pow(saturate(lin), 1.0 / 2.2);
+        }
+    }
+
     // Auto contrast: greyed blacks are taken back, a dull picture without real whites is stretched a little, the
     // middle moves toward a natural middle grey; all of it limited, so it corrects and never restyles
-    const float4 scene = C2 > 0.0 ? T3.Load(int3(4, 0, 0)) * saturate(C2) : float4(0.0, 0.0, 0.0, 0.0);
-    const bool sceneOk = all(isfinite(scene));
-    const float fogNow = sceneOk ? saturate(scene.z) : 0.0;
     if ((Flags & 32u) != 0)
     {
         const float4 tn = T3.Load(int3(1, 0, 0));
@@ -887,7 +1050,9 @@ struct FxConstants
     float A[4];
     float B[4];
     float C[4];
-    uint32_t Pad[44];
+    float D[4];
+    float E[4];
+    uint32_t Pad[36];
 };
 static_assert(sizeof(FxConstants) == 256);
 } // namespace
@@ -896,7 +1061,7 @@ FinishedFx_Dx12::FinishedFx_Dx12(std::string InName, ID3D12Device* InDevice) : S
 {
     if (InDevice == nullptr)
         return;
-    if (!SetupRootSignature(InDevice, 4, 1, 1))
+    if (!SetupRootSignature(InDevice, 5, 1, 1))
     {
         LOG_ERROR("[{0}] Failed to setup root signature", _name);
         return;
@@ -978,6 +1143,7 @@ bool FinishedFx_Dx12::LearnHud(ID3D12GraphicsCommandList* cmd, ID3D12Resource* c
     CreateShaderResourceView(_device, previous, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, motion, heap.GetSrvCPU(2));
     CreateShaderResourceView(_device, current, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, current, heap.GetSrvCPU(4));
     CreateUnorderedAccessView(_device, mask, heap.GetUavCPU(0), 0);
     const auto desc = mask->GetDesc();
     const auto md = motion->GetDesc();
@@ -1009,6 +1175,7 @@ bool FinishedFx_Dx12::RestoreHud(ID3D12GraphicsCommandList* cmd, ID3D12Resource*
     CreateShaderResourceView(_device, before, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, mask, heap.GetSrvCPU(2));
     CreateShaderResourceView(_device, effect, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, effect, heap.GetSrvCPU(4));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const auto desc = out->GetDesc();
     FxConstants c {};
@@ -1031,6 +1198,7 @@ bool FinishedFx_Dx12::RestoreHudInPlace(ID3D12GraphicsCommandList* cmd, ID3D12Re
     CreateShaderResourceView(_device, before, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, mask, heap.GetSrvCPU(2));
     CreateShaderResourceView(_device, before, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, before, heap.GetSrvCPU(4));
     CreateUnorderedAccessView(_device, effect, heap.GetUavCPU(0), 0);
     const auto desc = effect->GetDesc();
     FxConstants c {};
@@ -1049,12 +1217,13 @@ bool FinishedFx_Dx12::Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in
 {
     if (!cmd || !in || !out || !Ensure())
         return false;
-    const bool indoor = measure && (s.indoorStrength > 0.0f || s.sceneStrength > 0.0f);
+    const bool indoor = measure && (s.indoorStrength > 0.0f || s.sceneStrength > 0.0f || (s.wet && !s.wetAlways));
     FrameDescriptorHeap& heap = NextHeap();
     CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
     CreateShaderResourceView(_device, depth ? depth : in, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(2));
     CreateShaderResourceView(_device, indoor ? measure : in, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, indoor ? measure : in, heap.GetSrvCPU(4));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const auto desc = out->GetDesc();
     FxConstants c {};
@@ -1091,6 +1260,9 @@ bool FinishedFx_Dx12::Realism(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in
     c.A[3] = indoor ? clamp01(s.indoorStrength) : 0.0f;
     c.B[3] = indoor ? clamp01(s.sceneStrength) : 0.0f;
     c.Flags |= indoor ? 256u : 0u;
+    c.E[0] = (s.wet && depth) ? clamp01(s.wetStrength) : 0.0f;
+    c.E[1] = s.wetAlways ? 1.0f : 0.0f;
+    c.E[2] = (s.distanceColour && depth) ? clamp01(s.distanceColourStrength) : 0.0f;
     if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
         return false;
     if (indoor)
@@ -1147,6 +1319,8 @@ bool FinishedFx_Dx12::Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, 
     c.C[1] = clamp01(s.godRaysStrength);
     c.C[2] = clamp01(s.godRaysLength);
     c.A[3] = (s.indirect && depth) ? clamp01(s.indirectStrength) : 0.0f;
+    c.D[0] = (s.contact && depth) ? clamp01(s.contactStrength) : 0.0f;
+    c.D[1] = clamp01(s.contactLength);
 
     // Half resolution for occlusion and rays: the half texture must be (W+1)/2 x (H+1)/2, in UNORDERED_ACCESS
     bool useHalf = half != nullptr && depth != nullptr && (c.A[0] > 0.5f || c.C[0] > 0.5f);
@@ -1163,6 +1337,7 @@ bool FinishedFx_Dx12::Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, 
         CreateShaderResourceView(_device, depth, heap.GetSrvCPU(1));
         CreateShaderResourceView(_device, in, heap.GetSrvCPU(2));
         CreateShaderResourceView(_device, in, heap.GetSrvCPU(3));
+        CreateShaderResourceView(_device, in, heap.GetSrvCPU(4));
         CreateUnorderedAccessView(_device, sun, heap.GetUavCPU(0), 0);
         if (!CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
             return false;
@@ -1184,6 +1359,7 @@ bool FinishedFx_Dx12::Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, 
         CreateShaderResourceView(_device, depth, heap.GetSrvCPU(1));
         CreateShaderResourceView(_device, in, heap.GetSrvCPU(2));
         CreateShaderResourceView(_device, rays ? sun : in, heap.GetSrvCPU(3));
+        CreateShaderResourceView(_device, rays ? sun : in, heap.GetSrvCPU(4));
         CreateUnorderedAccessView(_device, half, heap.GetUavCPU(0), 0);
         if (CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0)))
         {
@@ -1204,6 +1380,7 @@ bool FinishedFx_Dx12::Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, 
     CreateShaderResourceView(_device, depth ? depth : in, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(2));
     CreateShaderResourceView(_device, useHalf ? half : (rays ? sun : in), heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, useHalf ? half : (rays ? sun : in), heap.GetSrvCPU(4));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const bool ok = CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0));
     if (ok)
@@ -1233,6 +1410,7 @@ bool FinishedFx_Dx12::Deband(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     CreateShaderResourceView(_device, in, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, in, heap.GetSrvCPU(2));
     CreateShaderResourceView(_device, in, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, in, heap.GetSrvCPU(4));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const auto desc = out->GetDesc();
     FxConstants c {};
@@ -1279,6 +1457,7 @@ bool FinishedFx_Dx12::Stabilize(ID3D12GraphicsCommandList* cmd, ID3D12Resource* 
     CreateShaderResourceView(_device, shimmer ? history : in, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, shimmer ? motion : in, heap.GetSrvCPU(2));
     CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(4));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const auto desc = out->GetDesc();
     FxConstants c {};
@@ -1299,7 +1478,7 @@ bool FinishedFx_Dx12::Stabilize(ID3D12GraphicsCommandList* cmd, ID3D12Resource* 
 
 bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, ID3D12Resource* motion,
                              ID3D12Resource* mask, ID3D12Resource* adapt, ID3D12Resource* out,
-                             const FinishSettings& s, ID3D12Resource* depth)
+                             const FinishSettings& s, ID3D12Resource* depth, ID3D12Resource* skinMask)
 {
     if (!cmd || !in || !out || !Ensure())
         return false;
@@ -1313,10 +1492,12 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     const bool glare = s.skyGlare && adapt && depth;
     const bool indoor = s.indoor && adapt && depth;
     const bool scene = s.scene && adapt;
-    const bool measure = eye || autoContrast || perception || colourAdapt || glare || indoor || scene;
+    const bool dayLight = s.dayLight && adapt;
+    const bool sparkle = s.eyeSparkle && skinMask;
+    const bool measure = eye || autoContrast || perception || colourAdapt || glare || indoor || scene || dayLight;
     const bool softEdges = s.softEdges;
     const bool skinLight = s.skinLight;
-    if (!blur && !measure && !softEdges && !skinLight)
+    if (!blur && !measure && !softEdges && !skinLight && !sparkle)
         return false;
 
     FxConstants c {};
@@ -1336,6 +1517,9 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     c.C[0] = skinLight ? clamp01(s.skinLightStrength) : 0.0f;
     c.C[1] = indoor ? clamp01(s.indoorStrength) : 0.0f;
     c.C[2] = scene ? clamp01(s.sceneStrength) : 0.0f;
+    c.D[0] = dayLight ? clamp01(s.dayLightStrength) : 0.0f;
+    c.D[1] = sparkle ? clamp01(s.eyeSparkleStrength) : 0.0f;
+    c.D[2] = skinMask ? 1.0f : 0.0f;
 
     if (measure)
     {
@@ -1359,6 +1543,7 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
         CreateShaderResourceView(_device, depth ? depth : in, heap.GetSrvCPU(1));
         CreateShaderResourceView(_device, in, heap.GetSrvCPU(2));
         CreateShaderResourceView(_device, in, heap.GetSrvCPU(3));
+        CreateShaderResourceView(_device, in, heap.GetSrvCPU(4));
         CreateUnorderedAccessView(_device, adapt, heap.GetUavCPU(0), 0);
         if (!CreateConstantsBuffer(_device, heap, e, heap.GetCbvCPU(0)))
             return false;
@@ -1378,6 +1563,7 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     CreateShaderResourceView(_device, blur ? motion : in, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(2));
     CreateShaderResourceView(_device, measure ? adapt : in, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, skinMask ? skinMask : in, heap.GetSrvCPU(4));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const bool ok = CreateConstantsBuffer(_device, heap, c, heap.GetCbvCPU(0));
     if (ok)
@@ -1404,6 +1590,7 @@ bool FinishedFx_Dx12::SharpAdapt(ID3D12GraphicsCommandList* cmd, ID3D12Resource*
     CreateShaderResourceView(_device, byDistance ? depth : in, heap.GetSrvCPU(1));
     CreateShaderResourceView(_device, byMotion ? motion : in, heap.GetSrvCPU(2));
     CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(3));
+    CreateShaderResourceView(_device, mask ? mask : in, heap.GetSrvCPU(4));
     CreateUnorderedAccessView(_device, out, heap.GetUavCPU(0), 0);
     const auto desc = out->GetDesc();
     FxConstants c {};

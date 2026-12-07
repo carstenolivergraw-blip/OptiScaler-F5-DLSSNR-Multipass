@@ -105,6 +105,10 @@ jobs:
         ./tools/compile_superior_vk.ps1
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    - name: Check the shaders built at runtime (FinishedFx, RCAS)
+      shell: cmd
+      run: python tools\check_runtime_shaders.py
+
     - name: Add MSBuild to PATH
       uses: microsoft/setup-msbuild@v2
 

@@ -928,7 +928,12 @@ static bool g_eyeValid = false;
 // between frames. A step that cannot run is left out; with none run the picture stays as NR made it.
 // The model's skin mask (DLSS 5) for our sharpening by skin: only when the model's mask is the one in use and fresh,
 // else nullptr and the colour test runs as before
+static ID3D12Resource* FinishedSkinMaskAny();
 static ID3D12Resource* FinishedSkinMask()
+{
+    return FinishedSkinMaskAny();
+}
+static ID3D12Resource* FinishedSkinMaskAny()
 {
     const Config* c = Config::Instance();
     if (!ModelTap::Enabled() ||
@@ -959,6 +964,9 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
     if (!stable)
         g_stableValid = false;
     const bool sceneMeasure = AutoOn() && (Config::Instance()->DlssNrEyeAdapt.value_or_default() ||
+                                           Config::Instance()->DlssNrDayLight.value_or_default() ||
+                                           (Config::Instance()->DlssNrWetness.value_or_default() &&
+                                            !Config::Instance()->DlssNrWetnessAlways.value_or_default()) ||
                                            Config::Instance()->DlssNrAutoContrast.value_or_default() ||
                                            Config::Instance()->DlssNrPerception.value_or_default() ||
                                            Config::Instance()->DlssNrColourAdapt.value_or_default() ||
@@ -1275,6 +1283,9 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             ls.godRaysLength = cfg->DlssNrGodRaysLength.value_or_default();
             ls.indirect = cfg->DlssNrIndirectLight.value_or_default();
             ls.indirectStrength = cfg->DlssNrIndirectStrength.value_or_default();
+            ls.contact = cfg->DlssNrContactShadows.value_or_default();
+            ls.contactStrength = cfg->DlssNrContactShadowsStrength.value_or_default();
+            ls.contactLength = cfg->DlssNrContactShadowsLength.value_or_default();
             ls.depthInverted = frame.DepthInverted;
             ls.isHdr = hdr;
             ls.haveMask = hudMaskReadable;
@@ -1561,6 +1572,11 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             rs.halationThreshold = cfg->DlssNrHalationThreshold.value_or_default();
             rs.vignette = cfg->DlssNrVignette.value_or_default();
             rs.vignetteStrength = cfg->DlssNrVignetteStrength.value_or_default();
+            rs.wet = cfg->DlssNrWetness.value_or_default();
+            rs.wetStrength = cfg->DlssNrWetnessStrength.value_or_default();
+            rs.wetAlways = cfg->DlssNrWetnessAlways.value_or_default();
+            rs.distanceColour = cfg->DlssNrDistanceColour.value_or_default();
+            rs.distanceColourStrength = cfg->DlssNrDistanceColourStrength.value_or_default();
             rs.depthInverted = frame.DepthInverted;
             rs.isHdr = hdr;
             rs.haveMask = hudMaskReadable;
@@ -1574,8 +1590,9 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             rs.indoorStrength = indoor ? AutoScaled(cfg->DlssNrIndoorStrength.value_or_default()) : 0.0f;
             rs.sceneStrength = scene ? AutoScaled(cfg->DlssNrSceneStrength.value_or_default()) : 0.0f;
             const auto [in, out] = prepare();
+            const bool wetByWeather = measured && rs.wet && !rs.wetAlways;
             const bool ran = g_finishedFx->Realism(cmd, in, depth, hudMaskReadable ? g_hudMask.Get() : nullptr, out, rs,
-                                                   (indoor || scene) ? g_eyeAdapt.Get() : nullptr);
+                                                   (indoor || scene || wetByWeather) ? g_eyeAdapt.Get() : nullptr);
             finish(ran);
             FxTiming::Mark(cmd, FinishedStep::Realism);
             static bool said = false;
@@ -1622,6 +1639,11 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.skinLightStrength = cfg->DlssNrSkinLightStrength.value_or_default();
             fs.indoor = cfg->DlssNrIndoorMode.value_or_default() && autoOn;
             fs.indoorStrength = AutoScaled(cfg->DlssNrIndoorStrength.value_or_default());
+            fs.dayLight = cfg->DlssNrDayLight.value_or_default() && autoOn;
+            fs.dayLightStrength = AutoScaled(cfg->DlssNrDayLightStrength.value_or_default());
+            fs.eyeSparkle = cfg->DlssNrEyeSparkle.value_or_default();
+            fs.eyeSparkleStrength = cfg->DlssNrEyeSparkleStrength.value_or_default();
+            ID3D12Resource* const skinMask = (fs.skinLight || fs.eyeSparkle) ? FinishedSkinMaskAny() : nullptr;
             fs.depthInverted = frame.DepthInverted;
             fs.depthX = frame.DepthSubrectBaseX;
             fs.depthY = frame.DepthSubrectBaseY;
@@ -1640,14 +1662,14 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.isHdr = hdr;
             fs.haveMask = hudMaskReadable;
             if (fs.motionBlur || fs.eye || fs.autoContrast || fs.perception || fs.colourAdapt || fs.skyGlare ||
-                fs.softEdges || fs.skinLight || fs.indoor || fs.scene)
+                fs.softEdges || fs.skinLight || fs.indoor || fs.scene || fs.dayLight || (fs.eyeSparkle && skinMask))
             {
                 const auto [in, out] = prepare();
                 const bool ran = g_finishedFx->Finish(cmd, in, motion, hudMaskReadable ? g_hudMask.Get() : nullptr,
-                                                      g_eyeAdapt.Get(), out, fs, depth);
+                                                      g_eyeAdapt.Get(), out, fs, depth, skinMask);
                 finish(ran);
                 g_eyeValid = ran && (fs.eye || fs.autoContrast || fs.perception || fs.colourAdapt || fs.skyGlare ||
-                                     fs.indoor || fs.scene);
+                                     fs.indoor || fs.scene || fs.dayLight);
                 FxTiming::Mark(cmd, FinishedStep::Finish);
                 static bool said = false;
                 if (ran && !std::exchange(said, true))
@@ -2367,16 +2389,19 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
             g_finishedWidth = (unsigned) desc.Width;
             g_finishedHeight = desc.Height;
             const bool realism = c->DlssNrHaze.value_or_default() || c->DlssNrNightVision.value_or_default() ||
-                                 c->DlssNrHalation.value_or_default() || c->DlssNrVignette.value_or_default();
+                                 c->DlssNrHalation.value_or_default() || c->DlssNrVignette.value_or_default() ||
+                                 c->DlssNrWetness.value_or_default() || c->DlssNrDistanceColour.value_or_default();
             const bool light = c->DlssNrAmbientOcclusion.value_or_default() || c->DlssNrClarity.value_or_default() ||
-                               c->DlssNrGodRays.value_or_default() || c->DlssNrIndirectLight.value_or_default();
+                               c->DlssNrGodRays.value_or_default() || c->DlssNrIndirectLight.value_or_default() ||
+                               c->DlssNrContactShadows.value_or_default();
             const bool stable = c->DlssNrShimmer.value_or_default() || c->DlssNrSpecularCalm.value_or_default();
             const bool finishFx = c->DlssNrMotionBlur.value_or_default() || c->DlssNrEyeAdapt.value_or_default() ||
                                   c->DlssNrSceneAuto.value_or_default() ||
                                   c->DlssNrAutoContrast.value_or_default() || c->DlssNrPerception.value_or_default() ||
                                   c->DlssNrColourAdapt.value_or_default() || c->DlssNrSkyGlare.value_or_default() ||
                                   c->DlssNrSoftEdges.value_or_default() || c->DlssNrSkinLight.value_or_default() ||
-                                  c->DlssNrIndoorMode.value_or_default();
+                                  c->DlssNrIndoorMode.value_or_default() || c->DlssNrDayLight.value_or_default() ||
+                                  c->DlssNrEyeSparkle.value_or_default();
             const bool sharpAdapt = c->DlssNrSharpByDistance.value_or_default() || c->DlssNrSharpByMotion.value_or_default();
             const bool deband = c->DlssNrDeband.value_or_default();
             if (!g_lookBypass && (sharpen || fakeHdr || cloud || dof || colour || realism || light || deband ||
