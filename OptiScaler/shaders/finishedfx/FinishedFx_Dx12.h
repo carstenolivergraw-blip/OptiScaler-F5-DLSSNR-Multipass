@@ -157,6 +157,10 @@ class FinishedFx_Dx12 : public Shader_Dx12
         float dayLightStrength = 0.5f;
         bool eyeSparkle = false; // catch light in the eyes (DLSS 5's skin mask)
         float eyeSparkleStrength = 0.4f;
+        bool leafLight = false;  // light through leaves
+        float leafLightStrength = 0.5f;
+        bool localAdapt = false; // local eye adaptation
+        float localAdaptStrength = 0.4f;
         bool depthInverted = true;
         unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0;
         bool eyeReset = false; // the scene measure starts over

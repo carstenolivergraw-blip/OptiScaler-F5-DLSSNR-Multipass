@@ -1607,9 +1607,11 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             g_finishedFx = std::make_unique<FinishedFx_Dx12>("Finished picture realism", Late::device.Get());
         const auto* cfg = Config::Instance();
         const bool eye = cfg->DlssNrEyeAdapt.value_or_default() && AutoOn();
+        if (g_eyeAdapt && g_eyeAdapt->GetDesc().Width < 6)
+            g_eyeAdapt.Reset();
         if (sceneMeasure && !g_eyeAdapt)
         {
-            g_eyeAdapt.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 5, 1));
+            g_eyeAdapt.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 6, 1));
             g_eyeValid = false;
         }
         if (g_finishedFx && g_finishedFx->IsInit())
@@ -1643,6 +1645,10 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.dayLightStrength = AutoScaled(cfg->DlssNrDayLightStrength.value_or_default());
             fs.eyeSparkle = cfg->DlssNrEyeSparkle.value_or_default();
             fs.eyeSparkleStrength = cfg->DlssNrEyeSparkleStrength.value_or_default();
+            fs.leafLight = cfg->DlssNrLeafLight.value_or_default();
+            fs.leafLightStrength = cfg->DlssNrLeafLightStrength.value_or_default();
+            fs.localAdapt = cfg->DlssNrLocalAdapt.value_or_default();
+            fs.localAdaptStrength = cfg->DlssNrLocalAdaptStrength.value_or_default();
             ID3D12Resource* const skinMask = (fs.skinLight || fs.eyeSparkle) ? FinishedSkinMaskAny() : nullptr;
             fs.depthInverted = frame.DepthInverted;
             fs.depthX = frame.DepthSubrectBaseX;
@@ -1662,7 +1668,8 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.isHdr = hdr;
             fs.haveMask = hudMaskReadable;
             if (fs.motionBlur || fs.eye || fs.autoContrast || fs.perception || fs.colourAdapt || fs.skyGlare ||
-                fs.softEdges || fs.skinLight || fs.indoor || fs.scene || fs.dayLight || (fs.eyeSparkle && skinMask))
+                fs.softEdges || fs.skinLight || fs.indoor || fs.scene || fs.dayLight || (fs.eyeSparkle && skinMask) ||
+                fs.leafLight || fs.localAdapt)
             {
                 const auto [in, out] = prepare();
                 const bool ran = g_finishedFx->Finish(cmd, in, motion, hudMaskReadable ? g_hudMask.Get() : nullptr,
@@ -2401,7 +2408,8 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
                                   c->DlssNrColourAdapt.value_or_default() || c->DlssNrSkyGlare.value_or_default() ||
                                   c->DlssNrSoftEdges.value_or_default() || c->DlssNrSkinLight.value_or_default() ||
                                   c->DlssNrIndoorMode.value_or_default() || c->DlssNrDayLight.value_or_default() ||
-                                  c->DlssNrEyeSparkle.value_or_default();
+                                  c->DlssNrEyeSparkle.value_or_default() || c->DlssNrLeafLight.value_or_default() ||
+                                  c->DlssNrLocalAdapt.value_or_default();
             const bool sharpAdapt = c->DlssNrSharpByDistance.value_or_default() || c->DlssNrSharpByMotion.value_or_default();
             const bool deband = c->DlssNrDeband.value_or_default();
             if (!g_lookBypass && (sharpen || fakeHdr || cloud || dof || colour || realism || light || deband ||

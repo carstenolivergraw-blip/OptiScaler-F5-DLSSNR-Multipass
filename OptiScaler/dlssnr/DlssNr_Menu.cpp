@@ -7471,10 +7471,11 @@ static const LookBool kLookBools[] = {
     LOOK_B(Clarity), LOOK_B(ClarityFiguresOnly), LOOK_B(Deband), LOOK_B(Shimmer), LOOK_B(SpecularCalm),
     LOOK_B(SharpByDistance), LOOK_B(SharpByMotion), LOOK_B(SharpenSkinOnly), LOOK_B(HudProtect), LOOK_B(IndoorMode),
     LOOK_B(LightHalfRes), LOOK_B(MergePasses), LOOK_B(ContactShadows), LOOK_B(Wetness), LOOK_B(WetnessAlways),
-    LOOK_B(DistanceColour), LOOK_B(DayLight), LOOK_B(EyeSparkle) };
+    LOOK_B(DistanceColour), LOOK_B(DayLight), LOOK_B(EyeSparkle), LOOK_B(LeafLight), LOOK_B(LocalAdapt) };
 static const LookFloat kLookFloats[] = {
     LOOK_B(ContactShadowsStrength), LOOK_B(ContactShadowsLength), LOOK_B(WetnessStrength),
     LOOK_B(DistanceColourStrength), LOOK_B(DayLightStrength), LOOK_B(EyeSparkleStrength),
+    LOOK_B(LeafLightStrength), LOOK_B(LocalAdaptStrength),
     LOOK_B(AoStrength), LOOK_B(AoRadius), LOOK_B(IndirectStrength), LOOK_B(GodRaysStrength), LOOK_B(GodRaysLength),
     LOOK_B(EyeAdaptStrength), LOOK_B(EyeAdaptSpeed), LOOK_B(SkyGlareStrength), LOOK_B(SkinLightStrength),
     LOOK_B(AutoContrastStrength), LOOK_B(PerceptionStrength), LOOK_B(ColourAdaptStrength), LOOK_B(HazeStrength),
@@ -7656,6 +7657,18 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             ImGui::EndDisabled();
             ImGui::Separator();
             {
+                bool on = config->DlssNrLocalAdapt.value_or_default();
+                if (ImGui::Checkbox("Local adaptation##my", &on))
+                    config->DlssNrLocalAdapt = on;
+                HelpMarker("Like your eyes: you still see into a shade right beside bright sunlight, and a bright patch "
+                           "among dark does not blind you. Lifts what is darker than its surroundings, tames what is "
+                           "much brighter. Too high flattens the picture.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrLocalAdapt.value_or_default());
+            DeferredSlider("Local adaptation strength##my", &config->DlssNrLocalAdaptStrength, 0.0f, 1.0f, 0.4f);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+            {
                 bool on = config->DlssNrSkyGlare.value_or_default();
                 if (ImGui::Checkbox("Glare of a bright sky##my", &on))
                     config->DlssNrSkyGlare = on;
@@ -7692,6 +7705,17 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             ImGui::EndDisabled();
             if (config->DlssNrEyeSparkle.value_or_default() && !FinishedSkinMaskInUse())
                 ImGui::TextColored(kWarnAmber, "No DLSS 5 skin now: catch light does nothing.");
+            ImGui::Separator();
+            {
+                bool on = config->DlssNrLeafLight.value_or_default();
+                if (ImGui::Checkbox("Light through leaves##my", &on))
+                    config->DlssNrLeafLight = on;
+                HelpMarker("Against the light, leaves and grass glow a little yellow-green, as sunlight shines through "
+                           "them.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrLeafLight.value_or_default());
+            DeferredSlider("Leaf light strength##my", &config->DlssNrLeafLightStrength, 0.0f, 1.0f, 0.5f);
+            ImGui::EndDisabled();
         }
 
     }
@@ -7796,8 +7820,9 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
                 if (ImGui::Checkbox("Wet ground##my", &on))
                     config->DlssNrWetness = on;
                 HelpMarker("Ground and what faces up get darker, deeper in colour and a faint sheen of the sky, as when "
-                           "wet. By the weather: read from the sky -- grey, even and colourless means overcast or rain; "
-                           "not indoors, not in the desert. A grey sky without rain can look wet too.");
+                           "wet. By the weather: rain seen falling (thin streaks against the sky and far land) wets the "
+                           "world within seconds, and it dries over a minute or two after; a grey sky alone only a "
+                           "little. Not indoors, not in the desert. Needs Auto look.");
             }
             ImGui::BeginDisabled(!config->DlssNrWetness.value_or_default());
             DeferredSlider("Wet strength##my", &config->DlssNrWetnessStrength, 0.0f, 1.0f, 0.6f);

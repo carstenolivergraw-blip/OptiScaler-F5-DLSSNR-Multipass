@@ -519,6 +519,11 @@ class Config
     CustomOptional<float> DlssNrDayLightStrength { 0.5f };
     CustomOptional<bool> DlssNrEyeSparkle { false };
     CustomOptional<float> DlssNrEyeSparkleStrength { 0.4f };
+    // Test 23: light through leaves, local eye adaptation (rain is seen by the scene measure for wet ground)
+    CustomOptional<bool> DlssNrLeafLight { false };
+    CustomOptional<float> DlssNrLeafLightStrength { 0.5f };
+    CustomOptional<bool> DlssNrLocalAdapt { false };
+    CustomOptional<float> DlssNrLocalAdaptStrength { 0.4f };
     CustomOptional<bool> DlssNrProfileWithLook { true };
     CustomOptional<float> DlssNrLookFadeSeconds { 2.0f };
     CustomOptional<bool> DlssNrLookSplit { false };

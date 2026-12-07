@@ -317,6 +317,7 @@ inline constexpr std::string_view kLeftOutKeys[] = {
     "DayLightStrength",
     "EyeSparkle",
     "EyeSparkleStrength",
+    "LeafLight", "LeafLightStrength", "LocalAdapt", "LocalAdaptStrength",
     "ProfileWithLook",
     "LookFadeSeconds",
     "LookSplit",
@@ -463,6 +464,7 @@ inline constexpr std::string_view kLookKeys[] = {
     "SharpByDistance", "SharpByMotion", "SharpAdaptStrength", "SkinLight", "SkinLightStrength", "IndoorMode",
     "IndoorStrength", "AutoLook", "AutoLookLevel", "SceneAuto", "SceneStrength", "AutoDisplay", "AutoEyeSpeed",
     "ContactShadows", "ContactShadowsStrength", "ContactShadowsLength", "Wetness", "WetnessStrength", "WetnessAlways", "DistanceColour", "DistanceColourStrength", "DayLight", "DayLightStrength", "EyeSparkle", "EyeSparkleStrength",
+    "LeafLight", "LeafLightStrength", "LocalAdapt", "LocalAdaptStrength",
     // other sections of the ini: [FakeHDR], [Sharpness], [CAS]
     "FakeHdrEnabled", "FakeHdrAfterNr", "FakeHdrPower", "FakeHdrRadius1", "FakeHdrRadius2", "SharpenAfterNr",
     "OverrideSharpness", "Sharpness", "RcasEnabled", "ContrastEnabled", "Contrast",

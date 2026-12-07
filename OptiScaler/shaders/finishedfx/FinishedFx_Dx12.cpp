@@ -169,9 +169,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             {
                 const float4 sky = T3.Load(int3(3, 0, 0));
                 const float4 sc = T3.Load(int3(4, 0, 0));
+                const float4 rn = T3.Load(int3(5, 0, 0));
                 if (all(isfinite(sky)) && all(isfinite(sc)))
                 {
-                    weather = saturate(weather + 0.35 * saturate(sc.z));  // fog: damp air
+                    // Rain seen falling wets the world and it dries slowly after; a grey sky alone only a little
+                    const float wetSeen = (rn.w > 0.5 && all(isfinite(rn))) ? saturate(rn.y) : 0.0;
+                    weather = saturate(max(wetSeen, 0.4 * weather) + 0.2 * saturate(sc.z));
                     weather *= 1.0 - saturate(sky.z);                     // indoors: dry floors
                     weather *= 1.0 - 0.8 * saturate(sc.y);                // desert: dry
                 }
@@ -655,6 +658,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float n = 0.0;
     float3 colour = 0.0;
     float skyN = 0.0, skyL = 0.0;
+    float streakN = 0.0, farN = 0.0;
     const bool haveDepth = (Flags & 128u) != 0;
     [loop] for (int y = 0; y < 18; ++y)
     {
@@ -673,6 +677,20 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             {
                 skyN += 1.0;
                 skyL += l;
+            }
+            // Rain: thin bright lines running down, seen against the sky and far land (not grass at your feet): a
+            // pixel brighter than its left and right but like the ones above and below
+            if (haveDepth && DepthNear(uv) < 5e-6)
+            {
+                [unroll] for (int k = 0; k < 3; ++k)
+                {
+                    const int2 p = clamp(int2(uv * float2(W, H)) + int2(k * 7 - 7, 0), int2(3, 3), int2(W - 4, H - 4));
+                    const float c0 = Luma(Disp(T0.Load(int3(p, 0)).rgb));
+                    const float lh = 0.5 * (Luma(Disp(T0.Load(int3(p + int2(-2, 0), 0)).rgb)) + Luma(Disp(T0.Load(int3(p + int2(2, 0), 0)).rgb)));
+                    const float lv = 0.5 * (Luma(Disp(T0.Load(int3(p + int2(0, -3), 0)).rgb)) + Luma(Disp(T0.Load(int3(p + int2(0, 3), 0)).rgb)));
+                    streakN += (c0 - lh > 0.02 && abs(c0 - lv) < 0.012) ? 1.0 : 0.0;
+                    farN += 1.0;
+                }
             }
         }
     }
@@ -730,6 +748,17 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float4 scene = float4(forest, desert, fog, dusk);
     const float4 pk = Adapt[uint2(4, 0)];
     Adapt[uint2(4, 0)] = (all(isfinite(pk)) && !start) ? lerp(pk, scene, 0.02) : scene;
+
+    // Rain and wet ground: x rain now (eased), y how wet the world is (wets in about ten seconds of rain, dries
+    // over a minute or two), z the share of streaks seen this frame
+    const float streaks = farN > 20.0 ? streakN / farN : 0.0;
+    const float rainNow = smoothstep(0.04, 0.14, streaks) * (1.0 - smoothstep(0.02, 0.1, scene.y));
+    const float4 pr = Adapt[uint2(5, 0)];
+    const bool rok = pr.w > 0.5 && all(isfinite(pr)) && !start;
+    const float rain = rok ? lerp(pr.x, rainNow, 0.02) : rainNow;
+    const float wetPrev = rok ? pr.y : 0.0;
+    const float wetLevel = rain > 0.3 ? min(1.0, wetPrev + 0.004 * rain) : max(0.0, wetPrev - 0.0004);
+    Adapt[uint2(5, 0)] = float4(rain, wetLevel, streaks, 1.0);
 }
 )";
 
@@ -815,7 +844,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
     // What lies around this pixel, far out: for the glare of a bright sky and light coming through skin
     float around = 0.0;
-    if (B3 > 0.0 || C0 > 0.0)
+    if (B3 > 0.0 || C0 > 0.0 || D3 > 0.0 || E0 > 0.0)
     {
         const float rad = 0.08 * H;
         [unroll] for (int i = 0; i < 8; ++i)
@@ -834,6 +863,29 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         const float skin = modelSkin ? ModelSkin(int2(id.xy)) : SkinWeight(d);
         const float backlit = saturate((around - Luma(d) - 0.05) * 2.0);
         d += skin * backlit * float3(0.85, 0.32, 0.18) * saturate(C0) * 0.35;
+    }
+
+    // Light through leaves (D3): with bright light behind, leaves and grass glow a little yellow-green
+    if (D3 > 0.0)
+    {
+        const float mx = max(d.r, max(d.g, d.b));
+        const float mn = min(d.r, min(d.g, d.b));
+        const float sat = (mx - mn) / max(mx, 1e-3);
+        const float leaf = saturate((d.g - max(d.r, d.b)) / max(mx, 1e-3) * 5.0) * smoothstep(0.15, 0.35, sat) *
+                           smoothstep(0.05, 0.15, Luma(d));
+        const float backlit = saturate((around - Luma(d) - 0.1) * 2.0);
+        d += leaf * backlit * float3(0.45, 0.6, 0.12) * saturate(D3) * 0.3;
+    }
+
+    // Local eye adaptation (E0): the eye sees into a shade beside bright light, and a bright patch among dark does
+    // not blind it -- lifting what is darker than its surroundings, taming what is much brighter
+    if (E0 > 0.0)
+    {
+        const float L = Luma(d);
+        const float lift = saturate(around - L - 0.05) * (1.0 - L) * (1.0 - L);
+        const float tame = saturate(L - 0.7) * saturate(L - around - 0.1);
+        const float k = saturate(E0);
+        d = d * (1.0 + lift * 0.9 * k) - d * tame * 0.35 * k;
     }
 
     // Glare of a bright sky: light scattering in the eye lays a thin veil over what stands against it
@@ -1494,10 +1546,12 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     const bool scene = s.scene && adapt;
     const bool dayLight = s.dayLight && adapt;
     const bool sparkle = s.eyeSparkle && skinMask;
+    const bool leaves = s.leafLight;
+    const bool localAdapt = s.localAdapt;
     const bool measure = eye || autoContrast || perception || colourAdapt || glare || indoor || scene || dayLight;
     const bool softEdges = s.softEdges;
     const bool skinLight = s.skinLight;
-    if (!blur && !measure && !softEdges && !skinLight && !sparkle)
+    if (!blur && !measure && !softEdges && !skinLight && !sparkle && !leaves && !localAdapt)
         return false;
 
     FxConstants c {};
@@ -1520,6 +1574,8 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     c.D[0] = dayLight ? clamp01(s.dayLightStrength) : 0.0f;
     c.D[1] = sparkle ? clamp01(s.eyeSparkleStrength) : 0.0f;
     c.D[2] = skinMask ? 1.0f : 0.0f;
+    c.D[3] = leaves ? clamp01(s.leafLightStrength) : 0.0f;
+    c.E[0] = localAdapt ? clamp01(s.localAdaptStrength) : 0.0f;
 
     if (measure)
     {

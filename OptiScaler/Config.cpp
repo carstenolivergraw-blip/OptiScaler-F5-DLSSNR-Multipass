@@ -1450,6 +1450,10 @@ void Config::ReadDlssNr()
     DlssNrDayLightStrength.set_from_config(readFloat("DlssNr", "DayLightStrength"));
     DlssNrEyeSparkle.set_from_config(readBool("DlssNr", "EyeSparkle"));
     DlssNrEyeSparkleStrength.set_from_config(readFloat("DlssNr", "EyeSparkleStrength"));
+    DlssNrLeafLight.set_from_config(readBool("DlssNr", "LeafLight"));
+    DlssNrLeafLightStrength.set_from_config(readFloat("DlssNr", "LeafLightStrength"));
+    DlssNrLocalAdapt.set_from_config(readBool("DlssNr", "LocalAdapt"));
+    DlssNrLocalAdaptStrength.set_from_config(readFloat("DlssNr", "LocalAdaptStrength"));
     DlssNrProfileWithLook.set_from_config(readBool("DlssNr", "ProfileWithLook"));
     DlssNrLookFadeSeconds.set_from_config(readFloat("DlssNr", "LookFadeSeconds"));
     DlssNrLookSplit.set_from_config(readBool("DlssNr", "LookSplit"));
@@ -1909,6 +1913,10 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "DayLightStrength", GetFloatValue(c.DlssNrDayLightStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "EyeSparkle", GetBoolValue(c.DlssNrEyeSparkle.value_for_config()).c_str());
         out.SetValue("DlssNr", "EyeSparkleStrength", GetFloatValue(c.DlssNrEyeSparkleStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "LeafLight", GetBoolValue(c.DlssNrLeafLight.value_for_config()).c_str());
+        out.SetValue("DlssNr", "LeafLightStrength", GetFloatValue(c.DlssNrLeafLightStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "LocalAdapt", GetBoolValue(c.DlssNrLocalAdapt.value_for_config()).c_str());
+        out.SetValue("DlssNr", "LocalAdaptStrength", GetFloatValue(c.DlssNrLocalAdaptStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "ProfileWithLook", GetBoolValue(c.DlssNrProfileWithLook.value_for_config()).c_str());
         out.SetValue("DlssNr", "LookFadeSeconds", GetFloatValue(c.DlssNrLookFadeSeconds.value_for_config()).c_str());
         out.SetValue("DlssNr", "LookSplit", GetBoolValue(c.DlssNrLookSplit.value_for_config()).c_str());
@@ -2893,6 +2901,10 @@ static const std::vector<LookField>& LookFields()
         LOOK_FIELD("DayLightStrength", "", DlssNrDayLightStrength),
         LOOK_FIELD("EyeSparkle", "EyeSparkleStrength", DlssNrEyeSparkle),
         LOOK_FIELD("EyeSparkleStrength", "", DlssNrEyeSparkleStrength),
+        LOOK_FIELD("LeafLight", "LeafLightStrength", DlssNrLeafLight),
+        LOOK_FIELD("LeafLightStrength", "", DlssNrLeafLightStrength),
+        LOOK_FIELD("LocalAdapt", "LocalAdaptStrength", DlssNrLocalAdapt),
+        LOOK_FIELD("LocalAdaptStrength", "", DlssNrLocalAdaptStrength),
         LOOK_FIELD("FakeHdrEnabled", "", FakeHdrEnabled),
         LOOK_FIELD("FakeHdrAfterNr", "", FakeHdrAfterNr),
         LOOK_FIELD("FakeHdrPower", "", FakeHdrPower),
