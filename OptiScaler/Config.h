@@ -504,6 +504,14 @@ class Config
     CustomOptional<bool> DlssNrIndoorMode { false };
     CustomOptional<float> DlssNrIndoorStrength { 0.6f };
     CustomOptional<int> DlssNrLookToggleKey { UnboundKey };
+    // Looks: a profile keeps the whole look ([Look] section); a change of look fades over LookFadeSeconds (0 = at
+    // once); a split view shows the look on one side and the picture without it on the other
+    CustomOptional<bool> DlssNrProfileWithLook { true };
+    CustomOptional<float> DlssNrLookFadeSeconds { 2.0f };
+    CustomOptional<bool> DlssNrLookSplit { false };
+    CustomOptional<float> DlssNrLookSplitPos { 0.5f };
+    CustomOptional<bool> DlssNrLookSplitSwap { false };
+    CustomOptional<int> DlssNrLookSplitKey { UnboundKey };
     // Automatic: one master switch with three levels for every automatic effect; the kind of scene; fit to the
     // picture size; the eye fast into light and slow into dark; Model resolution held to a frame rate
     CustomOptional<bool> DlssNrAutoLook { false };
@@ -1767,6 +1775,17 @@ class Config
     // saved ones (what OptiScaler.ini held at the last load or Save Settings).
     bool SaveDlssNrProfile(const std::filesystem::path& path, std::string& error);
     bool LoadDlssNrProfile(const std::filesystem::path& path, std::string& error, std::string& note);
+    static bool SetDlssNrProfileNote(const std::filesystem::path& path, const std::string& note);
+    // The whole look (DlssNr_Profiles.h kLookKeys): its values now, and set from a section (keys it lacks stay as they
+    // are), fading the numbers over `fadeSeconds`. LookFadeTick moves a fade on (once a frame).
+    DlssNrProfiles::Section LookSnapshot();
+    void ApplyLook(const DlssNrProfiles::Section& look, float fadeSeconds);
+    void LookFadeTick();
+    void LookFadeFinish();
+    bool LookFading() const;
+    // Everything a profile can hold (kept keys and the look), for undo; ApplyAll sets both at once
+    DlssNrProfiles::Section FullSnapshot();
+    void ApplyAll(const DlssNrProfiles::Section& all);
     void RevertDlssNrToSaved();
     DlssNrProfiles::Section DlssNrSnapshot();
     DlssNrProfiles::Section SavedDlssNrSection();

@@ -2216,6 +2216,32 @@ static std::vector<ProfileEntry> ScanProfileFolder()
     return found;
 }
 
+// The profile loaded last (by the menu, the profile key, day/night or TV), and the day/night switch's state: -1 not
+// decided yet, 0 day, 1 night
+static std::string g_lastProfileByKey;
+static int g_dayNightState = -1;
+
+// A profile's look against the look now: numbers within a hair count as the same (a hand-written 0.6 is 0.6000)
+static bool LookMatches(const DlssNrProfiles::Section& profileLook, const DlssNrProfiles::Section& now)
+{
+    for (const auto& [key, value] : profileLook)
+    {
+        const auto it = now.find(key);
+        if (it == now.end())
+            continue;
+        if (DlssNrProfiles::EqualNoCase(value, it->second))
+            continue;
+        char* endA = nullptr;
+        char* endB = nullptr;
+        const float a = std::strtof(value.c_str(), &endA);
+        const float b = std::strtof(it->second.c_str(), &endB);
+        if (endA == value.c_str() || endB == it->second.c_str() || *endA != '\0' || *endB != '\0' ||
+            std::fabs(a - b) > 1e-3f)
+            return false;
+    }
+    return true;
+}
+
 // Error prevention by construction: only the characters a profile name may have can be typed
 static int ProfileNameCharFilter(ImGuiInputTextCallbackData* data)
 {
@@ -2224,6 +2250,9 @@ static int ProfileNameCharFilter(ImGuiInputTextCallbackData* data)
                          c == '-' || c == '_' || c == '.';
     return allowed ? 0 : 1;
 }
+
+static const ProfileEntry* PartnerOf(const std::vector<ProfileEntry>& profiles, const std::string& name);
+static void PairDayNight(::Config* config, const std::vector<ProfileEntry>& profiles, const std::string& name);
 
 static void RenderProfilesSection(Config* config)
 {
@@ -2247,7 +2276,10 @@ static void RenderProfilesSection(Config* config)
     static bool resultNative = false;
     static ULONGLONG compared = 0;
     static Section now;
+    static Section nowLook;
     static Section saved;
+    static int noteFor = -2;      // the profile the note box was filled for
+    static char noteText[201] = "";
     static Section resultSettings; // the settings when the result line was written: it goes once they change
     static bool resultSettingsPending = false;
     const std::string& exeName = State::Instance().gameExe;
@@ -2257,10 +2289,28 @@ static void RenderProfilesSection(Config* config)
     if (!card.IsHeaderOpen())
         return;
 
+    // The whole look in a profile, and how a change of look fades in
+    {
+        bool withLook = config->DlssNrProfileWithLook.value_or_default();
+        if (ImGui::Checkbox("Profiles keep the whole look##nrprofile", &withLook))
+            config->DlssNrProfileWithLook = withLook;
+        HelpMarker("On: a profile also keeps every switch and slider of the My look pages, Fake HDR and sharpening, so "
+                   "each profile is a complete look of its own. Not in it: frame generation, auto quality, keys, cloud "
+                   "and TV settings. A profile saved before (without a look) leaves the look as it is.\n"
+                   "A look with a day and a night profile (\"15 Bodycam Tag\" and \"16 Bodycam Nacht\") becomes the "
+                   "day/night pair when you load it, so day and night stay within that look.");
+        ImGui::SameLine(0.0f, 24.0f);
+        ImGui::SetNextItemWidth(PresetButtonWidth() * 2.0f);
+        DeferredSlider("Fade (seconds)##nrprofile", &config->DlssNrLookFadeSeconds, 0.0f, 5.0f, 2.0f, "%.1f");
+        HelpMarker("How long a change of look blends over, so the picture never jumps (also for day and night). "
+                   "0 = at once.");
+    }
+
     // Compared at most 4 times a second: a snapshot writes every NR setting into a scratch ini
     if (GetTickCount64() - compared >= 250)
     {
         now = config->DlssNrSnapshot();
+        nowLook = config->LookSnapshot();
         saved = config->SavedDlssNrSection();
         compared = GetTickCount64();
 
@@ -2282,6 +2332,7 @@ static void RenderProfilesSection(Config* config)
     {
         profiles = ScanProfileFolder();
         selected = profiles.empty() ? -1 : 0;
+        noteFor = -2;
         for (int i = 0; i < (int) profiles.size(); ++i)
         {
             if (EqualNoCase(profiles[i].name, keep))
@@ -2326,18 +2377,29 @@ static void RenderProfilesSection(Config* config)
 
     const auto picked = [&]() -> const ProfileEntry*
     { return selected >= 0 && selected < (int) profiles.size() ? &profiles[selected] : nullptr; };
+    const bool withLook = config->DlssNrProfileWithLook.value_or_default();
+    const auto inEffectOf = [&](const ProfileEntry& entry)
+    {
+        return Same(entry.file.settings, now) &&
+               (!withLook || entry.file.look.empty() || config->LookFading() || LookMatches(entry.file.look, nowLook));
+    };
     const ProfileEntry* pick = picked();
-    const bool pickInEffect = pick && Same(pick->file.settings, now);
+    const bool pickInEffect = pick && inEffectOf(*pick);
 
     ImGui::PushItemWidth(PresetButtonWidth() * 3.0f);
     if (ImGui::BeginCombo("Profile##nrprofile", pick ? pick->name.c_str() : "(none saved yet)"))
     {
         for (int i = 0; i < (int) profiles.size(); ++i)
         {
-            const bool inEffect = Same(profiles[i].file.settings, now);
+            const bool inEffect = inEffectOf(profiles[i]);
+            // The one loaded last, changed since: marked with a star
+            const bool changed = !inEffect && EqualNoCase(profiles[i].name, g_lastProfileByKey);
+            const std::string label = profiles[i].name + (changed ? " *" : "") +
+                                      (profiles[i].file.look.empty() ? "" : "  [look]") + "##nrprofilepick" +
+                                      std::to_string(i);
             if (inEffect)
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.8f, 0.45f, 1.0f));
-            if (ImGui::Selectable(profiles[i].name.c_str(), i == selected))
+            if (ImGui::Selectable(label.c_str(), i == selected))
             {
                 selected = i;
                 ask = Ask::None;
@@ -2345,8 +2407,14 @@ static void RenderProfilesSection(Config* config)
             }
             if (inEffect)
                 ImGui::PopStyleColor();
-            if (!SameGame(profiles[i].file.savedFrom, exeName) && ImGui::IsItemHovered())
-                ImGui::SetTooltip("Saved in %s", profiles[i].file.savedFrom.c_str());
+            if (ImGui::IsItemHovered())
+            {
+                if (!SameGame(profiles[i].file.savedFrom, exeName))
+                    ImGui::SetTooltip("Saved in %s%s%s", profiles[i].file.savedFrom.c_str(),
+                                      profiles[i].file.note.empty() ? "" : "\n", profiles[i].file.note.c_str());
+                else if (!profiles[i].file.note.empty())
+                    ImGui::SetTooltip("%s", profiles[i].file.note.c_str());
+            }
             if (i == selected)
                 ImGui::SetItemDefaultFocus();
         }
@@ -2378,6 +2446,8 @@ static void RenderProfilesSection(Config* config)
         if (config->LoadDlssNrProfile(pick->path, error, lutNote))
         {
             afterApply(finishedBefore);
+            g_lastProfileByKey = pick->name;
+            PairDayNight(config, profiles, pick->name);
             const bool native = NativeChanged(before, config->DlssNrSnapshot());
             say("Loaded " + pick->name + "." + (lutNote.empty() ? "" : " " + lutNote), !lutNote.empty(), native);
         }
@@ -2436,6 +2506,93 @@ static void RenderProfilesSection(Config* config)
                           "dot, and not a Windows device name (CON, NUL, COM1 ...).");
     ImGui::EndDisabled();
 
+    // Copy and rename the picked profile to the typed name (not over another one)
+    {
+        std::error_code existsEc;
+        const bool nameFree = typedPath && !std::filesystem::exists(*typedPath, existsEc);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!nameFree || pick == nullptr);
+        if (ImGui::Button("Copy to##nrprofile") && nameFree && pick)
+        {
+            std::error_code ec;
+            if (std::filesystem::copy_file(pick->path, *typedPath, ec) && !ec)
+            {
+                const std::string name = *typed;
+                rescan(name);
+                say("Copied to " + name + ".", false);
+                typedName[0] = '\0';
+            }
+            else
+            {
+                say("Could not copy: " + ec.message(), true);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Rename to##nrprofile") && nameFree && pick)
+        {
+            std::error_code ec;
+            const std::string oldName = pick->name;
+            const std::string name = *typed;
+            std::filesystem::rename(pick->path, *typedPath, ec);
+            if (!ec)
+            {
+                // Settings that name it follow the new name
+                for (CustomOptional<std::string>* named : { &config->DlssNrDayNightDayProfile,
+                                                            &config->DlssNrDayNightNightProfile,
+                                                            &config->DlssNrTvProfile, &config->DlssNrTvNormalProfile })
+                {
+                    if (EqualNoCase(named->value_or_default(), oldName))
+                        *named = name;
+                }
+                if (EqualNoCase(g_lastProfileByKey, oldName))
+                    g_lastProfileByKey = name;
+                rescan(name);
+                say("Renamed " + oldName + " to " + name + ".", false);
+                typedName[0] = '\0';
+            }
+            else
+            {
+                say("Could not rename: " + ec.message(), true);
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        HelpMarker("Type a new name in the box, then: Save as new = the settings now; Copy to = a copy of the picked "
+                   "profile; Rename to = the picked profile gets the new name (day/night and TV follow it).");
+    }
+
+    // A note for the picked profile
+    pick = picked();
+    if (noteFor != selected)
+    {
+        noteFor = selected;
+        snprintf(noteText, sizeof(noteText), "%s", pick ? pick->file.note.c_str() : "");
+    }
+    ImGui::BeginDisabled(pick == nullptr);
+    ImGui::SetNextItemWidth(PresetButtonWidth() * 5.0f);
+    ImGui::InputTextWithHint("##nrprofilenote", "a note for this profile, e.g. for night in the forest", noteText,
+                             sizeof(noteText));
+    ImGui::SameLine();
+    const bool noteChanged = pick && pick->file.note != noteText;
+    ImGui::BeginDisabled(!noteChanged);
+    if (ImGui::Button("Save note##nrprofile") && pick)
+    {
+        const std::string name = pick->name;
+        if (Config::SetDlssNrProfileNote(pick->path, noteText))
+        {
+            rescan(name);
+            noteFor = selected;
+            say("Note saved for " + name + ".", false);
+        }
+        else
+        {
+            say("Could not save the note.", true);
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    pick = picked();
+
     // One line for a question or the last result, one for a profile from another game: the buttons below stay put
     const float slot = StatusSlotBegin();
     if (ask != Ask::None)
@@ -2490,6 +2647,45 @@ static void RenderProfilesSection(Config* config)
                            "F5Low tuning stays).",
                            pick->name.c_str(), pick->file.savedFrom.c_str());
     StatusSlotEnd(slot, 2);
+
+    // The profile loaded last, changed since: save the changes into it, or go back to it
+    {
+        const ProfileEntry* loaded = nullptr;
+        for (const ProfileEntry& entry : profiles)
+        {
+            if (EqualNoCase(entry.name, g_lastProfileByKey))
+                loaded = &entry;
+        }
+        const float loadedSlot = StatusSlotBegin();
+        if (loaded && !inEffectOf(*loaded))
+        {
+            const std::string name = loaded->name;
+            const std::filesystem::path path = loaded->path;
+            ImGui::TextColored(kWarnAmber, "* %s changed since it was loaded.", name.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Save into it##nrprofileloaded"))
+            {
+                save(path, name);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Back to it##nrprofileloaded"))
+            {
+                const bool finishedBefore = config->DlssNrFinishedPicture.value_or_default();
+                std::string error;
+                std::string lutNote;
+                if (config->LoadDlssNrProfile(path, error, lutNote))
+                {
+                    afterApply(finishedBefore);
+                    say("Back to " + name + ".", false);
+                }
+                else
+                {
+                    say("Could not load " + name + ": " + error, true);
+                }
+            }
+        }
+        StatusSlotEnd(loadedSlot, 1);
+    }
 
     // What OptiScaler.ini held at the start or the last Save Settings, for the NR settings a profile keeps
     const float unsavedSlot = StatusSlotBegin();
@@ -6493,45 +6689,96 @@ static void RenderPostAdjustSection(Config* config)
         "adjustments, like the LUTs, reach up to paper white; anything brighter is graded as paper white.");
 }
 
-// The NR profile key ([DlssNr] ProfileKey): the profile after the one this key loaded last, in the folder's name order,
-// wrapping round (the first one after a start). Loaded as the Load button does.
-static std::string g_lastProfileByKey;
+// The NR profile key ([DlssNr] ProfileKey): the look after the one this key loaded last, in the folder's name order,
+// wrapping round (the first one after a start). A look with a day and a night profile ("15 Bodycam Tag", "16 Bodycam
+// Nacht") is one step: it becomes the day/night pair, and the one for the time of day now is loaded.
+
+// The other half of a look's day/night pair in the list, or nullptr
+static const ProfileEntry* PartnerOf(const std::vector<ProfileEntry>& profiles, const std::string& name)
+{
+    for (const ProfileEntry& entry : profiles)
+    {
+        if (DlssNrProfiles::SameLook(entry.name, name))
+            return &entry;
+    }
+    return nullptr;
+}
+
+// When the whole look travels with profiles: a look's day and night become the day/night pair
+static void PairDayNight(::Config* config, const std::vector<ProfileEntry>& profiles, const std::string& name)
+{
+    if (!config->DlssNrProfileWithLook.value_or_default())
+        return;
+    const ProfileEntry* partner = PartnerOf(profiles, name);
+    if (!partner)
+        return;
+    const bool night = DlssNrProfiles::TimeOfName(name) == 1;
+    config->DlssNrDayNightDayProfile = night ? partner->name : name;
+    config->DlssNrDayNightNightProfile = night ? name : partner->name;
+}
 
 std::string LoadNextProfile(::Config* config, bool& ok, int step)
 {
     std::string& last = g_lastProfileByKey;
     ok = false;
 
-    const std::vector<ProfileEntry> profiles = ScanProfileFolder();
+    const std::vector<ProfileEntry> all = ScanProfileFolder();
+    // One entry per look: a night profile with a day partner is left out of the round
+    std::vector<const ProfileEntry*> profiles;
+    for (const ProfileEntry& entry : all)
+    {
+        if (DlssNrProfiles::TimeOfName(entry.name) == 1 && PartnerOf(all, entry.name))
+            continue;
+        profiles.push_back(&entry);
+    }
     if (profiles.empty())
         return "No profiles in OptiScaler\\NRProfiles";
+
+    // The last one may have been the night half of a look: the round goes on from its day half
+    std::string from = last;
+    if (DlssNrProfiles::TimeOfName(from) == 1)
+    {
+        if (const ProfileEntry* partner = PartnerOf(all, from))
+            from = partner->name;
+    }
 
     const size_t count = profiles.size();
     size_t index = step < 0 ? count - 1 : 0;
     for (size_t i = 0; i < count; ++i)
     {
-        if (DlssNrProfiles::EqualNoCase(profiles[i].name, last))
+        if (DlssNrProfiles::EqualNoCase(profiles[i]->name, from))
         {
             index = step < 0 ? (i + count - 1) % count : (i + 1) % count;
             break;
         }
     }
 
-    const ProfileEntry& pick = profiles[index];
+    const ProfileEntry* pick = profiles[index];
+    PairDayNight(config, all, pick->name);
+    // At night with the day/night switch on: the look's night half
+    if (config->DlssNrDayNightAuto.value_or_default() && g_dayNightState == 1 &&
+        config->DlssNrProfileWithLook.value_or_default())
+    {
+        if (const ProfileEntry* partner = PartnerOf(all, pick->name))
+            pick = partner;
+    }
+
     const bool finishedBefore = config->DlssNrFinishedPicture.value_or_default();
     std::string error;
     std::string lutNote;
 
-    if (!config->LoadDlssNrProfile(pick.path, error, lutNote))
-        return "Could not load " + pick.name + ": " + error;
+    if (!config->LoadDlssNrProfile(pick->path, error, lutNote))
+        return "Could not load " + pick->name + ": " + error;
 
     if (finishedBefore && !config->DlssNrFinishedPicture.value_or_default())
         RetryNr();
     DlssNr::ExposureScan::LoadAnchors(config->DlssNrScanAnchors.value_or_default());
 
-    last = pick.name;
+    last = pick->name;
     ok = true;
-    return lutNote.empty() ? pick.name : pick.name + " (" + lutNote + ")";
+    const std::string look = DlssNrProfiles::LookName(pick->name);
+    const std::string shown = PartnerOf(all, pick->name) && !look.empty() ? look + " (" + pick->name + ")" : pick->name;
+    return lutNote.empty() ? shown : shown + " (" + lutNote + ")";
 }
 
 std::string LoadProfileByName(::Config* config, const std::string& name)
@@ -6587,6 +6834,22 @@ static std::string SaveChangesToDayNight(::Config* config)
         if (it == base->file.settings.end() || it->second != value)
             changed.emplace_back(key, value);
     }
+    // The look too, when profiles keep it: what differs from the base profile's look
+    std::vector<std::pair<std::string, std::string>> lookChanged;
+    if (config->DlssNrProfileWithLook.value_or_default())
+    {
+        for (const auto& [key, value] : config->LookSnapshot())
+        {
+            const auto it = base->file.look.find(key);
+            if (it == base->file.look.end() || !LookMatches({ { key, it->second } }, { { key, value } }))
+                lookChanged.emplace_back(key, value);
+        }
+        // A base without a look of its own: only what differs from day's look counts, else everything would
+        if (base->file.look.empty())
+            lookChanged.clear();
+    }
+    for (const auto& entry : lookChanged)
+        changed.push_back(entry);
     if (changed.empty())
         return "Nothing changed since " + base->name + " was loaded.";
 
@@ -6596,7 +6859,7 @@ static std::string SaveChangesToDayNight(::Config* config)
         if (file.LoadFile(target->path.c_str()) != SI_OK)
             return "Could not read " + target->name + ".";
         for (const auto& [key, value] : changed)
-            file.SetValue("DlssNr", key.c_str(), value.c_str());
+            file.SetValue(DlssNrProfiles::IsLookKey(key) ? "Look" : "DlssNr", key.c_str(), value.c_str());
         if (file.SaveFile(target->path.c_str()) != SI_OK)
             return "Could not write " + target->name + ".";
     }
@@ -6606,6 +6869,127 @@ static std::string SaveChangesToDayNight(::Config* config)
     if (changed.size() > 6)
         list += ", ...";
     return "Saved " + std::to_string(changed.size()) + " change(s) into " + dayName + " and " + nightName + ": " + list;
+}
+
+// Undo: the state before each change made in the menu (a slider drag counts once it has rested for half a second),
+// the last 20 of them. Automatic changes while the menu is closed are not steps: they only move the starting point.
+namespace Undo
+{
+static std::vector<DlssNrProfiles::Section> g_past, g_future;
+static DlssNrProfiles::Section g_base, g_pending;
+static bool g_haveBase = false, g_isPending = false;
+static ULONGLONG g_lastCheck = 0, g_changedAt = 0;
+constexpr size_t kSteps = 20;
+
+static DlssNrProfiles::Section Snap(::Config* config)
+{
+    DlssNrProfiles::Section s = config->FullSnapshot();
+    // Auto quality moves Model resolution by itself: not a change of the player's
+    if (config->DlssNrAutoQuality.value_or_default())
+    {
+        s.erase("WorkingScale");
+        s.erase("ModelResolutionAuto");
+    }
+    return s;
+}
+
+static void Commit()
+{
+    if (!g_isPending)
+        return;
+    g_past.push_back(std::move(g_base));
+    if (g_past.size() > kSteps)
+        g_past.erase(g_past.begin());
+    g_future.clear();
+    g_base = g_pending;
+    g_isPending = false;
+}
+} // namespace Undo
+
+void UndoTick(::Config* config, bool menuOpen)
+{
+    using namespace Undo;
+    const ULONGLONG now = GetTickCount64();
+    if (now - g_lastCheck < 250 || config->LookFading())
+        return;
+    g_lastCheck = now;
+
+    DlssNrProfiles::Section snap = Snap(config);
+    if (!g_haveBase || !menuOpen)
+    {
+        g_base = std::move(snap);
+        g_haveBase = true;
+        g_isPending = false;
+        return;
+    }
+    if (snap == g_base)
+    {
+        g_isPending = false;
+        return;
+    }
+    if (!g_isPending || snap != g_pending)
+    {
+        g_isPending = true;
+        g_pending = std::move(snap);
+        g_changedAt = now;
+        return;
+    }
+    if (now - g_changedAt >= 500)
+        Commit();
+}
+
+int UndoCount(int direction) { return (int) (direction < 0 ? Undo::g_past.size() : Undo::g_future.size()); }
+
+std::string UndoStep(::Config* config, int direction)
+{
+    using namespace Undo;
+    config->LookFadeFinish();
+    // A change still settling counts as made
+    if (g_isPending)
+    {
+        g_pending = Snap(config);
+        Commit();
+    }
+    auto& from = direction < 0 ? g_past : g_future;
+    auto& to = direction < 0 ? g_future : g_past;
+    if (from.empty())
+        return direction < 0 ? "Nothing to undo" : "Nothing to redo";
+
+    // Keys the step does not hold (Model resolution under auto quality) stay as they are now
+    DlssNrProfiles::Section target = config->FullSnapshot();
+    for (const auto& [key, value] : from.back())
+        target[key] = value;
+    from.pop_back();
+    to.push_back(Snap(config));
+
+    const bool finishedBefore = config->DlssNrFinishedPicture.value_or_default();
+    config->ApplyAll(target);
+    if (finishedBefore && !config->DlssNrFinishedPicture.value_or_default())
+        RetryNr();
+    DlssNr::ExposureScan::LoadAnchors(config->DlssNrScanAnchors.value_or_default());
+    pendingScale = -1;
+
+    g_base = Snap(config);
+    g_isPending = false;
+    g_lastCheck = GetTickCount64();
+    return std::format("{} ({} more back, {} forward)", direction < 0 ? "One step back" : "One step forward",
+                       g_past.size(), g_future.size());
+}
+
+static void RenderUndoLine(::Config* config, const char* id)
+{
+    ImGui::BeginDisabled(UndoCount(-1) == 0);
+    if (ImGui::SmallButton((std::string("Undo (") + std::to_string(UndoCount(-1)) + ")##undo" + id).c_str()))
+        UndoStep(config, -1);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(UndoCount(1) == 0);
+    if (ImGui::SmallButton((std::string("Redo (") + std::to_string(UndoCount(1)) + ")##redo" + id).c_str()))
+        UndoStep(config, 1);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    HelpMarker("Takes back the last changes made in the menu, step by step (up to 20), and forward again. Also Ctrl+Z "
+               "and Ctrl+Y while the menu is open. A loaded profile is one step too.");
 }
 
 // Auto quality ([DlssNr] AutoQuality): Model resolution in steps of 5% between AutoQualityMin and AutoQualityMax, down
@@ -6696,8 +7080,7 @@ std::string TvTick(::Config* config)
 
 std::string DayNightTick(::Config* config)
 {
-    // -1 not decided yet, 0 day, 1 night
-    static int s_state = -1;
+    int& s_state = g_dayNightState;
     static int s_pending = -1;
     static float s_lo = 0.0f, s_hi = 0.0f;
     static bool s_seen = false;
@@ -6878,6 +7261,12 @@ static std::string LoadLookBackup(Config* config)
 // sharpness, 6 Profiles & auto, 7 Performance & stream
 void RenderExtrasCard(Config* config, float menuResScale, int part)
 {
+    if (part >= 1)
+    {
+        RenderUndoLine(config, std::to_string(part).c_str());
+        ImGui::Spacing();
+    }
+
     if (part == 0)
     {
         if (NrCard card("Model##extrasmodel", menuResScale); card.IsOpen())
@@ -7288,6 +7677,32 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
 
     if (part == 6)
     {
+        // Looks: the profiles (each a whole look), switching, compare
+        RenderProfilesSection(config);
+
+        if (NrCard card("Compare: split view##mysplit", menuResScale); card.IsOpen())
+        {
+            {
+                bool on = config->DlssNrLookSplit.value_or_default();
+                if (ImGui::Checkbox("Split view##my", &on))
+                    config->DlssNrLookSplit = on;
+                HelpMarker("One side of the screen with your look, the other side as DLSS 5 made it, with a line "
+                           "between. To see right away what a slider does. Also on a key: Input > Keybinds > Split "
+                           "view. Costs nothing extra.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrLookSplit.value_or_default());
+            DeferredSlider("Line position##my", &config->DlssNrLookSplitPos, 0.0f, 1.0f, 0.5f, "%.2f");
+            {
+                bool swap = config->DlssNrLookSplitSwap.value_or_default();
+                if (ImGui::Checkbox("Look on the right##my", &swap))
+                    config->DlssNrLookSplitSwap = swap;
+            }
+            ImGui::EndDisabled();
+        }
+
+        if (NrCard card("Undo##myundo", menuResScale); card.IsOpen())
+            RenderUndoLine(config, "card");
+
         if (NrCard card("Automatic##myauto", menuResScale); card.IsOpen())
         {
             {

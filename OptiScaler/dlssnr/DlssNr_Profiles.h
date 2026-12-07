@@ -292,6 +292,12 @@ inline constexpr std::string_view kLeftOutKeys[] = {
     "IndoorMode",
     "IndoorStrength",
     "LookToggleKey",
+    "ProfileWithLook",
+    "LookFadeSeconds",
+    "LookSplit",
+    "LookSplitPos",
+    "LookSplitSwap",
+    "LookSplitKey",
     "AutoLook",
     "AutoLookLevel",
     "SceneAuto",
@@ -414,6 +420,78 @@ inline bool IsLeftOut(std::string_view key)
                        [&](std::string_view k) { return EqualNoCase(k, key); });
 }
 
+// The whole look ([DlssNr] ProfileWithLook): with it on a profile also keeps, in its own [Look] section, every effect
+// of the "My look" pages and the Fake HDR and sharpening settings. Not in it: performance (frame generation, auto
+// quality, half resolution, merged passes), keys, the rig's and the cloud's settings, day/night and TV. A profile
+// without a [Look] section leaves the look as it is when loaded.
+inline constexpr std::string_view kLookKeys[] = {
+    "DofMode", "DofStrength", "DofGameplayStrength", "DofStart", "DofRange", "DofEdgeProtect", "DofFocusSpeed",
+    "DofNear", "Haze", "HazeStrength", "HazeDistance", "NightVision", "NightStrength", "NightLevel", "Halation",
+    "HalationStrength", "HalationThreshold", "Vignette", "VignetteStrength", "AmbientOcclusion", "AoStrength",
+    "AoRadius", "Clarity", "ClarityStrength", "ClarityFiguresOnly", "GodRays", "GodRaysStrength", "GodRaysLength",
+    "Deband", "DebandStrength", "DebandRadius", "MotionBlur", "MotionBlurStrength", "EyeAdapt", "EyeAdaptStrength",
+    "EyeAdaptSpeed", "IndirectLight", "IndirectStrength", "Shimmer", "ShimmerStrength", "SpecularCalm",
+    "SpecularStrength", "AutoContrast", "AutoContrastStrength", "Perception", "PerceptionStrength", "ColourPerceptual",
+    "ColourAdapt", "ColourAdaptStrength", "SkyGlare", "SkyGlareStrength", "SoftEdges", "SoftEdgesStrength",
+    "SharpByDistance", "SharpByMotion", "SharpAdaptStrength", "SkinLight", "SkinLightStrength", "IndoorMode",
+    "IndoorStrength", "AutoLook", "AutoLookLevel", "SceneAuto", "SceneStrength", "AutoDisplay", "AutoEyeSpeed",
+    // other sections of the ini: [FakeHDR], [Sharpness], [CAS]
+    "FakeHdrEnabled", "FakeHdrAfterNr", "FakeHdrPower", "FakeHdrRadius1", "FakeHdrRadius2", "SharpenAfterNr",
+    "OverrideSharpness", "Sharpness", "RcasEnabled", "ContrastEnabled", "Contrast",
+};
+
+inline bool IsLookKey(std::string_view key)
+{
+    return std::any_of(std::begin(kLookKeys), std::end(kLookKeys), [&](std::string_view k) { return EqualNoCase(k, key); });
+}
+
+// Day and night pairs by name: "15 Bodycam Tag" and "16 Bodycam Nacht", "7 Perfekt" and "8 Perfekt Nacht", "1 Tag" and
+// "2 Nacht". The leading number and a Tag/Day/Nacht/Night word at the end are not part of the look's name.
+inline std::string_view StripNumber(std::string_view name)
+{
+    std::size_t i = 0;
+    while (i < name.size() && std::isdigit(static_cast<unsigned char>(name[i])))
+        ++i;
+    if (i > 0 && i < name.size() && name[i] == ' ')
+        return name.substr(i + 1);
+    return i > 0 && i == name.size() ? std::string_view() : name;
+}
+
+// 1 night, 0 day (named so or not named at all)
+inline int TimeOfName(std::string_view name)
+{
+    const std::string_view n = StripNumber(name);
+    for (std::string_view word : { "Nacht", "Night" })
+    {
+        if (EqualNoCase(n, word) ||
+            (n.size() > word.size() && n[n.size() - word.size() - 1] == ' ' && EqualNoCase(n.substr(n.size() - word.size()), word)))
+            return 1;
+    }
+    return 0;
+}
+
+inline std::string LookName(std::string_view name)
+{
+    std::string_view n = StripNumber(name);
+    for (std::string_view word : { "Tag", "Day", "Nacht", "Night" })
+    {
+        if (EqualNoCase(n, word))
+            return {};
+        if (n.size() > word.size() && n[n.size() - word.size() - 1] == ' ' && EqualNoCase(n.substr(n.size() - word.size()), word))
+        {
+            n = n.substr(0, n.size() - word.size() - 1);
+            break;
+        }
+    }
+    return std::string(n);
+}
+
+// Whether a and b are the day and night of one look (either order)
+inline bool SameLook(std::string_view a, std::string_view b)
+{
+    return !EqualNoCase(a, b) && TimeOfName(a) != TimeOfName(b) && EqualNoCase(LookName(a), LookName(b));
+}
+
 // A profile name as typed: outer spaces trimmed; letters, digits, space, - _ . only; at most kMaxNameLength; not
 // starting with '.', not ending with '.'; not a Windows device name (CON, NUL, COM1 ...) with or without an
 // extension. Anything else is no name, so a name can never be a path.
@@ -524,6 +602,8 @@ struct File
 {
     Section settings;
     std::string savedFrom;
+    Section look;     // [Look]: the whole look, when it was saved with ProfileWithLook
+    std::string note; // [Profile] Note: a line the player wrote
 };
 
 // Whether a profile was saved in this game. A file with no SavedFrom (made by hand) counts as this game's.

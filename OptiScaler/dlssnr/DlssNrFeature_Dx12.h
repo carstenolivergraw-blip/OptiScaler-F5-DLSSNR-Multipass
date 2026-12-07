@@ -167,6 +167,11 @@ inline constexpr int kFinishedStepCount = 16;
 // The look key: every step after NR off (to compare) and on again
 void ToggleLookBypass();
 bool LookBypassed();
+// Undo for the menu: once a frame UndoTick notes a change made while the menu is open (settled for half a second) and
+// keeps the last 20; UndoStep goes back (-1) or forward (1) one and says what it did. UndoCount: steps there are.
+void UndoTick(::Config* config, bool menuOpen);
+std::string UndoStep(::Config* config, int direction);
+int UndoCount(int direction);
 // Once per frame with [DlssNr] AutoQuality: moves Model resolution to hold the game's frame rate. Empty when nothing
 // changed; else what to show in a toast.
 std::string AutoQualityTick(::Config* config, float baseFps);

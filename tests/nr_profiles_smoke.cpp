@@ -207,10 +207,60 @@ static void Coverage(const char* configCpp)
     }
 }
 
+// The whole look: day/night pairs by name, and the [Look] keys
+static void Looks()
+{
+    Check(SameLook("15 Bodycam Tag", "16 Bodycam Nacht") && SameLook("16 Bodycam Nacht", "15 Bodycam Tag"),
+          "Bodycam day and night pair");
+    Check(SameLook("7 Perfekt", "8 Perfekt Nacht") && SameLook("1 Tag", "2 Nacht"), "unnamed day pairs with night");
+    Check(!SameLook("3 TV", "4 Leistung") && !SameLook("9 Auge Tag", "16 Bodycam Nacht") &&
+              !SameLook("9 Auge Tag", "9 Auge Tag") && !SameLook("1 Tag", "8 Perfekt Nacht"),
+          "different looks do not pair");
+    Check(LookName("13 Hellblade Tag") == "Hellblade" && LookName("2 Nacht").empty() && LookName("6 INT8") == "INT8",
+          "look name without number and time");
+    Check(TimeOfName("12 KCD2 Nacht") == 1 && TimeOfName("Night") == 1 && TimeOfName("3 TV") == 0 &&
+              TimeOfName("Nachtlicht") == 0,
+          "time of a name");
+
+    for (auto key : kLookKeys)
+    {
+        const bool otherSection = std::string_view(key).starts_with("FakeHdr") || key == "SharpenAfterNr" ||
+                                  key == "OverrideSharpness" || key == "Sharpness" || key == "RcasEnabled" ||
+                                  key == "ContrastEnabled" || key == "Contrast";
+        Check(otherSection || (IsLeftOut(key) && !IsKept(key)), "look key is a left-out [DlssNr] key: " + std::string(key));
+    }
+    for (const char* never : { "AutoQuality", "LookToggleKey", "FGEnabled", "TvAuto", "DayNightAuto", "CloudMode",
+                               "LightHalfRes", "MergePasses", "HudProtect", "ProfileWithLook" })
+        Check(!IsLookKey(never), std::string("not part of a look: ") + never);
+}
+
+// Every look key has a field in Config.cpp's look table, and only those
+static void LookCoverage(const char* configCpp)
+{
+    std::ifstream in(configCpp);
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    const std::string text = buffer.str();
+    const std::regex field(R"re(LOOK_FIELD\("([A-Za-z0-9]+)",\s*"([A-Za-z0-9]*)")re");
+    std::set<std::string> keys;
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), field); it != std::sregex_iterator(); ++it)
+    {
+        keys.insert((*it)[1].str());
+        Check(IsLookKey((*it)[1].str()), "look table key is a look key: " + (*it)[1].str());
+        if ((*it)[2].length() > 0)
+            Check(IsLookKey((*it)[2].str()), "a switch's strength is a look key: " + (*it)[2].str());
+    }
+    for (auto key : kLookKeys)
+        Check(keys.count(std::string(key)) == 1, "look key in the look table: " + std::string(key));
+}
+
 int main(int argc, char** argv)
 {
     Names();
     Keys();
+    Looks();
+    if (argc > 1)
+        LookCoverage(argv[1]);
 
     if (argc > 1)
         Coverage(argv[1]);

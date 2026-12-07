@@ -260,6 +260,7 @@ static bool inputNrProfile = false;
 static bool inputNrProfileBack = false;
 static bool inputNrCompareShot = false;
 static bool inputLookToggle = false;
+static bool inputLookSplit = false;
 static bool inputHdrCompare = false;
 static bool capturingKey = false;
 
@@ -408,6 +409,8 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
                       "NR comparison screenshot key pressed");
         CheckShortcut(config->DlssNrLookToggleKey.value_or_default(), inputLookToggle,
                       "My look key pressed, will be turning the look off or on");
+        CheckShortcut(config->DlssNrLookSplitKey.value_or_default(), inputLookSplit,
+                      "Look split view key pressed, will be turning the split view off or on");
         CheckShortcut(config->HdrCompareKey.value_or_default(), inputHdrCompare,
                       "HDR compare key pressed, will be flipping Convert");
     }
@@ -2040,6 +2043,18 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
             inputNrCompareShot = false;
             DlssNr::RequestCompareShot();
         }
+        // A change of look fades on; undo keeps the last changes made in the menu
+        config->LookFadeTick();
+        DlssNr::UndoTick(config, _isVisible);
+        if (inputLookSplit)
+        {
+            inputLookSplit = false;
+            config->DlssNrLookSplit = !config->DlssNrLookSplit.value_or_default();
+            ImGuiToast toast { ImGuiToastType::Info, 1500 };
+            toast.setTitle("Split view");
+            toast.setContent("%s", config->DlssNrLookSplit.value_or_default() ? "On" : "Off");
+            ImGui::InsertNotification(toast);
+        }
         if (inputLookToggle)
         {
             inputLookToggle = false;
@@ -2253,7 +2268,8 @@ void MenuCommon::BeginMenuFrameIfNeeded(RenderMenuContext& ctx)
         config->ShowFps.value_or_default() || _isVisible || ImGui::notifications.size() > 0 || scanIndicator ||
         NativeMotionDx12::ExpandedPreviewVisible() || NativeMotionDx11::ExpandedPreviewVisible() ||
         NativeMotionVk::ExpandedPreviewVisible() ||
-        (config->DlssNrCompare.value_or_default() != 0 && config->DlssNrCompareTags.value_or_default()))
+        (config->DlssNrCompare.value_or_default() != 0 && config->DlssNrCompareTags.value_or_default()) ||
+        config->DlssNrLookSplit.value_or_default())
     {
         if (!_isUWP)
         {
@@ -10003,6 +10019,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         static auto nrProfileBack = Keybind("Previous NR profile", 17);
         static auto nrCompareShot = Keybind("NR comparison screenshot", 18);
         static auto lookToggle = Keybind("My look on / off", 19);
+        static auto lookSplit = Keybind("Split view (look | original)", 20);
 
         menu.Render(config->ShortcutKey);
         fpsOverlay.Render(config->FpsShortcutKey);
@@ -10014,6 +10031,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         nrProfileBack.Render(config->DlssNrProfileBackKey);
         nrCompareShot.Render(config->DlssNrCompareShotKey);
         lookToggle.Render(config->DlssNrLookToggleKey);
+        lookSplit.Render(config->DlssNrLookSplitKey);
     }
 }
 
@@ -11080,6 +11098,38 @@ bool MenuCommon::RenderMenu()
         NativeMotionDx12::DrawExpandedPreview();
         NativeMotionDx11::DrawExpandedPreview();
         NativeMotionVk::DrawExpandedPreview();
+
+        // The look's split view: a line where the sides meet, and what each side shows
+        if (ctx.config->DlssNrLookSplit.value_or_default() && !DlssNr::LookBypassed())
+        {
+            const ImVec2 size = ctx.io.DisplaySize;
+            const float x = std::floor(std::clamp(ctx.config->DlssNrLookSplitPos.value_or_default(), 0.0f, 1.0f) * size.x);
+            const bool swap = ctx.config->DlssNrLookSplitSwap.value_or_default();
+            ImDrawList* draw = ImGui::GetForegroundDrawList();
+            draw->AddLine(ImVec2(x, 0.0f), ImVec2(x, size.y), IM_COL32(255, 255, 255, 170), 2.0f);
+            const float pad = 12.0f * ctx.menuResScale;
+            const char* leftText = swap ? "Original" : "My look";
+            const char* rightText = swap ? "My look" : "Original";
+            const ImVec2 rightSize = ImGui::CalcTextSize(rightText);
+            const ImVec2 at(0.0f, size.y * 0.06f);
+            draw->AddText(ImVec2(x - ImGui::CalcTextSize(leftText).x - pad, at.y), IM_COL32(255, 255, 255, 200), leftText);
+            draw->AddText(ImVec2(std::min(x + pad, size.x - rightSize.x), at.y), IM_COL32(255, 255, 255, 200), rightText);
+        }
+
+        // Undo and redo in the menu: Ctrl+Z, Ctrl+Y (not while typing)
+        if (_isVisible && ctx.io.KeyCtrl && !ctx.io.WantTextInput)
+        {
+            const bool undo = ImGui::IsKeyPressed(ImGuiKey_Z, false);
+            const bool redo = ImGui::IsKeyPressed(ImGuiKey_Y, false);
+            if (undo || redo)
+            {
+                const std::string what = DlssNr::UndoStep(ctx.config, undo ? -1 : 1);
+                ImGuiToast toast { ImGuiToastType::Info, 1500 };
+                toast.setTitle(undo ? "Undo" : "Redo");
+                toast.setContent("%s", what.c_str());
+                ImGui::InsertNotification(toast);
+            }
+        }
     }
 
     if (ctx.newFrame)

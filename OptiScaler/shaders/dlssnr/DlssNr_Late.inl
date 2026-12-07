@@ -1728,17 +1728,46 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
         return;
     }
 
+    // The look's split view ([DlssNr] LookSplit): only one side of the picture gets the result, the other keeps NR's
+    // picture as it came (the look on the left, or on the right when swapped)
+    const auto copyBack = [&](ID3D12Resource* result)
+    {
+        const Config* c = Config::Instance();
+        if (!c->DlssNrLookSplit.value_or_default())
+        {
+            cmd->CopyResource(picture, result);
+            return;
+        }
+        const float pos = std::clamp(c->DlssNrLookSplitPos.value_or_default(), 0.0f, 1.0f);
+        const UINT x = std::min<UINT>(UINT(pos * float(desc.Width) + 0.5f), UINT(desc.Width));
+        const bool swap = c->DlssNrLookSplitSwap.value_or_default();
+        const UINT left = swap ? x : 0;
+        const UINT right = swap ? UINT(desc.Width) : x;
+        if (right <= left)
+            return;
+        D3D12_TEXTURE_COPY_LOCATION dst {};
+        dst.pResource = picture;
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.SubresourceIndex = 0;
+        D3D12_TEXTURE_COPY_LOCATION src {};
+        src.pResource = result;
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        const D3D12_BOX box { left, 0, 0, right, desc.Height, 1 };
+        cmd->CopyTextureRegion(&dst, left, 0, 0, &src, &box);
+    };
+
     Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (inScratch)
     {
         Barrier(cmd, scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        cmd->CopyResource(picture, scratch);
+        copyBack(scratch);
         Barrier(cmd, scratch, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     else
     {
         g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        cmd->CopyResource(picture, buffer);
+        copyBack(buffer);
         g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     Barrier(cmd, picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);

@@ -15,6 +15,9 @@
 #include <shaders/dlssnr/DlssNr_ProxyCurve.h>
 
 #include <SimpleIni.h>
+#include <chrono>
+#include <cmath>
+#include <type_traits>
 
 static CSimpleIniA ini;
 // What readString and the rest read: ini, or for ReadDlssNr a profile or the saved ini (Config::LoadDlssNrProfile).
@@ -1435,6 +1438,12 @@ void Config::ReadDlssNr()
     DlssNrIndoorMode.set_from_config(readBool("DlssNr", "IndoorMode"));
     DlssNrIndoorStrength.set_from_config(readFloat("DlssNr", "IndoorStrength"));
     DlssNrLookToggleKey.set_from_config(readInt("DlssNr", "LookToggleKey"));
+    DlssNrProfileWithLook.set_from_config(readBool("DlssNr", "ProfileWithLook"));
+    DlssNrLookFadeSeconds.set_from_config(readFloat("DlssNr", "LookFadeSeconds"));
+    DlssNrLookSplit.set_from_config(readBool("DlssNr", "LookSplit"));
+    DlssNrLookSplitPos.set_from_config(readFloat("DlssNr", "LookSplitPos"));
+    DlssNrLookSplitSwap.set_from_config(readBool("DlssNr", "LookSplitSwap"));
+    DlssNrLookSplitKey.set_from_config(readInt("DlssNr", "LookSplitKey"));
     DlssNrAutoLook.set_from_config(readBool("DlssNr", "AutoLook"));
     DlssNrAutoLookLevel.set_from_config(readUInt("DlssNr", "AutoLookLevel"));
     DlssNrSceneAuto.set_from_config(readBool("DlssNr", "SceneAuto"));
@@ -1861,6 +1870,15 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
             auto lookKey = c.DlssNrLookToggleKey.value_for_config();
             out.SetValue("DlssNr", "LookToggleKey", GetIntValue(lookKey, lookKey > 0).c_str());
         }
+        out.SetValue("DlssNr", "ProfileWithLook", GetBoolValue(c.DlssNrProfileWithLook.value_for_config()).c_str());
+        out.SetValue("DlssNr", "LookFadeSeconds", GetFloatValue(c.DlssNrLookFadeSeconds.value_for_config()).c_str());
+        out.SetValue("DlssNr", "LookSplit", GetBoolValue(c.DlssNrLookSplit.value_for_config()).c_str());
+        out.SetValue("DlssNr", "LookSplitPos", GetFloatValue(c.DlssNrLookSplitPos.value_for_config()).c_str());
+        out.SetValue("DlssNr", "LookSplitSwap", GetBoolValue(c.DlssNrLookSplitSwap.value_for_config()).c_str());
+        {
+            auto splitKey = c.DlssNrLookSplitKey.value_for_config();
+            out.SetValue("DlssNr", "LookSplitKey", GetIntValue(splitKey, splitKey > 0).c_str());
+        }
         out.SetValue("DlssNr", "AutoLook", GetBoolValue(c.DlssNrAutoLook.value_for_config()).c_str());
         out.SetValue("DlssNr", "AutoLookLevel", GetIntValue(c.DlssNrAutoLookLevel.value_for_config()).c_str());
         out.SetValue("DlssNr", "SceneAuto", GetBoolValue(c.DlssNrSceneAuto.value_for_config()).c_str());
@@ -2236,6 +2254,17 @@ std::optional<DlssNrProfiles::File> Config::ReadDlssNrProfile(const std::filesys
     DlssNrProfiles::File profile { KeptSection(file), file.GetValue("Profile", "SavedFrom", "") };
     if (profile.settings.empty())
         return std::nullopt;
+
+    CSimpleIniA::TNamesDepend lookKeys;
+    file.GetAllKeys("Look", lookKeys);
+    for (const auto& key : lookKeys)
+    {
+        if (DlssNrProfiles::IsLookKey(key.pItem))
+            profile.look[key.pItem] = file.GetValue("Look", key.pItem, "");
+    }
+    profile.note = file.GetValue("Profile", "Note", "");
+    if (profile.note.size() > 200)
+        profile.note.resize(200);
     return profile;
 }
 
@@ -2247,6 +2276,28 @@ bool Config::SaveDlssNrProfile(const std::filesystem::path& path, std::string& e
         "; OptiScaler NR profile: Neural Rendering settings for the game in SavedFrom. Load it from the menu,\n"
         "; Neural Rendering > Status & Presets > NR Profiles.");
     out.SetValue("Profile", "SavedFrom", State::Instance().gameExe.c_str());
+
+    // Overwriting: the note stays, and so does a [Look] when the whole look is not saved now
+    std::optional<DlssNrProfiles::File> before;
+    {
+        std::error_code existsEc;
+        if (std::filesystem::exists(path, existsEc) && !existsEc)
+            before = ReadDlssNrProfile(path);
+    }
+    if (before && !before->note.empty())
+        out.SetValue("Profile", "Note", before->note.c_str());
+
+    LookFadeFinish();
+    if (DlssNrProfileWithLook.value_or_default())
+    {
+        for (const auto& [key, value] : LookSnapshot())
+            out.SetValue("Look", key.c_str(), value.c_str());
+    }
+    else if (before)
+    {
+        for (const auto& [key, value] : before->look)
+            out.SetValue("Look", key.c_str(), value.c_str());
+    }
 
     CSimpleIniA all;
     WriteDlssNr(*this, all);
@@ -2349,8 +2400,12 @@ bool Config::LoadDlssNrProfile(const std::filesystem::path& path, std::string& e
         profile->settings = DlssNrProfiles::KeepNative(profile->settings, DlssNrSnapshot());
 
     const size_t defaulted = ApplyDlssNrSection(profile->settings);
-    LOG_INFO("NR profile loaded: {} (saved in {}; {} settings, {} at their default)", wstring_to_string(path.wstring()),
-             profile->savedFrom.empty() ? "?" : profile->savedFrom, profile->settings.size(), defaulted);
+    const bool withLook = DlssNrProfileWithLook.value_or_default() && !profile->look.empty();
+    if (withLook)
+        ApplyLook(profile->look, DlssNrLookFadeSeconds.value_or_default());
+    LOG_INFO("NR profile loaded: {} (saved in {}; {} settings, {} at their default{})", wstring_to_string(path.wstring()),
+             profile->savedFrom.empty() ? "?" : profile->savedFrom, profile->settings.size(), defaulted,
+             withLook ? ", with its look" : "");
     return true;
 }
 
@@ -2613,6 +2668,352 @@ size_t Config::ApplyDlssNrSection(const DlssNrProfiles::Section& section)
 
     ReadDlssNr();
     return defaulted;
+}
+
+// --- The whole look in a profile ([Look], DlssNr_Profiles.h kLookKeys) ---
+
+template <typename T> static std::string LookText(const T& v)
+{
+    if constexpr (std::is_same_v<T, bool>)
+        return v ? "true" : "false";
+    else if constexpr (std::is_floating_point_v<T>)
+        return std::format("{:.4f}", v);
+    else
+        return std::to_string(v);
+}
+
+template <typename T> static std::optional<T> LookParse(const std::string& s)
+{
+    if (s.empty())
+        return std::nullopt;
+    if constexpr (std::is_same_v<T, bool>)
+    {
+        if (DlssNrProfiles::EqualNoCase(s, "true") || s == "1")
+            return true;
+        if (DlssNrProfiles::EqualNoCase(s, "false") || s == "0")
+            return false;
+        return std::nullopt;
+    }
+    else if constexpr (std::is_floating_point_v<T>)
+    {
+        char* end = nullptr;
+        const float f = std::strtof(s.c_str(), &end);
+        if (end == s.c_str() || !std::isfinite(f))
+            return std::nullopt;
+        return static_cast<T>(f);
+    }
+    else
+    {
+        char* end = nullptr;
+        const long long v = std::strtoll(s.c_str(), &end, 10);
+        if (end == s.c_str() || (std::is_unsigned_v<T> && v < 0))
+            return std::nullopt;
+        return static_cast<T>(v);
+    }
+}
+
+namespace
+{
+struct LookField
+{
+    std::string_view key;
+    std::string_view strength; // a switch's strength, faded through on a change of the switch ("" none)
+    bool number;               // a float: fades
+    std::string (*get)(Config&);
+    void (*set)(Config&, const std::string&);
+    void (*setNumber)(Config&, float);
+};
+} // namespace
+
+#define LOOK_FIELD(key, strength, field)                                                                               \
+    { key, strength, std::is_floating_point_v<std::decay_t<decltype(std::declval<Config&>().field.value_or_default())>>, \
+      [](Config& c) { return LookText(c.field.value_or_default()); },                                                   \
+      [](Config& c, const std::string& v)                                                                              \
+      {                                                                                                                \
+          using T = std::decay_t<decltype(c.field.value_or_default())>;                                                \
+          if (auto parsed = LookParse<T>(v); parsed && *parsed != c.field.value_or_default())                          \
+              c.field = *parsed;                                                                                       \
+      },                                                                                                               \
+      [](Config& c, float f)                                                                                           \
+      {                                                                                                                \
+          using T = std::decay_t<decltype(c.field.value_or_default())>;                                                \
+          if constexpr (std::is_floating_point_v<T>)                                                                   \
+              c.field = static_cast<T>(f);                                                                             \
+      } }
+
+static const std::vector<LookField>& LookFields()
+{
+    static const std::vector<LookField> fields = {
+        LOOK_FIELD("DofMode", "", DlssNrDofMode),
+        LOOK_FIELD("DofStrength", "", DlssNrDofStrength),
+        LOOK_FIELD("DofGameplayStrength", "", DlssNrDofGameplayStrength),
+        LOOK_FIELD("DofStart", "", DlssNrDofStart),
+        LOOK_FIELD("DofRange", "", DlssNrDofRange),
+        LOOK_FIELD("DofEdgeProtect", "", DlssNrDofEdgeProtect),
+        LOOK_FIELD("DofFocusSpeed", "", DlssNrDofFocusSpeed),
+        LOOK_FIELD("DofNear", "", DlssNrDofNear),
+        LOOK_FIELD("Haze", "HazeStrength", DlssNrHaze),
+        LOOK_FIELD("HazeStrength", "", DlssNrHazeStrength),
+        LOOK_FIELD("HazeDistance", "", DlssNrHazeDistance),
+        LOOK_FIELD("NightVision", "NightStrength", DlssNrNightVision),
+        LOOK_FIELD("NightStrength", "", DlssNrNightStrength),
+        LOOK_FIELD("NightLevel", "", DlssNrNightLevel),
+        LOOK_FIELD("Halation", "HalationStrength", DlssNrHalation),
+        LOOK_FIELD("HalationStrength", "", DlssNrHalationStrength),
+        LOOK_FIELD("HalationThreshold", "", DlssNrHalationThreshold),
+        LOOK_FIELD("Vignette", "VignetteStrength", DlssNrVignette),
+        LOOK_FIELD("VignetteStrength", "", DlssNrVignetteStrength),
+        LOOK_FIELD("AmbientOcclusion", "AoStrength", DlssNrAmbientOcclusion),
+        LOOK_FIELD("AoStrength", "", DlssNrAoStrength),
+        LOOK_FIELD("AoRadius", "", DlssNrAoRadius),
+        LOOK_FIELD("Clarity", "ClarityStrength", DlssNrClarity),
+        LOOK_FIELD("ClarityStrength", "", DlssNrClarityStrength),
+        LOOK_FIELD("ClarityFiguresOnly", "", DlssNrClarityFiguresOnly),
+        LOOK_FIELD("GodRays", "GodRaysStrength", DlssNrGodRays),
+        LOOK_FIELD("GodRaysStrength", "", DlssNrGodRaysStrength),
+        LOOK_FIELD("GodRaysLength", "", DlssNrGodRaysLength),
+        LOOK_FIELD("Deband", "DebandStrength", DlssNrDeband),
+        LOOK_FIELD("DebandStrength", "", DlssNrDebandStrength),
+        LOOK_FIELD("DebandRadius", "", DlssNrDebandRadius),
+        LOOK_FIELD("MotionBlur", "MotionBlurStrength", DlssNrMotionBlur),
+        LOOK_FIELD("MotionBlurStrength", "", DlssNrMotionBlurStrength),
+        LOOK_FIELD("EyeAdapt", "EyeAdaptStrength", DlssNrEyeAdapt),
+        LOOK_FIELD("EyeAdaptStrength", "", DlssNrEyeAdaptStrength),
+        LOOK_FIELD("EyeAdaptSpeed", "", DlssNrEyeAdaptSpeed),
+        LOOK_FIELD("IndirectLight", "IndirectStrength", DlssNrIndirectLight),
+        LOOK_FIELD("IndirectStrength", "", DlssNrIndirectStrength),
+        LOOK_FIELD("Shimmer", "ShimmerStrength", DlssNrShimmer),
+        LOOK_FIELD("ShimmerStrength", "", DlssNrShimmerStrength),
+        LOOK_FIELD("SpecularCalm", "SpecularStrength", DlssNrSpecularCalm),
+        LOOK_FIELD("SpecularStrength", "", DlssNrSpecularStrength),
+        LOOK_FIELD("AutoContrast", "AutoContrastStrength", DlssNrAutoContrast),
+        LOOK_FIELD("AutoContrastStrength", "", DlssNrAutoContrastStrength),
+        LOOK_FIELD("Perception", "PerceptionStrength", DlssNrPerception),
+        LOOK_FIELD("PerceptionStrength", "", DlssNrPerceptionStrength),
+        LOOK_FIELD("ColourPerceptual", "", DlssNrColourPerceptual),
+        LOOK_FIELD("ColourAdapt", "ColourAdaptStrength", DlssNrColourAdapt),
+        LOOK_FIELD("ColourAdaptStrength", "", DlssNrColourAdaptStrength),
+        LOOK_FIELD("SkyGlare", "SkyGlareStrength", DlssNrSkyGlare),
+        LOOK_FIELD("SkyGlareStrength", "", DlssNrSkyGlareStrength),
+        LOOK_FIELD("SoftEdges", "SoftEdgesStrength", DlssNrSoftEdges),
+        LOOK_FIELD("SoftEdgesStrength", "", DlssNrSoftEdgesStrength),
+        LOOK_FIELD("SharpByDistance", "", DlssNrSharpByDistance),
+        LOOK_FIELD("SharpByMotion", "", DlssNrSharpByMotion),
+        LOOK_FIELD("SharpAdaptStrength", "", DlssNrSharpAdaptStrength),
+        LOOK_FIELD("SkinLight", "SkinLightStrength", DlssNrSkinLight),
+        LOOK_FIELD("SkinLightStrength", "", DlssNrSkinLightStrength),
+        LOOK_FIELD("IndoorMode", "IndoorStrength", DlssNrIndoorMode),
+        LOOK_FIELD("IndoorStrength", "", DlssNrIndoorStrength),
+        LOOK_FIELD("AutoLook", "", DlssNrAutoLook),
+        LOOK_FIELD("AutoLookLevel", "", DlssNrAutoLookLevel),
+        LOOK_FIELD("SceneAuto", "SceneStrength", DlssNrSceneAuto),
+        LOOK_FIELD("SceneStrength", "", DlssNrSceneStrength),
+        LOOK_FIELD("AutoDisplay", "", DlssNrAutoDisplay),
+        LOOK_FIELD("AutoEyeSpeed", "", DlssNrAutoEyeSpeed),
+        LOOK_FIELD("FakeHdrEnabled", "", FakeHdrEnabled),
+        LOOK_FIELD("FakeHdrAfterNr", "", FakeHdrAfterNr),
+        LOOK_FIELD("FakeHdrPower", "", FakeHdrPower),
+        LOOK_FIELD("FakeHdrRadius1", "", FakeHdrRadius1),
+        LOOK_FIELD("FakeHdrRadius2", "", FakeHdrRadius2),
+        LOOK_FIELD("SharpenAfterNr", "", SharpenAfterNr),
+        LOOK_FIELD("OverrideSharpness", "", OverrideSharpness),
+        LOOK_FIELD("Sharpness", "", Sharpness),
+        LOOK_FIELD("RcasEnabled", "", RcasEnabled),
+        LOOK_FIELD("ContrastEnabled", "Contrast", ContrastEnabled),
+        LOOK_FIELD("Contrast", "", Contrast),
+    };
+    return fields;
+}
+#undef LOOK_FIELD
+
+static const LookField* FindLookField(std::string_view key)
+{
+    for (const LookField& f : LookFields())
+    {
+        if (DlssNrProfiles::EqualNoCase(f.key, key))
+            return &f;
+    }
+    return nullptr;
+}
+
+// A fade from one look to the next: numbers move, a switch turned on starts at strength 0, one turned off goes to 0
+// first and is turned off at the end
+namespace
+{
+struct FadeItem
+{
+    const LookField* field;
+    float from, to;
+    std::string end;              // the value at the end
+    const LookField* offAtEnd;    // a switch turned off once its strength is at 0
+};
+std::vector<FadeItem> g_lookFade;
+std::chrono::steady_clock::time_point g_lookFadeStart;
+float g_lookFadeLength = 0.0f;
+} // namespace
+
+DlssNrProfiles::Section Config::LookSnapshot()
+{
+    DlssNrProfiles::Section section;
+    for (const LookField& f : LookFields())
+        section[std::string(f.key)] = f.get(*this);
+    return section;
+}
+
+bool Config::LookFading() const { return !g_lookFade.empty(); }
+
+void Config::LookFadeFinish()
+{
+    // A switch goes off before its strength goes back up to the profile's value
+    for (const FadeItem& item : g_lookFade)
+    {
+        if (item.offAtEnd)
+            item.offAtEnd->set(*this, "false");
+        item.field->set(*this, item.end);
+    }
+    g_lookFade.clear();
+}
+
+void Config::LookFadeTick()
+{
+    if (g_lookFade.empty())
+        return;
+    const float t = std::chrono::duration<float>(std::chrono::steady_clock::now() - g_lookFadeStart).count() /
+                    std::max(g_lookFadeLength, 0.01f);
+    if (t >= 1.0f)
+    {
+        LookFadeFinish();
+        return;
+    }
+    const float k = t * t * (3.0f - 2.0f * t); // eased at both ends
+    for (const FadeItem& item : g_lookFade)
+        item.field->setNumber(*this, item.from + (item.to - item.from) * k);
+}
+
+void Config::ApplyLook(const DlssNrProfiles::Section& look, float fadeSeconds)
+{
+    LookFadeFinish();
+    const DlssNrProfiles::Section now = LookSnapshot();
+    const auto valueIn = [](const DlssNrProfiles::Section& s, std::string_view key) -> std::optional<std::string>
+    {
+        const auto it = s.find(std::string(key));
+        if (it == s.end())
+            return std::nullopt;
+        return it->second;
+    };
+    const auto number = [](const std::optional<std::string>& v) { return v ? LookParse<float>(*v) : std::nullopt; };
+
+    if (!(fadeSeconds > 0.05f) || !std::isfinite(fadeSeconds))
+    {
+        for (const auto& [key, value] : look)
+        {
+            if (const LookField* f = FindLookField(key))
+                f->set(*this, value);
+        }
+        return;
+    }
+
+    std::vector<std::string_view> handled;
+    // Switches with a strength first: they decide how their strength moves
+    for (const LookField& f : LookFields())
+    {
+        if (f.strength.empty())
+            continue;
+        const auto target = valueIn(look, f.key);
+        const auto was = valueIn(now, f.key);
+        const LookField* s = FindLookField(f.strength);
+        if (!target || !was || !s || DlssNrProfiles::EqualNoCase(*target, *was))
+            continue;
+
+        const auto onNow = LookParse<bool>(*was);
+        const auto onThen = LookParse<bool>(*target);
+        if (!onNow || !onThen)
+            continue;
+        const std::string strengthEnd = valueIn(look, f.strength).value_or(*valueIn(now, f.strength));
+        const auto strengthTo = LookParse<float>(strengthEnd);
+        const auto strengthFrom = number(valueIn(now, f.strength));
+        if (!strengthTo || !strengthFrom)
+            continue;
+
+        if (*onThen)
+        {
+            // On: from nothing up to its strength
+            s->setNumber(*this, 0.0f);
+            f.set(*this, "true");
+            g_lookFade.push_back({ s, 0.0f, *strengthTo, strengthEnd, nullptr });
+        }
+        else
+        {
+            // Off: down to nothing, then off, with the profile's strength kept for later
+            g_lookFade.push_back({ s, *strengthFrom, 0.0f, strengthEnd, &f });
+        }
+        handled.push_back(f.key);
+        handled.push_back(f.strength);
+    }
+
+    for (const auto& [key, value] : look)
+    {
+        const LookField* f = FindLookField(key);
+        if (!f || std::any_of(handled.begin(), handled.end(),
+                              [&](std::string_view h) { return DlssNrProfiles::EqualNoCase(h, key); }))
+            continue;
+        const auto was = valueIn(now, f->key);
+        if (was && DlssNrProfiles::EqualNoCase(*was, value))
+            continue;
+        const auto from = number(was);
+        const auto to = LookParse<float>(value);
+        if (f->number && from && to)
+            g_lookFade.push_back({ f, *from, *to, value, nullptr });
+        else
+            f->set(*this, value);
+    }
+
+    g_lookFadeStart = std::chrono::steady_clock::now();
+    g_lookFadeLength = std::min(fadeSeconds, 10.0f);
+}
+
+DlssNrProfiles::Section Config::FullSnapshot()
+{
+    DlssNrProfiles::Section all = DlssNrSnapshot();
+    for (const auto& [key, value] : LookSnapshot())
+        all[key] = value;
+    return all;
+}
+
+void Config::ApplyAll(const DlssNrProfiles::Section& all)
+{
+    DlssNrProfiles::Section kept, look;
+    for (const auto& [key, value] : all)
+    {
+        if (DlssNrProfiles::IsLookKey(key))
+            look[key] = value;
+        else if (DlssNrProfiles::IsKept(key))
+            kept[key] = value;
+    }
+    ApplyDlssNrSection(kept);
+    ApplyLook(look, 0.0f);
+}
+
+bool Config::SetDlssNrProfileNote(const std::filesystem::path& path, const std::string& note)
+{
+    if (!ReadDlssNrProfile(path) || DlssNrProfiles::IsLink(path))
+        return false;
+    CSimpleIniA file;
+    if (file.LoadFile(path.c_str()) != SI_OK)
+        return false;
+    std::string clean;
+    for (const char ch : note)
+    {
+        if (ch != '\n' && ch != '\r')
+            clean.push_back(ch);
+    }
+    if (clean.size() > 200)
+        clean.resize(200);
+    if (clean.empty())
+        file.Delete("Profile", "Note");
+    else
+        file.SetValue("Profile", "Note", clean.c_str());
+    return file.SaveFile(path.c_str()) >= 0;
 }
 
 bool Config::SaveIni()
