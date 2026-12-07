@@ -926,6 +926,24 @@ static bool g_eyeValid = false;
 // is read through a copy (the RCAS buffer) and the steps go back and forth between that buffer and a scratch; the
 // last result is copied back into the picture. Both stay in UNORDERED_ACCESS / NON_PIXEL_SHADER_RESOURCE (buffer)
 // between frames. A step that cannot run is left out; with none run the picture stays as NR made it.
+// The model's skin mask (DLSS 5) for our sharpening by skin: only when the model's mask is the one in use and fresh,
+// else nullptr and the colour test runs as before
+static ID3D12Resource* FinishedSkinMask()
+{
+    const Config* c = Config::Instance();
+    if (!ModelTap::Enabled() ||
+        DlssNrSkinMask::ClampSource(c->DlssNrSkinMaskSource.value_or_default()) == DlssNrSkinMask::kColour)
+        return nullptr;
+    if (!DlssNrSkinMask::gStatusSeen.load() || (DlssNrSkinMask::Why) DlssNrSkinMask::gStatusWhy.load() != DlssNrSkinMask::Why::None)
+        return nullptr;
+    const int current = g_nr.skinMaskCurrent;
+    if (current < 0 || current > 1 || g_nr.skinMask[current] == nullptr || g_nr.skinMaskState[current] != kSkinRest ||
+        g_nr.skinMaskAge == 0 || g_nr.skinMaskAge > DlssNrSkinMask::kMaxHeldEvaluations)
+        return nullptr;
+    return g_nr.skinMask[current];
+}
+bool FinishedSkinMaskInUse() { return FinishedSkinMask() != nullptr; }
+
 static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resource* picture, ID3D12Resource* motion,
                                    ID3D12Resource* depth, const DlssNrFrameInfo& frame, const D3D12_RESOURCE_DESC& desc,
                                    bool hdr, bool sharpen, bool fakeHdr, bool cloud, float grain, bool dof,
@@ -1082,7 +1100,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             }
             const bool mixed = g_finishedRcas->DispatchSkinMixInPlace(
                 cmd, sharpened, before, Config::Instance()->DlssNrSharpenSkinAmount.value_or_default(),
-                Config::Instance()->DlssNrSharpenOtherAmount.value_or_default(), hdr);
+                Config::Instance()->DlssNrSharpenOtherAmount.value_or_default(), hdr, FinishedSkinMask());
             if (inScratch)
             {
                 const auto uav = CD3DX12_RESOURCE_BARRIER::UAV(scratch);
@@ -1114,7 +1132,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
                 g_finishedRcas->SetBufferState(cmd, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                 const bool mixed = g_finishedRcas->DispatchSkinMix(
                     cmd, sharpened, before, g_skinMixOut.Get(), Config::Instance()->DlssNrSharpenSkinAmount.value_or_default(),
-                    Config::Instance()->DlssNrSharpenOtherAmount.value_or_default(), hdr);
+                    Config::Instance()->DlssNrSharpenOtherAmount.value_or_default(), hdr, FinishedSkinMask());
                 Barrier(cmd, scratch, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 if (mixed)
                 {

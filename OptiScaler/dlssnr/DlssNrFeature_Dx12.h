@@ -167,6 +167,8 @@ inline constexpr int kFinishedStepCount = 16;
 // The look key: every step after NR off (to compare) and on again
 void ToggleLookBypass();
 bool LookBypassed();
+// Whether our sharpening by skin reads DLSS 5's own skin mask now (else the colour test)
+bool FinishedSkinMaskInUse();
 // Undo for the menu: once a frame UndoTick notes a change made while the menu is open (settled for half a second) and
 // keeps the last 20; UndoStep goes back (-1) or forward (1) one and says what it did. UndoCount: steps there are.
 void UndoTick(::Config* config, bool menuOpen);

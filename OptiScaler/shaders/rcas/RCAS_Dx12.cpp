@@ -693,11 +693,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 static const char* kSkinMixCode = R"(
 Texture2D<float4> Sharp : register(t0);
 Texture2D<float4> Orig : register(t1);
+Texture2D<float4> Mask : register(t2);
 RWTexture2D<float4> Dst : register(u0);
 cbuffer Params : register(b0)
 {
-    uint W; uint H; uint IsHdr; uint Pad0;
-    float SkinAmount; float OtherAmount; float Pad1; float Pad2;
+    uint W; uint H; uint IsHdr; uint UseMask;
+    float SkinAmount; float OtherAmount; uint MaskW; uint MaskH;
 };
 [numthreads(16, 16, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
@@ -707,9 +708,18 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float4 s = Sharp.Load(int3(id.xy, 0));
     // The skin weight of a small neighbourhood, so pores and lashes inside a face count as face
     float skin = 0.0;
+    if (UseMask != 0)
+    {
+        // The model's own skin mask (DLSS 5), scaled to this picture
+        const uint2 mp = min(uint2(float2(id.xy) * float2(MaskW, MaskH) / float2(W, H)), uint2(MaskW - 1, MaskH - 1));
+        skin = saturate(Mask.Load(int3(mp, 0)).r);
+    }
+    else
+    {
     [unroll] for (int y = -2; y <= 2; y += 2)
         [unroll] for (int x = -2; x <= 2; x += 2)
             skin = max(skin, SkinWeight(ToDisp(Orig.Load(int3(clamp(int2(id.xy) + int2(x, y), int2(0, 0), int2(W - 1, H - 1)), 0)).rgb, IsHdr)));
+    }
     const float amount = lerp(OtherAmount, SkinAmount, skin);
     Dst[id.xy] = float4(o.rgb + (s.rgb - o.rgb) * amount, o.a);
 }
@@ -719,11 +729,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 // one only at it, so no copy is needed
 static const char* kSkinMixInPlaceCode = R"(
 Texture2D<float4> Orig : register(t0);
+Texture2D<float4> Mask : register(t2);
 RWTexture2D<float4> Dst : register(u0);
 cbuffer Params : register(b0)
 {
-    uint W; uint H; uint IsHdr; uint Pad0;
-    float SkinAmount; float OtherAmount; float Pad1; float Pad2;
+    uint W; uint H; uint IsHdr; uint UseMask;
+    float SkinAmount; float OtherAmount; uint MaskW; uint MaskH;
 };
 [numthreads(16, 16, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
@@ -732,9 +743,18 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float4 o = Orig.Load(int3(id.xy, 0));
     const float4 s = Dst[id.xy];
     float skin = 0.0;
+    if (UseMask != 0)
+    {
+        // The model's own skin mask (DLSS 5), scaled to this picture
+        const uint2 mp = min(uint2(float2(id.xy) * float2(MaskW, MaskH) / float2(W, H)), uint2(MaskW - 1, MaskH - 1));
+        skin = saturate(Mask.Load(int3(mp, 0)).r);
+    }
+    else
+    {
     [unroll] for (int y = -2; y <= 2; y += 2)
         [unroll] for (int x = -2; x <= 2; x += 2)
             skin = max(skin, SkinWeight(ToDisp(Orig.Load(int3(clamp(int2(id.xy) + int2(x, y), int2(0, 0), int2(W - 1, H - 1)), 0)).rgb, IsHdr)));
+    }
     const float amount = lerp(OtherAmount, SkinAmount, skin);
     Dst[id.xy] = float4(o.rgb + (s.rgb - o.rgb) * amount, o.a);
 }
@@ -749,11 +769,23 @@ struct ColourConstants
 static_assert(sizeof(ColourConstants) == 256);
 struct SkinMixConstants
 {
-    uint32_t W, H, IsHdr, Pad0;
-    float SkinAmount, OtherAmount, Pad1, Pad2;
+    uint32_t W, H, IsHdr, UseMask;
+    float SkinAmount, OtherAmount;
+    uint32_t MaskW, MaskH;
     uint32_t Pad[56];
 };
 static_assert(sizeof(SkinMixConstants) == 256);
+
+// The model's skin mask, when given: its size, so the shader scales to the picture
+static void SetMask(SkinMixConstants& c, ID3D12Resource* mask)
+{
+    if (mask == nullptr)
+        return;
+    const auto md = mask->GetDesc();
+    c.UseMask = (md.Width > 0 && md.Height > 0) ? 1u : 0u;
+    c.MaskW = (uint32_t) md.Width;
+    c.MaskH = md.Height;
+}
 
 static ID3DBlob* CompileWithCommon(const char* body)
 {
@@ -809,7 +841,7 @@ bool RCAS_Dx12::DispatchColour(ID3D12GraphicsCommandList* InCmdList, ID3D12Resou
 
 bool RCAS_Dx12::DispatchSkinMix(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* Sharpened,
                                 ID3D12Resource* Original, ID3D12Resource* OutResource, float skinAmount,
-                                float otherAmount, bool isHdr)
+                                float otherAmount, bool isHdr, ID3D12Resource* skinMask)
 {
     if (!_init || _device == nullptr || InCmdList == nullptr || Sharpened == nullptr || Original == nullptr ||
         OutResource == nullptr || _skinMixFailed)
@@ -830,10 +862,11 @@ bool RCAS_Dx12::DispatchSkinMix(ID3D12GraphicsCommandList* InCmdList, ID3D12Reso
     FrameDescriptorHeap& heap = _frameHeaps[_counter];
     CreateShaderResourceView(_device, Sharpened, heap.GetSrvCPU(0));
     CreateShaderResourceView(_device, Original, heap.GetSrvCPU(1));
-    CreateShaderResourceView(_device, Original, heap.GetSrvCPU(2));
+    CreateShaderResourceView(_device, skinMask ? skinMask : Original, heap.GetSrvCPU(2));
     CreateUnorderedAccessView(_device, OutResource, heap.GetUavCPU(0), 0);
     const auto desc = OutResource->GetDesc();
     SkinMixConstants c {};
+    SetMask(c, skinMask);
     c.W = (uint32_t) desc.Width;
     c.H = desc.Height;
     c.IsHdr = isHdr ? 1u : 0u;
@@ -851,7 +884,8 @@ bool RCAS_Dx12::DispatchSkinMix(ID3D12GraphicsCommandList* InCmdList, ID3D12Reso
 }
 
 bool RCAS_Dx12::DispatchSkinMixInPlace(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* Sharpened,
-                                       ID3D12Resource* Original, float skinAmount, float otherAmount, bool isHdr)
+                                       ID3D12Resource* Original, float skinAmount, float otherAmount, bool isHdr,
+                                       ID3D12Resource* skinMask)
 {
     if (!_init || _device == nullptr || InCmdList == nullptr || Sharpened == nullptr || Original == nullptr ||
         _skinMixInPlaceFailed)
@@ -872,10 +906,11 @@ bool RCAS_Dx12::DispatchSkinMixInPlace(ID3D12GraphicsCommandList* InCmdList, ID3
     FrameDescriptorHeap& heap = _frameHeaps[_counter];
     CreateShaderResourceView(_device, Original, heap.GetSrvCPU(0));
     CreateShaderResourceView(_device, Original, heap.GetSrvCPU(1));
-    CreateShaderResourceView(_device, Original, heap.GetSrvCPU(2));
+    CreateShaderResourceView(_device, skinMask ? skinMask : Original, heap.GetSrvCPU(2));
     CreateUnorderedAccessView(_device, Sharpened, heap.GetUavCPU(0), 0);
     const auto desc = Sharpened->GetDesc();
     SkinMixConstants c {};
+    SetMask(c, skinMask);
     c.W = (uint32_t) desc.Width;
     c.H = desc.Height;
     c.IsHdr = isHdr ? 1u : 0u;
