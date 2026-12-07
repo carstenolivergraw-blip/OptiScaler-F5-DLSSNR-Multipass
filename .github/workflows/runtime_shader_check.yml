@@ -1,0 +1,12 @@
+name: Runtime shader check
+on:
+  push:
+    branches: [ shadercheck-t20 ]
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Compile runtime shaders
+      shell: cmd
+      run: python tools\check_runtime_shaders.py
