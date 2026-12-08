@@ -244,6 +244,7 @@ class MenuCommon
     // while preserving the original ImGui layout and draw order.
     static void UpdateRenderTiming(RenderMenuContext& ctx);
     static void UpdateMenuInputMode(RenderMenuContext& ctx);
+    static void UpdatePadToGame(RenderMenuContext& ctx);
     static void HandleMenuShortcuts(RenderMenuContext& ctx);
     static void UpdateVersionAndStartupNotifications(RenderMenuContext& ctx);
     static void BeginMenuFrameIfNeeded(RenderMenuContext& ctx);

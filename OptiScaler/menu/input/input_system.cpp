@@ -52,6 +52,9 @@ DirectInputDeviceRelease_t o_DirectInputDeviceRelease = nullptr;
 
 thread_local int bypassHookDepth = 0;
 
+// The controller goes to the game while the menu is open (menu setting), guarded by _state.Mutex
+static bool gamepadToGame = false;
+
 std::mutex& GetDetourTransactionMutex()
 {
     static std::mutex mutex;
@@ -773,7 +776,16 @@ void ApplyMenuVisibilityChangeLocked(bool visible)
     _state.BlockMouse = wantMouse;
     _state.BlockKeyboard = wantKeyboard;
     _state.BlockCursor = visible;
-    _state.BlockGamepad = visible;
+
+    // The controller can be handed to the game while the menu stays open. Menu-time pad events
+    // still queued are dropped when it goes over, so they cannot replay into the game.
+    const bool blockGamepad = visible && !gamepadToGame;
+    if (wasMenuVisible && visible && _state.BlockGamepad && !blockGamepad)
+    {
+        EndDirectInputBlockLocked();
+        DrainXInputKeystrokesLocked();
+    }
+    _state.BlockGamepad = blockGamepad;
 
     if (wasMenuVisible != visible)
     {
@@ -1387,6 +1399,12 @@ void EndFrame(bool menuVisible)
     ApplyMenuVisibilityChangeLocked(menuVisible);
     LogInputHealthSnapshotLocked("EndFrame");
     ClearTransientState();
+}
+
+void SetGamepadToGame(bool toGame)
+{
+    std::unique_lock lock(_state.Mutex);
+    gamepadToGame = toGame;
 }
 
 void SetMenuVisible(bool visible)

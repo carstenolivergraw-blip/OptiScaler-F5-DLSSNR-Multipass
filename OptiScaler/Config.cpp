@@ -700,6 +700,7 @@ bool Config::Reload(std::filesystem::path iniPath)
             OverlayMenu.set_from_config(readBool("Menu", "OverlayMenu"));
             ShortcutKey.set_from_config(readInt("Menu", "ShortcutKey"));
             ExtendedLimits.set_from_config(readBool("Menu", "ExtendedLimits"));
+            MenuPadToGame.set_from_config(readBool("Menu", "PadToGame"));
             ShowFps.set_from_config(readBool("Menu", "ShowFps"));
             F5LowHint.set_from_config(readBool("Menu", "F5LowHint"));
             UseHQFont.set_from_config(readBool("Menu", "UseHQFont"));
@@ -3650,6 +3651,7 @@ bool Config::SaveIni()
                      GetIntValue(Instance()->ShortcutKey.value_for_config(), setting > 0).c_str());
 
         ini.SetValue("Menu", "ExtendedLimits", GetBoolValue(Instance()->ExtendedLimits.value_for_config()).c_str());
+        ini.SetValue("Menu", "PadToGame", GetBoolValue(Instance()->MenuPadToGame.value_for_config()).c_str());
         ini.SetValue("Menu", "ShowFps", GetBoolValue(Instance()->ShowFps.value_for_config()).c_str());
         ini.SetValue("Menu", "F5LowHint", GetBoolValue(Instance()->F5LowHint.value_for_config()).c_str());
         ini.SetValue("Menu", "UseHQFont", GetBoolValue(Instance()->UseHQFont.value_for_config()).c_str());

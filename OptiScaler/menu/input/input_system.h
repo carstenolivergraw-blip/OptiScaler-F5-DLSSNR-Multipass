@@ -204,6 +204,9 @@ void FeedImGui(bool menuVisible);
 void EndFrame(bool menuVisible);
 
 void SetMenuVisible(bool visible);
+
+// While the menu is open, let the controller drive the game instead of the menu
+void SetGamepadToGame(bool toGame);
 void ResetMenuInputTransientState();
 
 bool IsFocused();

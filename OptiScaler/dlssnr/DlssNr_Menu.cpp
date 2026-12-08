@@ -8082,6 +8082,18 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
         if (NrCard card("Undo##myundo", menuResScale); card.IsOpen())
             RenderUndoLine(config, "card");
 
+        if (NrCard card("Controller with the menu open##mypad", menuResScale); card.IsOpen())
+        {
+            bool on = config->MenuPadToGame.value_or_default();
+            if (ImGui::Checkbox("Controller moves the game##my", &on))
+                config->MenuPadToGame = on;
+            HelpMarker("While the menu is open, the controller turns the camera and walks in the game instead of "
+                       "moving through the menu. Press both sticks (L3 + R3) to switch the controller between game "
+                       "and menu. Change the sliders with the mouse. A line at the bottom of the screen shows where "
+                       "the controller goes. Mouse and keyboard reach the game already when the cursor is not over "
+                       "the menu.");
+        }
+
         if (NrCard card("Automatic##myauto", menuResScale); card.IsOpen())
         {
             {

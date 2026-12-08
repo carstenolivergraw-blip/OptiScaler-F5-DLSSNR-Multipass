@@ -135,6 +135,8 @@ static uint64_t lastShortcutFireTick = 0;
 constexpr uint64_t debounceThreshold = 1000;
 
 static bool hasGamepad = false;
+// With the menu open the controller goes to the game (menu setting PadToGame), L3 + R3 switches
+static bool padToGameNow = false;
 static bool ffxInitTried = false;
 static bool xefgInitTried = false;
 static std::string windowTitle;
@@ -1947,7 +1949,10 @@ void MenuCommon::UpdateMenuInputMode(RenderMenuContext& ctx)
         if (hasGamepad)
             io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
 
-        io.ConfigFlags = ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        io.ConfigFlags = ImGuiConfigFlags_NavEnableKeyboard;
+        // The controller moves the game instead, the menu does not move with it
+        if (!padToGameNow)
+            io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     }
     else
     {
@@ -10032,6 +10037,13 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         nrCompareShot.Render(config->DlssNrCompareShotKey);
         lookToggle.Render(config->DlssNrLookToggleKey);
         lookSplit.Render(config->DlssNrLookSplitKey);
+
+        ImGui::Spacing();
+        bool padToGame = config->MenuPadToGame.value_or_default();
+        if (ImGui::Checkbox("Controller moves the game while the menu is open", &padToGame))
+            config->MenuPadToGame = padToGame;
+        ShowHelpMarker("Turn and walk with the controller while the menu stays open. Both sticks (L3 + R3) switch "
+                       "the controller between game and menu.");
     }
 }
 
@@ -11058,6 +11070,51 @@ void RenderExposureScanIndicator(float alpha)
     ImGui::End();
 }
 
+// The controller with the menu open: to the game (setting PadToGame) or to the menu, both sticks (L3 + R3) switch
+void MenuCommon::UpdatePadToGame(RenderMenuContext& ctx)
+{
+    static bool wasVisible = false;
+    static bool wasOn = false;
+    const bool on = ctx.config->MenuPadToGame.value_or_default();
+
+    // Each time the menu opens, or the setting is turned on, the controller starts in the game
+    if (on && (!wasOn || (_isVisible && !wasVisible)))
+        padToGameNow = true;
+    if (!on)
+        padToGameNow = false;
+    wasOn = on;
+    wasVisible = _isVisible;
+
+    if (on && _isVisible && ctx.newFrame)
+    {
+        const bool both = ImGui::IsKeyDown(ImGuiKey_GamepadL3) && ImGui::IsKeyDown(ImGuiKey_GamepadR3);
+        const bool justPressed =
+            ImGui::IsKeyPressed(ImGuiKey_GamepadL3, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadR3, false);
+        if (both && justPressed)
+        {
+            padToGameNow = !padToGameNow;
+            ImGuiToast toast { ImGuiToastType::Info, 1500 };
+            toast.setTitle("Controller");
+            toast.setContent("%s", padToGameNow ? "Moves the game" : "Moves the menu");
+            ImGui::InsertNotification(toast);
+        }
+
+        // Where the controller goes, at the bottom of the screen
+        const char* text = padToGameNow ? "Controller: game   (L3 + R3: menu)" : "Controller: menu   (L3 + R3: game)";
+        const ImVec2 size = ctx.io.DisplaySize;
+        const ImVec2 textSize = ImGui::CalcTextSize(text);
+        const float pad = 8.0f * MenuResolutionScale(ctx.io);
+        const ImVec2 at((size.x - textSize.x) * 0.5f, size.y - textSize.y - pad * 3.0f);
+        ImDrawList* draw = ImGui::GetForegroundDrawList();
+        draw->AddRectFilled(ImVec2(at.x - pad, at.y - pad * 0.5f),
+                            ImVec2(at.x + textSize.x + pad, at.y + textSize.y + pad * 0.5f), IM_COL32(0, 0, 0, 140),
+                            6.0f);
+        draw->AddText(at, IM_COL32(255, 255, 255, 220), text);
+    }
+
+    OptiInput::SetGamepadToGame(_isVisible && padToGameNow);
+}
+
 bool MenuCommon::RenderMenu()
 {
     if (!_isInited)
@@ -11079,6 +11136,7 @@ bool MenuCommon::RenderMenu()
     // 2) Prepare one-shot notifications and start a new ImGui frame only when needed.
     UpdateVersionAndStartupNotifications(ctx);
     BeginMenuFrameIfNeeded(ctx);
+    UpdatePadToGame(ctx);
     OptiInput::EndFrame(_isVisible);
 
     // 3) Draw lightweight overlay windows first, preserving the original order.
