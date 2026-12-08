@@ -163,6 +163,7 @@ inline constexpr std::string_view kKeptKeys[] = {
     "PostLutEnabled3",
     "PostLutEnabled4",
     "PostLutStackEnabled",
+    "PostLutStackStrength",
     "PostLutExposure",
     "PostLutBrightness",
     "PostLutGamma",
