@@ -9,13 +9,42 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MANIFEST_NAME: &str = "OptiScaler-F5.install.json";
 
+/// Where replaced files go: `<game folder>/OptiScaler-F5 Backup/<YYYY-MM-DD_HHMMSS>/<same relative path>`. It sits at
+/// the game root, not inside OptiScaler/, so deleting OptiScaler/ by hand does not lose the originals.
+pub const BACKUP_DIR: &str = "OptiScaler-F5 Backup";
+
+/// `YYYY-MM-DD_HHMMSS`, optionally followed by `_2`, `_3` ... when that folder name was taken.
+pub fn backup_stamp_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 17 || !(b[4] == b'-' && b[7] == b'-' && b[10] == b'_') {
+        return false;
+    }
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(|c| c.is_ascii_digit());
+    if !(digits(0..4) && digits(5..7) && digits(8..10) && digits(11..17)) {
+        return false;
+    }
+    b.len() == 17 || (b[17] == b'_' && b.len() <= 21 && b.len() > 18 && digits(18..b.len()))
+}
+
+/// New-style backup path for `path` ("OptiScaler-F5 Backup/<stamp>/<path>")?
+fn new_backup_ok(backup: &str, path: &str) -> bool {
+    let Some(rest) = backup.get(..BACKUP_DIR.len() + 1).filter(|h| h[..BACKUP_DIR.len()].eq_ignore_ascii_case(BACKUP_DIR) && h.ends_with('/')).map(|_| &backup[BACKUP_DIR.len() + 1..]) else {
+        return false;
+    };
+    match rest.split_once('/') {
+        Some((stamp, tail)) => backup_stamp_ok(stamp) && tail.eq_ignore_ascii_case(path),
+        None => false,
+    }
+}
+
 /// One step of a plan, and (once done) one line of the manifest. Paths are relative to the game folder, `/` style.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Entry {
     /// Put a file from the release zip in place. `source` is its path inside the zip.
     Add { path: String, sha256: String, size: u64, source: String },
-    /// Rename an existing file out of the way. `sha256` / `crc32` are the file as found.
+    /// Move an existing file into the backup folder (older installs renamed it to `<name>.f5bak_<CRC32>` beside it;
+    /// both forms are read). `sha256` / `crc32` are the file as found.
     Backup { path: String, backup_path: String, crc32: String, sha256: String },
     /// Set one ini value in a file we added. Hashes are of the whole file before and after.
     IniSet { path: String, section: String, key: String, value: String, before_sha256: String, after_sha256: String },
@@ -48,7 +77,7 @@ impl Entry {
                 let ok = b.len() == prefix.len() + 8
                     && b[..prefix.len()].eq_ignore_ascii_case(&prefix)
                     && crc.chars().all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c));
-                if ok { Ok(()) } else { Err(bad("backup name is not <name>.f5bak_<CRC32>")) }
+                if ok || new_backup_ok(&b, &p) { Ok(()) } else { Err(bad("backup path is not in the OptiScaler-F5 Backup folder")) }
             }
             _ => Ok(()),
         }
@@ -94,7 +123,7 @@ impl Manifest {
         }
         for d in &m.created_dirs {
             let d = paths::check_rel(d)?;
-            if !d.to_ascii_lowercase().split('/').next().map_or(false, |f| f == "optiscaler") {
+            if !d.to_ascii_lowercase().split('/').next().map_or(false, |f| f == "optiscaler" || f == "optiscaler-f5 backup") {
                 return Err(Error::BadPath { path: d, reason: "not a folder OptiScaler-F5 creates".into() });
             }
         }

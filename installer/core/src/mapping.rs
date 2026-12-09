@@ -11,6 +11,8 @@
 //! | `Licenses/**`, `LICENSE`                   | `OptiScaler/Licenses/**`  | legal notices travel with the files; kept inside our own folder so they cannot mix with a game's own Licenses folder |
 //! | everything else (`docs/`, `*.md`, `setup_windows.bat`, `setup_linux.sh`, `get_*.ps1`, `SHA256SUMS.txt`, `redist/`, the "EXTRACT ALL FILES" marker) | not installed | documentation, the old scripts this app replaces, and manifests only those scripts read |
 //!
+//! Existing files that would be overwritten are moved to `OptiScaler-F5 Backup/<stamp>/` (see `plan`), or kept, per the player.
+//!
 //! Folder entries are never installed (a folder appears when a file needs it, and we record that).
 use crate::error::{Error, Result};
 

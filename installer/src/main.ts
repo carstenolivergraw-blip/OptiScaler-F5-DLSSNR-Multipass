@@ -11,7 +11,8 @@ type Entry =
   | { kind: "backup"; path: string; backup_path: string; crc32: string; sha256: string }
   | { kind: "ini_set"; path: string; section: string; key: string; value: string };
 type Skipped = { path: string; reason: string };
-type Plan = { warnings: string[]; game_dir: string; exe: string; proxy_name: string; release: string; entries: Entry[]; not_installed: Skipped[]; left_out: Skipped[] };
+type Existing = { path: string; choice: "replace" | "keep"; sha256: string; is_proxy: boolean };
+type Plan = { existing: Existing[]; warnings: string[]; game_dir: string; exe: string; proxy_name: string; release: string; entries: Entry[]; not_installed: Skipped[]; left_out: Skipped[] };
 type Install = { exe_path: string; game_dir: string; manifest_path: string; release: string; proxy_name: string; installed_at: string; status?: string };
 type FileCheck = { path: string; state: "unchanged" | "modified" | "missing" | "blocked" };
 type Preview = { unfinished: boolean; game_running: boolean; foreign: string[]; manifest_path: string; release: string; files: FileCheck[]; backups: { path: string; backup_path: string; present: boolean }[]; needs_decision: string[] };
@@ -338,6 +339,17 @@ function screenPlan(plan: Plan) {
   // the proxy line says where the program file comes from
   const proxyLine = addLines.find((l) => l.text === plan.proxy_name);
   if (proxyLine) proxyLine.text = `${plan.proxy_name}   (the OptiScaler-F5 program, from OptiScaler.dll)`;
+  const sure = h("input", { type: "checkbox", id: "sure" }) as HTMLInputElement;
+  const keepProxy = plan.existing.some((e) => e.is_proxy && e.choice === "keep");
+  const choose = async (next: Record<string, "replace" | "keep">) => {
+    const top = view.scrollTop;
+    try {
+      const p = await invoke<Plan>("replan", { choices: next });
+      screenPlan(p);
+      view.scrollTop = top;
+    } catch (e) { screenDone("", [], "", asErr(e).message); }
+  };
+  const current = () => Object.fromEntries(plan.existing.map((e) => [e.path, e.choice])) as Record<string, "replace" | "keep">;
   const nodes: Node[] = [
     stepStrip(2, 2),
     h("p", { class: "path" }, "Game folder: " + plan.game_dir),
@@ -346,12 +358,29 @@ function screenPlan(plan: Plan) {
     bar("Will add", adds.length),
     panel(addLines),
   ];
-  if (backups.length) {
+  if (plan.existing.length) {
+    const stamp = backups.length ? backups[0].backup_path.split("/")[1] ?? "" : "";
+    const all = (c: "replace" | "keep") => () => void choose(Object.fromEntries(plan.existing.map((e) => [e.path, c])));
     nodes.push(
-      bar("Existing files kept as backup", backups.length),
-      readText(`${n(backups.length, "existing file")} will be renamed, not deleted. Removing OptiScaler-F5 later puts ${backups.length === 1 ? "it" : "them"} back under the old name${backups.length === 1 ? "" : "s"}.`),
-      panel(backups.map((b) => ({ tag: "BACKUP", color: "warn", text: [document.createTextNode(b.path), h("span", { class: "arrow" }, "  becomes  "), document.createTextNode(b.backup_path)] }))),
+      bar("Existing files", plan.existing.length),
+      readText(backups.length
+        ? `${n(backups.length, "existing file")} will be moved to OptiScaler-F5 Backup\\${stamp}, not deleted. Removing OptiScaler-F5 later puts ${backups.length === 1 ? "it" : "them"} back. A file you keep stays exactly as it is.`
+        : "Nothing will be replaced: every existing file stays exactly as it is."),
+      h("div", { class: "row" }, btn("Replace all", "small", all("replace")), btn("Keep all", "small", all("keep"))),
     );
+    for (const e of plan.existing) {
+      const sel = h("select", { "aria-label": `What to do with the existing ${e.path}` },
+        h("option", { value: "replace" }, "Replace (original kept in the backup folder)"),
+        h("option", { value: "keep" }, "Keep the existing file (ours is not installed)")) as HTMLSelectElement;
+      sel.value = e.choice;
+      sel.onchange = () => void choose({ ...current(), [e.path]: sel.value as "replace" | "keep" });
+      nodes.push(h("div", { class: "choice" }, h("div", { class: "path" }, e.path), sel));
+      if (e.is_proxy && e.choice === "keep")
+        nodes.push(
+          statusWarn(`OptiScaler-F5 will not load: the game keeps loading the existing ${e.path}.`),
+          h("label", { class: "field-label", for: "sure" }, sure, " I understand, set it up anyway."),
+        );
+    }
   }
   nodes.push(
     bar("Settings in OptiScaler.ini", inis.length),
@@ -382,6 +411,8 @@ function screenPlan(plan: Plan) {
       screenDone("", [], "", err.code === "rolled_back" ? `Nothing was left changed. ${err.message}` : err.message);
     }
   }) as HTMLButtonElement;
+  go.disabled = keepProxy;
+  sure.onchange = () => (go.disabled = !sure.checked);
   show(nodes, [btn("Back", "", async () => { await invoke("cancel_prepared"); await screenStart(); }), go], "setup");
 }
 

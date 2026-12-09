@@ -129,6 +129,7 @@ fn foreign_files(game_dir: &Path, m: &Manifest) -> Vec<String> {
             Entry::Backup { backup_path, .. } => Some(backup_path.to_ascii_lowercase()),
             _ => None,
         }))
+        .chain(m.created_dirs.iter().filter(|d| d.to_ascii_lowercase().starts_with("optiscaler-f5 backup/") && d.matches('/').count() == 1).map(|d| format!("{}/readme.txt", d.to_ascii_lowercase())))
         .collect();
     let mut out = Vec::new();
     for d in &m.created_dirs {
@@ -219,6 +220,21 @@ pub fn remove_progress(manifest_path: &Path, app: &AppDirs, log: &Logger, decisi
         log.line("REMOVE_INCOMPLETE", &game_dir.display().to_string(), "manifest kept");
     }
     Ok(rep)
+}
+
+/// The note we put in a backup stamp folder goes first, but only if it is all that is left in that folder.
+fn drop_backup_readme(full: &Path, rel: &str) {
+    let lower = rel.to_ascii_lowercase();
+    let is_stamp_dir = lower.strip_prefix("optiscaler-f5 backup/").map_or(false, |r| !r.is_empty() && !r.contains('/'));
+    if !is_stamp_dir {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(full) else { return };
+    let names: Vec<_> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    let note = full.join("README.txt");
+    if names.len() == 1 && names[0] == "README.txt" && fs::symlink_metadata(&note).map(|m| m.is_file() && !paths::is_reparse(&m)).unwrap_or(false) {
+        let _ = fs::remove_file(&note);
+    }
 }
 
 /// `<name>.f5kept`, or `.f5kept2`, `.f5kept3` ... if that exists.
@@ -398,6 +414,7 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
     // Folders we created: only if empty and not a link. Never recursive.
     for d in m.created_dirs.iter().rev() {
         let full = paths::join(game_dir, d);
+        drop_backup_readme(&full, d);
         match fs::symlink_metadata(&full) {
             Err(_) => {}
             Ok(md) if paths::is_reparse(&md) => {

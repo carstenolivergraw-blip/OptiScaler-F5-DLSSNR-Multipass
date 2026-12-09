@@ -8,7 +8,7 @@
 use crate::error::{Error, Result};
 use crate::hashing::{hash_file, hex, sha256_bytes};
 use crate::log::{now_iso, AppDirs, Logger};
-use crate::manifest::{write_atomic, Entry, Manifest, MANIFEST_NAME};
+use crate::manifest::{write_atomic, Entry, Manifest, BACKUP_DIR, MANIFEST_NAME};
 use crate::package::StagedPackage;
 use crate::plan::Plan;
 use crate::progress::Progress;
@@ -178,7 +178,12 @@ impl<'a> Run<'a> {
                 if &now != sha256 {
                     return Err(Error::Apply(format!("{} changed since the change list was made; start again", path)));
                 }
-                paths::rename_no_replace(&from, &to).map_err(|e| Error::io("rename to backup", &from, e))?;
+                // New-style backups go to OptiScaler-F5 Backup/<stamp>/<path> (same volume: a rename, never a copy).
+                if backup_path.len() > BACKUP_DIR.len() && backup_path[..BACKUP_DIR.len()].eq_ignore_ascii_case(BACKUP_DIR) {
+                    self.ensure_parents(backup_path)?;
+                    self.write_backup_readme(backup_path)?;
+                }
+                paths::rename_no_replace(&from, &to).map_err(|e| Error::io("move to backup folder", &from, e))?;
                 self.log.line("BACKUP", path, &format!("-> {} crc32={} sha256={}", backup_path, crc32, sha256));
             }
             Entry::Add { path, sha256, source, .. } => {
@@ -211,6 +216,29 @@ impl<'a> Run<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A short plain note in the stamp folder, for a player who finds it by hand.
+    fn write_backup_readme(&mut self, backup_path: &str) -> Result<()> {
+        let stamp = backup_path.split('/').nth(1).unwrap_or_default();
+        let dir = self.game_dir.join(BACKUP_DIR).join(stamp);
+        let readme = dir.join("README.txt");
+        if fs::symlink_metadata(&readme).is_ok() {
+            return Ok(());
+        }
+        let text = format!(
+            "These are your original files from before OptiScaler-F5 was set up on {}.
+
+
+
+OptiScaler-F5 Setup > Installed games > Remove puts them back.
+
+By hand: copy everything in this folder back over the game folder.
+
+",
+            stamp.get(..10).unwrap_or(stamp)
+        );
+        fs::write(&readme, text).map_err(|e| Error::io("write backup note", &readme, e))
     }
 
     fn copy_to_part(&self, src: &Path, part: &Path, want: &str, rel: &str) -> Result<()> {

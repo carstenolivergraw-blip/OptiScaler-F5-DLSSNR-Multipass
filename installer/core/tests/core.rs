@@ -163,9 +163,10 @@ fn plan_lists_backups_adds_and_ini_with_expected_hashes() {
     assert_eq!(kinds.iter().collect::<String>(), "BBAAAAAAAAII"); // dxgi.dll + ini backed up, 8 adds, 2 ini keys
     // the proxy is the zip's OptiScaler.dll under the chosen name
     assert!(plan.entries.iter().any(|e| matches!(e, Entry::Add { path, source, .. } if path == "dxgi.dll" && source == "OptiScaler.dll")));
-    // backup name = old name + CRC32 of the old file (8 upper-case hex)
+    // the old file goes to OptiScaler-F5 Backup/<stamp>/<same path>; the hash stays in the entry
     let crc = format!("{:08X}", crc32fast::hash(b"old dxgi from another tool"));
-    assert!(plan.entries.iter().any(|e| matches!(e, Entry::Backup { backup_path, .. } if *backup_path == format!("dxgi.dll.f5bak_{}", crc))));
+    assert!(plan.entries.iter().any(|e| matches!(e, Entry::Backup { path, backup_path, crc32, .. }
+        if path == "dxgi.dll" && *crc32 == crc && backup_path.starts_with("OptiScaler-F5 Backup/") && backup_path.ends_with("/dxgi.dll"))));
     // nothing changed on disk by planning
     assert_eq!(fs::read(fx.game.join("dxgi.dll")).unwrap(), b"old dxgi from another tool");
     assert!(!fx.game.join("OptiScaler").exists());
@@ -199,8 +200,11 @@ fn install_then_remove_restores_every_hash() {
     assert!(g.join("OptiScaler/plugins/f5low.dll").is_file());
     assert!(g.join("nvngx.dll_dlssnr.dll").is_file());
     assert!(!g.join("README.md").exists() && !g.join("docs").exists() && !g.join("setup_windows.bat").exists());
-    let crc = format!("{:08X}", crc32fast::hash(b"old dxgi from another tool"));
-    assert_eq!(fs::read(g.join(format!("dxgi.dll.f5bak_{}", crc))).unwrap(), b"old dxgi from another tool");
+    let bpath = m.entries.iter().find_map(|e| match e { Entry::Backup { path, backup_path, .. } if path == "dxgi.dll" => Some(backup_path.clone()), _ => None }).unwrap();
+    assert_eq!(fs::read(g.join(&bpath)).unwrap(), b"old dxgi from another tool");
+    let stamp_dir = g.join(&bpath).parent().unwrap().to_path_buf();
+    let note = fs::read_to_string(stamp_dir.join("README.txt")).unwrap();
+    assert!(note.contains("original files") && note.contains("Remove puts them back"), "{}", note);
     // ini: CRLF kept, only the two values changed
     let ini = fs::read(g.join("OptiScaler.ini")).unwrap();
     assert_eq!(String::from_utf8_lossy(&ini), "; OptiScaler\r\n[Upscalers]\r\nDx12Upscaler=xess\r\nDx11Upscaler=auto\r\n\r\n[Menu]\r\nShortcutKey=0x7B\r\n");
@@ -631,7 +635,13 @@ fn s1_pending_backup_whose_rename_landed_is_put_back() {
     let before = snapshot(&fx.game).unwrap();
     let (plan, _st, mp) = crash_fixture(&fx, 0);
     let Entry::Backup { path, backup_path, .. } = &plan.entries[0] else { panic!() };
+    fs::create_dir_all(fx.game.join(backup_path).parent().unwrap()).unwrap();
     fs::rename(fx.game.join(path), fx.game.join(backup_path)).unwrap();
+    // the crashed install had recorded these folders before creating them
+    rewrite_manifest(&mp, |v| {
+        let stamp_dir = backup_path.rsplit_once('/').unwrap().0.to_string();
+        v["created_dirs"] = serde_json::json!(["OptiScaler-F5 Backup", stamp_dir]);
+    });
     remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
     assert_eq!(snapshot(&fx.game).unwrap(), before);
 }
@@ -1032,4 +1042,158 @@ fn release_folder_detection() {
     fs::remove_file(dir.join("OptiScaler.ini")).unwrap();
     assert_eq!(release::detect_in(&dir, None).kind, release::Kind::NoRelease);
     assert_eq!(release::detect_in(&dir, Some(fx._tmp.path())).kind, release::Kind::NoRelease); // temp alone is not enough
+}
+
+// ---------- backup folder + choices for existing files ----------
+
+/// The fixture game folder with an older OptiScaler-F5 style set of files already in it.
+fn fx_with_existing(fx: &Fx) {
+    fs::create_dir_all(fx.game.join("OptiScaler/plugins")).unwrap();
+    fs::write(fx.game.join("OptiScaler/plugins/f5low.dll"), b"older f5low").unwrap();
+    fs::write(fx.game.join("nvngx.dll_dlssnr.dll"), b"older forwarder").unwrap();
+}
+
+fn choices(pairs: &[(&str, Choice)]) -> HashMap<String, Choice> {
+    pairs.iter().map(|(p, c)| (p.to_string(), *c)).collect()
+}
+
+fn build_with(fx: &Fx, st: &StagedPackage, c: &HashMap<String, Choice>) -> Plan {
+    Plan::build_with(&fx.exe, st, "dxgi.dll", &settings(), "r", c).unwrap()
+}
+
+#[test]
+fn backups_go_to_the_backup_folder_at_the_game_root_keeping_subpaths() {
+    let fx = fixture();
+    fx_with_existing(&fx);
+    let st = stage(&fx, "dxgi.dll");
+    let plan = build_with(&fx, &st, &choices(&[("OptiScaler.ini", Choice::Replace)]));
+    let log = Logger::null();
+    let m = apply(&plan, &st, &fx.app, &log).unwrap();
+    let b = fx.game.join("OptiScaler-F5 Backup");
+    let stamp = fs::read_dir(&b).unwrap().next().unwrap().unwrap().path();
+    assert!(manifest::backup_stamp_ok(&stamp.file_name().unwrap().to_string_lossy()));
+    assert_eq!(fs::read(stamp.join("OptiScaler/plugins/f5low.dll")).unwrap(), b"older f5low");
+    assert_eq!(fs::read(stamp.join("dxgi.dll")).unwrap(), b"old dxgi from another tool");
+    assert_eq!(fs::read(stamp.join("nvngx.dll_dlssnr.dll")).unwrap(), b"older forwarder");
+    assert!(stamp.join("README.txt").is_file());
+    assert_eq!(m.entries.iter().filter(|e| matches!(e, Entry::Backup { .. })).count(), 4);
+    // no old-style files beside the originals
+    assert!(fs::read_dir(&fx.game).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("f5bak")));
+}
+
+#[test]
+fn keep_all_leaves_existing_files_untouched_and_out_of_the_manifest() {
+    let fx = fixture();
+    fx_with_existing(&fx);
+    let before = snapshot(&fx.game).unwrap();
+    let st = stage(&fx, "dxgi.dll");
+    let keep: Vec<(&str, Choice)> = ["dxgi.dll", "OptiScaler.ini", "nvngx.dll_dlssnr.dll", "OptiScaler/plugins/f5low.dll"].iter().map(|p| (*p, Choice::Keep)).collect();
+    let plan = build_with(&fx, &st, &choices(&keep));
+    assert_eq!(plan.existing.len(), 4);
+    assert!(plan.existing.iter().all(|e| e.choice == Choice::Keep));
+    assert!(plan.existing.iter().any(|e| e.is_proxy && e.path == "dxgi.dll"));
+    assert!(!plan.entries.iter().any(|e| matches!(e, Entry::Backup { .. })));
+    let m = apply(&plan, &st, &fx.app, &Logger::null()).unwrap();
+    for (p, _) in &keep {
+        assert!(!m.entries.iter().any(|e| e.path() == *p), "{} in manifest", p);
+    }
+    for p in ["dxgi.dll", "OptiScaler.ini", "nvngx.dll_dlssnr.dll", "OptiScaler/plugins/f5low.dll"] {
+        assert_eq!(snapshot(&fx.game).unwrap()[p], before[p], "{} changed", p);
+    }
+    assert!(!fx.game.join("OptiScaler-F5 Backup").exists());
+    // the other files of the release were still installed, and Remove brings everything back
+    assert!(fx.game.join("OptiScaler/LUTs/identity.cube").is_file());
+    let rep = remove(&fx.game.join(MANIFEST_NAME), &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(rep.failed.is_empty(), "{:?}", rep);
+    assert_eq!(snapshot(&fx.game).unwrap(), before);
+}
+
+#[test]
+fn defaults_keep_an_existing_ini_and_replace_the_rest() {
+    let fx = fixture();
+    fx_with_existing(&fx);
+    let st = stage(&fx, "dxgi.dll");
+    let plan = build_with(&fx, &st, &HashMap::new());
+    for e in &plan.existing {
+        let want = if e.path == "OptiScaler.ini" { Choice::Keep } else { Choice::Replace };
+        assert_eq!(e.choice, want, "{}", e.path);
+    }
+    // keeping the ini means the asked-for ini settings are not written either
+    assert!(!plan.entries.iter().any(|e| matches!(e, Entry::IniSet { .. })));
+}
+
+#[test]
+fn mixed_choices_round_trip_and_keep_the_players_ini_bytes() {
+    let fx = fixture();
+    fx_with_existing(&fx);
+    let before = snapshot(&fx.game).unwrap();
+    let st = stage(&fx, "dxgi.dll");
+    let plan = build_with(&fx, &st, &choices(&[("nvngx.dll_dlssnr.dll", Choice::Keep)]));
+    let m = apply(&plan, &st, &fx.app, &Logger::null()).unwrap();
+    assert_eq!(fs::read(fx.game.join("OptiScaler.ini")).unwrap(), b"[Menu]\r\nShortcutKey=0x24\r\n");
+    assert_eq!(fs::read(fx.game.join("nvngx.dll_dlssnr.dll")).unwrap(), b"older forwarder");
+    assert_eq!(fs::read(fx.game.join("dxgi.dll")).unwrap(), b"MZ-new-optiscaler");
+    assert_eq!(fs::read(fx.game.join("OptiScaler/plugins/f5low.dll")).unwrap(), b"f5low");
+    assert!(m.entries.iter().all(|e| e.path() != "OptiScaler.ini" && e.path() != "nvngx.dll_dlssnr.dll"));
+    let prev = remove_preview(&fx.game.join(MANIFEST_NAME)).unwrap();
+    assert!(prev.foreign.is_empty(), "{:?}", prev.foreign);
+    let rep = remove(&fx.game.join(MANIFEST_NAME), &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(rep.failed.is_empty(), "{:?}", rep);
+    assert_eq!(snapshot(&fx.game).unwrap(), before);
+}
+
+#[test]
+fn old_style_f5bak_manifest_can_still_be_removed() {
+    let fx = fixture();
+    let g = &fx.game;
+    let before_game = snapshot(g).unwrap();
+    // an install made by the earlier version: backup beside the file, `.f5bak_<CRC32>`
+    let old = b"old dxgi from another tool";
+    let crc = format!("{:08X}", crc32fast::hash(old));
+    fs::rename(g.join("dxgi.dll"), g.join(format!("dxgi.dll.f5bak_{}", crc))).unwrap();
+    fs::write(g.join("dxgi.dll"), b"MZ-new-optiscaler").unwrap();
+    let sha = |b: &[u8]| hashing::sha256_bytes(b);
+    let manifest = serde_json::json!({
+        "version": 1, "status": "complete", "app_version": "0.1.0", "release": "v0", "installed_at": "2026-12-01T00:00:00Z",
+        "exe": "Game.exe", "proxy_name": "dxgi.dll", "game_dir": g.display().to_string(), "created_dirs": [],
+        "entries": [
+            {"kind":"backup","path":"dxgi.dll","backup_path":format!("dxgi.dll.f5bak_{}", crc),"crc32":crc,"sha256":sha(old)},
+            {"kind":"add","path":"dxgi.dll","sha256":sha(b"MZ-new-optiscaler"),"size":17,"source":"OptiScaler.dll"}
+        ]
+    });
+    let mp = g.join(MANIFEST_NAME);
+    fs::write(&mp, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let rep = remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(rep.failed.is_empty(), "{:?}", rep);
+    assert_eq!(snapshot(g).unwrap(), before_game);
+}
+
+#[test]
+fn rollback_after_moves_into_the_backup_folder_restores_everything() {
+    let fx = fixture();
+    fx_with_existing(&fx);
+    let before = snapshot(&fx.game).unwrap();
+    let st = stage(&fx, "dxgi.dll");
+    let plan = build_with(&fx, &st, &choices(&[("OptiScaler.ini", Choice::Replace)]));
+    let n = plan.entries.len();
+    for fail_at in 0..n {
+        let mut f = apply::Faults::default();
+        f.before_step = Some(Box::new(move |i: usize, _e: &Entry| -> Result<()> {
+            if i == fail_at { Err(Error::Apply("injected failure".into())) } else { Ok(()) }
+        }));
+        let err = apply::apply_with(&plan, &st, &fx.app, &Logger::null(), &mut f).unwrap_err();
+        assert_eq!(err.code(), "rolled_back", "fail_at={} {}", fail_at, err);
+        assert_eq!(snapshot(&fx.game).unwrap(), before, "fail_at={}", fail_at);
+    }
+}
+
+#[test]
+fn a_backup_folder_that_is_a_link_is_refused() {
+    let fx = fixture();
+    let outside = fx._tmp.path().join("elsewhere");
+    fs::create_dir_all(&outside).unwrap();
+    mklink_junction(&fx.game.join("OptiScaler-F5 Backup"), &outside);
+    let st = stage(&fx, "dxgi.dll");
+    let err = Plan::build(&fx.exe, &st, "dxgi.dll", &settings(), "r").unwrap_err();
+    assert!(matches!(err, Error::Plan(_)), "{:?}", err);
 }

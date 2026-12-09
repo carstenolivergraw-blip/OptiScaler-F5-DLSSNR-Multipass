@@ -26,6 +26,6 @@ pub use error::{Error, Result};
 pub use log::{AppDirs, Logger};
 pub use manifest::{Entry, Manifest, MANIFEST_NAME};
 pub use package::{Package, StagedPackage};
-pub use plan::{IniSetting, Plan};
+pub use plan::{Choice, Existing, IniSetting, Plan};
 pub use progress::Progress;
 pub use remove::{remove, remove_preview, remove_progress, Decision, RemovePreview, RemoveReport};

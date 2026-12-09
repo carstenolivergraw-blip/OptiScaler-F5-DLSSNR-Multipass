@@ -12,6 +12,11 @@ The setup ships inside every release zip and installs the release it came in.
    the setup to a temporary folder and the setup tells you to extract first.
 3. Pick the game's .exe, read the change list, press Set up this game.
 
+When files OptiScaler-F5 would write already exist (an older install, your own ini), step 3 lists them and lets you
+choose per file: Replace (the original goes to the backup folder) or Keep (ours is not installed and Remove never
+touches it). Your OptiScaler.ini is kept by default; keeping the proxy dll means OptiScaler-F5 will not load, and the
+setup asks you to confirm that.
+
 Step 1 of the setup shows which release it found ("Release: v0.1.42, the folder this setup is in"). "Use a different
 release zip..." lets you install another zip instead. The setup itself is never copied into a game.
 
@@ -52,7 +57,7 @@ after. Use a fixture folder, never a real game.
     anywhere inside is refused and never followed), rejects unsafe entries (`..`, absolute, drive letter, UNC, links, duplicates) before
     anything is extracted, stages the needed files with their SHA-256.
   - `mapping` is the one table that says which release file goes where (documented at the top of the file); the setup exe itself is always skipped.
-  - `plan` builds the ordered change list: `Backup` (existing file renamed to `<name>.f5bak_<CRC32>`), `Add`,
+  - `plan` builds the ordered change list: `Backup` (an existing file is moved, never copied, to `OptiScaler-F5 Backup/<date_time>/<same path>` at the game root, with a README.txt; older installs used `<name>.f5bak_<CRC32>` beside the file and Remove still reads that), `Add`,
     `IniSet`; each entry carries the hash it expects.
   - `apply` runs it. The manifest `OptiScaler-F5.install.json` is created first (it doubles as a lock against a second
     instance) and each step is saved as `pending` before it runs (write-ahead), folders are recorded before they are

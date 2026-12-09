@@ -14,6 +14,10 @@ use std::sync::Mutex;
 struct Pending {
     plan: Plan,
     staged: StagedPackage,
+    /// What the plan was built from, so a changed choice for an existing file rebuilds it without unpacking again.
+    exe: PathBuf,
+    proxy: String,
+    release: String,
 }
 
 struct State {
@@ -84,6 +88,7 @@ fn detect_release(state: tauri::State<'_, State>) -> release::Detected {
 /// change list. Nothing in the game folder changes.
 #[tauri::command]
 async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_path: String, proxy: String) -> Res<Plan> {
+    let choices: HashMap<String, Choice> = HashMap::new(); // defaults; the player changes them on the review screen
     clear_pending(&state);
     let app = dirs()?;
     let log = &state.log;
@@ -110,8 +115,8 @@ async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_p
         let staging = app.staging().join(format!("s{}", stamp));
         // stage() removes its folder itself when it fails
         let staged = pkg.stage(&staging, |n| matches!(mapping::map_entry(n, &proxy_name), Mapped::Install(_)))?;
-        match Plan::build(Path::new(&exe_path), &staged, &proxy_name, &[], &release) {
-            Ok(plan) => Ok(Pending { plan, staged }),
+        match Plan::build_with(Path::new(&exe_path), &staged, &proxy_name, &[], &release, &choices) {
+            Ok(plan) => Ok(Pending { plan, staged, exe: PathBuf::from(&exe_path), proxy: proxy_name.clone(), release }),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&staging);
                 Err(e)
@@ -135,6 +140,16 @@ async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_p
             Err(e.into())
         }
     }
+}
+
+/// The player changed what happens to an existing file: rebuild the change list from the files already unpacked.
+#[tauri::command]
+fn replan(state: tauri::State<'_, State>, choices: HashMap<String, Choice>) -> Res<Plan> {
+    let mut guard = state.pending.lock().unwrap();
+    let p = guard.as_mut().ok_or_else(|| UiError { code: "error".into(), message: "There is no change list. Start again.".into(), manifest_path: None })?;
+    let plan = Plan::build_with(&p.exe, &p.staged, &p.proxy, &[], &p.release, &choices)?;
+    p.plan = plan.clone();
+    Ok(plan)
 }
 
 #[tauri::command]
@@ -217,7 +232,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(State { pending: Mutex::new(None), log })
         .invoke_handler(tauri::generate_handler![
-            proxy_names, detect_release, prepare, apply_prepared, cancel_prepared, list_installs, remove_check, remove_install, open_log
+            proxy_names, detect_release, prepare, replan, apply_prepared, cancel_prepared, list_installs, remove_check, remove_install, open_log
         ])
         .run(tauri::generate_context!())
         .expect("OptiScaler-F5 Setup could not start");

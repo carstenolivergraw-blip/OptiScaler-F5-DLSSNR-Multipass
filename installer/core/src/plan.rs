@@ -1,13 +1,42 @@
 //! Build the list of changes (the Plan) from a game folder and a staged package. Nothing on disk is changed here.
 use crate::error::{Error, Result};
 use crate::hashing::{hash_file, sha256_bytes};
-use crate::manifest::{Entry, MANIFEST_NAME};
+use crate::log::utc_now;
+use crate::manifest::{Entry, BACKUP_DIR, MANIFEST_NAME};
 use crate::mapping::{check_proxy, map_entry, Mapped};
 use crate::package::StagedPackage;
 use crate::{ini, paths};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// What to do with a file the release would write but that already exists in the game folder.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    /// Move the existing file into the backup folder and install ours.
+    Replace,
+    /// Leave the existing file; ours is not installed and the install record never mentions it.
+    Keep,
+}
+
+impl Choice {
+    /// What the player gets unless they choose: replace, except the player's own OptiScaler.ini.
+    pub fn default_for(path: &str) -> Choice {
+        if path.eq_ignore_ascii_case("OptiScaler.ini") { Choice::Keep } else { Choice::Replace }
+    }
+}
+
+/// A file the release would write that is already there, and what the plan does with it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Existing {
+    pub path: String,
+    pub choice: Choice,
+    pub sha256: String,
+    /// The file the game loads OptiScaler-F5 under: keeping it means OptiScaler-F5 will not load.
+    pub is_proxy: bool,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct IniSetting {
@@ -31,6 +60,9 @@ pub struct Plan {
     pub proxy_name: String,
     /// Release label for the manifest and the list, e.g. the zip's file name.
     pub release: String,
+    /// Files that exist already and would be overwritten, with the choice the plan was built from.
+    #[serde(default)]
+    pub existing: Vec<Existing>,
     /// In run order: all Backups, then all Adds, then all IniSets.
     pub entries: Vec<Entry>,
     /// Zip files that are not part of the game install (documentation, old scripts, ...).
@@ -75,12 +107,31 @@ pub fn judge_game_dir(dir: &Path, windir: Option<&Path>, profile: Option<&Path>)
 
 impl Plan {
     /// `exe` is the full path of the game's exe; its folder is the game folder.
-    pub fn build(
+    pub fn build(exe: &Path, staged: &StagedPackage, proxy: &str, ini_settings: &[IniSetting], release: &str) -> Result<Plan> {
+        Self::build_inner(exe, staged, proxy, ini_settings, release, &HashMap::new(), false)
+    }
+
+    /// Like `build`, with the player's choices for existing files (path -> Replace / Keep). A file without a
+    /// choice gets `Choice::default_for`.
+    pub fn build_with(
         exe: &Path,
         staged: &StagedPackage,
         proxy: &str,
         ini_settings: &[IniSetting],
         release: &str,
+        choices: &HashMap<String, Choice>,
+    ) -> Result<Plan> {
+        Self::build_inner(exe, staged, proxy, ini_settings, release, choices, true)
+    }
+
+    fn build_inner(
+        exe: &Path,
+        staged: &StagedPackage,
+        proxy: &str,
+        ini_settings: &[IniSetting],
+        release: &str,
+        choices: &HashMap<String, Choice>,
+        use_defaults: bool,
     ) -> Result<Plan> {
         let proxy = check_proxy(proxy)?;
         let exe_name = exe
@@ -142,15 +193,28 @@ impl Plan {
 
         let mut backups = Vec::new();
         let mut adds = Vec::new();
+        let mut existing = Vec::new();
+        let mut kept: Vec<&str> = Vec::new();
+        let mut stamp: Option<String> = None;
         for (dest, source, sha, size) in &dests {
             let target = paths::join(&game_dir, dest);
             match fs::symlink_metadata(&target) {
                 Ok(m) if m.is_file() && !paths::is_reparse(&m) => {
                     let (sha_old, crc, _) = hash_file(&target)?;
-                    let backup_path = format!("{}.f5bak_{}", dest, crc);
-                    if paths::join(&game_dir, &backup_path).exists() {
-                        return Err(Error::Plan(format!("{} already exists; move it away first", backup_path)));
+                    let choice = match choices.get(dest) {
+                        Some(c) => *c,
+                        None if use_defaults => Choice::default_for(dest),
+                        None => Choice::Replace,
+                    };
+                    existing.push(Existing { path: dest.clone(), choice, sha256: sha_old.clone(), is_proxy: dest.eq_ignore_ascii_case(proxy) });
+                    if choice == Choice::Keep {
+                        kept.push(dest);
+                        continue;
                     }
+                    if stamp.is_none() {
+                        stamp = Some(free_stamp(&game_dir)?);
+                    }
+                    let backup_path = format!("{}/{}/{}", BACKUP_DIR, stamp.as_deref().unwrap_or_default(), dest);
                     backups.push(Entry::Backup { path: dest.clone(), backup_path, crc32: crc, sha256: sha_old });
                 }
                 Ok(_) => {
@@ -167,7 +231,8 @@ impl Plan {
 
         // Ini edits: computed on the staged bytes so the resulting hash is known before anything runs.
         let mut ini_entries = Vec::new();
-        if !ini_settings.is_empty() {
+        // A kept (existing) OptiScaler.ini is the player's: nothing of ours is written to it.
+        if !ini_settings.is_empty() && !kept.contains(&"OptiScaler.ini") {
             let ini_dest = "OptiScaler.ini";
             let Some((_, source, _, _)) = dests.iter().find(|d| d.0 == ini_dest) else {
                 return Err(Error::Plan("ini settings were asked for but the package has no OptiScaler.ini to put them in".into()));
@@ -201,6 +266,7 @@ impl Plan {
             exe: exe_name,
             proxy_name: proxy.to_string(),
             release: release.to_string(),
+            existing,
             entries,
             not_installed,
             left_out,
@@ -218,4 +284,28 @@ pub fn strip_verbatim(p: PathBuf) -> PathBuf {
         }
     }
     p
+}
+
+/// `OptiScaler-F5 Backup/<YYYY-MM-DD_HHMMSS>` (UTC, like the log) that does not exist yet; `_2`, `_3` ... if taken.
+/// Refuses a backup folder that is a link or a file.
+fn free_stamp(game_dir: &Path) -> Result<String> {
+    let root = game_dir.join(BACKUP_DIR);
+    match fs::symlink_metadata(&root) {
+        Ok(m) if paths::is_reparse(&m) || !m.is_dir() => {
+            return Err(Error::Plan(format!("\"{}\" in the game folder is a link or a file; move it away first", BACKUP_DIR)))
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::io("look at", &root, e)),
+    }
+    let (y, mo, d, h, mi, s) = utc_now();
+    let base = format!("{:04}-{:02}-{:02}_{:02}{:02}{:02}", y, mo, d, h, mi, s);
+    let mut stamp = base.clone();
+    for n in 2..1000 {
+        if fs::symlink_metadata(root.join(&stamp)).is_err() {
+            return Ok(stamp);
+        }
+        stamp = format!("{}_{}", base, n);
+    }
+    Err(Error::Plan("could not find a free backup folder name".into()))
 }
