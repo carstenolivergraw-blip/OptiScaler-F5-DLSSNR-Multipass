@@ -1996,6 +1996,7 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
         {
             inputDlssNr = false;
             config->DlssNrEnabled = !config->DlssNrEnabled.value_or_default();
+            DlssNr::NoteNrSwitch(); // the kernel set is latched at the switch
             LOG_DEBUG("Neural Rendering toggle key pressed, setting DlssNrEnabled to {}",
                       config->DlssNrEnabled.value_or_default());
 
@@ -7911,24 +7912,30 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
     bool rcasEnabled = false;
 
     // Fake HDR is a look on the finished picture, so it needs one being rendered: an upscaler's
-    // pipeline or the native F5Low producer. With neither active there is nothing to apply it to,
-    // so the section stays hidden rather than showing controls that do nothing.
+    // pipeline or the native F5Low producer presenting it. Native motion alone (guides only, no
+    // native input and no native upscaler) produces no picture of ours, so the section stays
+    // hidden rather than showing controls that do nothing.
     const bool fakeHdrActive =
-        config->DlssNrNativeMotion.value_or_default() || (currentFeature != nullptr && !currentFeature->IsFrozen());
+        (currentFeature != nullptr && !currentFeature->IsFrozen()) ||
+        (config->DlssNrNativeMotion.value_or_default() &&
+         (config->DlssNrNativeInput.value_or_default() || config->DlssNrNativeUpscaler.value_or_default()));
 
     if (fakeHdrActive)
     {
         // FAKE HDR ─────────────────
         ImGui::SeparatorText("Fake HDR");
 
-        if (bool fakeHdr = config->FakeHdrEnabled.value_or_default(); ImGui::Checkbox("Enabled", &fakeHdr))
+        if (bool fakeHdr = config->FakeHdrEnabled.value_or_default(); ImGui::Checkbox("Enabled##fakehdr", &fakeHdr))
             config->FakeHdrEnabled = fakeHdr;
 
         ShowHelpMarker("A look for SDR screens: a soft contrast curve plus a small local bloom,\n"
                        "from the classic FakeHDR ReShade shader.\n\n"
-                       "Runs before the F5LUT grade, after sharpening.\n"
+                       "With a w/ Dx12 upscaler in a D3D11 or Vulkan game it runs last,\n"
+                       "after F5LUT and Neural Rendering. Elsewhere: after sharpening, before F5LUT.\n"
                        "Also works when the game renders in linear HDR: the look is applied\n"
                        "in display space and highlights above white are preserved.\n\n"
+                       "On the native path an HDR10 (PQ) picture is skipped: the look expects\n"
+                       "linear or display values, not PQ.\n\n"
                        "On Vulkan, skipped when the output needs a storage-write feature\n"
                        "the game did not enable.");
 
@@ -8086,6 +8093,16 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                            "jagged edges and bright specks alone\n\n"
                            "Sharpness 0.5 is the ReShade shader's default");
 
+            ImGui::SameLine(0.0f, 6.0f);
+
+            if (ImGui::RadioButton("OptiSharpen", &sharpnessShader, (int32_t) SharpenShader::OptiSharpen))
+            {
+                Config::Instance()->SharpnessShader = SharpenShader::OptiSharpen;
+            }
+
+            ShowHelpMarker("A small neural network trained for OptiScaler\n"
+                           "Sharpens brightness only and works the same in SDR and HDR");
+
             ImGui::Spacing();
 
             // Only means something while Neural Rendering runs after the upscaler, on D3D12
@@ -8124,7 +8141,59 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
 
             const auto activeShader = Config::Instance()->SharpnessShader.value_or_default();
 
-            if (activeShader == SharpenShader::BabaNeural)
+            if (activeShader == SharpenShader::OptiSharpen)
+            {
+                if (config->OptiSharpenDebugView.value_or_default() != 0)
+                    ImGui::TextColored(StatusWarn(), "OptiSharpen debug view is on");
+
+                if (auto ch = ScopedCollapsingHeader("OptiSharpen Parameters"); ch.IsHeaderOpen())
+                {
+                    ScopedIndent indent {};
+                    ImGui::Spacing();
+
+                    const char* optiModels[] = { "Natural (fp32)", "Crisp (fp32)", "Natural (fp16 packed)",
+                                                 "Crisp (fp16 packed)" };
+                    int optiModel = std::clamp(config->OptiSharpenModel.value_or_default(), 0, 3);
+
+                    if (ImGui::Combo("Model", &optiModel, optiModels, IM_ARRAYSIZE(optiModels)))
+                        config->OptiSharpenModel = optiModel;
+
+                    ShowHelpMarker("Natural: balanced detail\n"
+                                   "Crisp: stronger fine detail\n\n"
+                                   "fp16 packed: the same preset in half precision, faster on DX12 and Vulkan\n"
+                                   "DX11 always runs fp32");
+
+                    const char* optiViews[] = { "Normal", "Sharpening map", "Change magnitude" };
+                    int optiView = std::clamp(config->OptiSharpenDebugView.value_or_default(), 0, 2);
+
+                    if (ImGui::Combo("Debug View", &optiView, optiViews, IM_ARRAYSIZE(optiViews)))
+                        config->OptiSharpenDebugView = optiView;
+
+                    ShowHelpMarker("Normal: the sharpened picture\n"
+                                   "Sharpening map: relative luma change around 0.5 grey\n"
+                                   "Change magnitude: |relative luma change| x 4");
+
+                    constexpr bool optiClampDefault = false;
+                    if (bool clamp = config->DAClampOutput.value_or(optiClampDefault);
+                        ImGui::Checkbox("Clamp Output", &clamp))
+                    {
+                        if (clamp == optiClampDefault)
+                            config->DAClampOutput.reset();
+                        else
+                            config->DAClampOutput = clamp;
+                    }
+
+                    ShowHelpMarker("On: clamps the final image to the [0, 1] range\n"
+                                   "Off (default): preserves HDR / wide-gamut values");
+
+                    if (ImGui::Button("Reset OptiSharpen Values"))
+                    {
+                        config->OptiSharpenModel.reset();
+                        config->OptiSharpenDebugView.reset();
+                    }
+                }
+            }
+            else if (activeShader == SharpenShader::BabaNeural)
             {
                 if (config->BabaDebugView.value_or_default() != 0)
                     ImGui::TextColored(StatusWarn(), "Neural (BaBa) debug view is on");
@@ -8299,7 +8368,8 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
                 ImGui::BeginDisabled(!config->MotionSharpnessEnabled.value_or_default());
 
                 if (Config::Instance()->SharpnessShader.value_or_default() == SharpenShader::RCAS ||
-                    Config::Instance()->SharpnessShader.value_or_default() == SharpenShader::BabaNeural)
+                    Config::Instance()->SharpnessShader.value_or_default() == SharpenShader::BabaNeural ||
+                    Config::Instance()->SharpnessShader.value_or_default() == SharpenShader::OptiSharpen)
                 {
                     if (bool overrideMSDebug = config->MotionSharpnessDebug.value_or_default();
                         ImGui::Checkbox("MAS Debug", &overrideMSDebug))
@@ -10163,7 +10233,12 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
         if (nrNodeOpen)
         {
             for (int p = static_cast<int>(Page::NrF5Low); p < static_cast<int>(MenuPages::kPageCount); p++)
+            {
+                if (static_cast<Page>(p) == Page::NrKernels && !DlssNr::KernelsPageVisible(ctx.config))
+                    continue;
+
                 navItem(static_cast<Page>(p));
+            }
 
             ImGui::TreePop();
         }
@@ -10310,6 +10385,7 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
         case Page::NrOutput:
         case Page::NrPasses:
         case Page::NrDebug:
+        case Page::NrKernels:
             DlssNr::RenderMenu(ctx.config, ctx.menuResScale, page);
             break;
         default:

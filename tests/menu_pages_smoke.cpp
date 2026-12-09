@@ -38,7 +38,7 @@ int main()
               "NR pages are exactly the nr.* names ('" + name + "')");
     }
 
-    Check(kPageCount == 26, "11 categories, F5LUT, 8 own pages and 7 Neural Rendering sub-pages");
+    Check(kPageCount == 27, "11 categories, F5LUT, 8 own pages and 8 Neural Rendering sub-pages");
     Check(std::string(Name(Page::Plugins)) == "plugins" && std::string(Label(Page::Plugins)) == "Plugins",
           "the Plugins page has its name and label");
     Check(static_cast<int>(Page::Plugins) == static_cast<int>(Page::Misc) + 1 &&

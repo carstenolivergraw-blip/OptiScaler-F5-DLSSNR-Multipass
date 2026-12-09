@@ -118,6 +118,29 @@ jobs:
       # See https://docs.microsoft.com/visualstudio/msbuild/msbuild-command-line-reference
       run: msbuild /m /p:Configuration=${{env.BUILD_CONFIGURATION}} ${{env.SOLUTION_FILE_PATH}} /verbosity:minimal
       
+    - name: Add the f5low kit (F5Low frame generation 1.1.0.218)
+      shell: pwsh
+      run: |
+        # janblade/f5low-fg release asset, pinned by its SHA-256. f5low.dll goes into OptiScaler\plugins\ and Intel's
+        # libxess_fg.dll 1.3.4.95 into OptiScaler\, as package_release.ps1 places them.
+        $url = 'https://github.com/janblade/f5low-fg/releases/download/v1.1.0.218/f5low-kit-1.1.0.218%2B4934717.zip'
+        $sha = 'E191F3461E9BB5B09B9B4566DAE35B19DFD9BDD092BA13E32BD15D90C931799B'
+        $zip = Join-Path $env:RUNNER_TEMP 'f5low_kit.zip'
+        Invoke-WebRequest -Uri $url -OutFile $zip
+        $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+        if ($hash -ne $sha) { throw "f5low kit hash $hash, expected $sha" }
+        $kit = Join-Path $env:RUNNER_TEMP 'f5low_kit'
+        Expand-Archive -LiteralPath $zip -DestinationPath $kit -Force
+        $dll = @(Get-ChildItem -LiteralPath $kit -Recurse -File -Filter 'f5low.dll')
+        $xe = @(Get-ChildItem -LiteralPath $kit -Recurse -File -Filter 'libxess_fg.dll')
+        if ($dll.Count -ne 1 -or $xe.Count -ne 1) { throw 'f5low kit: expected one f5low.dll and one libxess_fg.dll' }
+        $out = "${{ github.workspace }}\x64\Release\a\OptiScaler"
+        New-Item -ItemType Directory -Force -Path "$out\plugins" | Out-Null
+        Copy-Item -LiteralPath $dll[0].FullName -Destination "$out\plugins\f5low.dll" -Force
+        Copy-Item -LiteralPath $xe[0].FullName -Destination "$out\libxess_fg.dll" -Force
+        Get-ChildItem -LiteralPath $kit -Recurse -File -Filter '*LICENSE*' | Copy-Item -Destination "$out\plugins" -Force
+        Write-Output "f5low kit added: $((Get-Item "$out\plugins\f5low.dll").VersionInfo.FileVersion)"
+
     - name: Compress the artifact 
       run: |
         $zipName = "${{ steps.get_version.outputs.filename }}.7z"

@@ -664,7 +664,11 @@ bool IFeature_Dx12::Evaluate(ID3D12GraphicsCommandList* InCommandList, NVSDK_NGX
                                 Config::Instance()->DlssNrFinishedPicture.value_or_default() &&
                                 Config::Instance()->DlssNrEnabled.value_or_default() &&
                                 Config::Instance()->DlssNrApplyModel.value_or_default();
-    if (FakeHdr != nullptr && Config::Instance()->FakeHdrEnabled.value_or_default() && !fakeHdrAfterNr)
+    // With sharpening deferred to Neural Rendering's pass ([Sharpness] AfterNeuralRendering) the look runs
+    // before that sharpening: the deferred run is the last step on the picture, so the order is look, grade,
+    // sharpen (without the deferral it is sharpen, look, grade).
+    if (FakeHdr != nullptr && !FakeHdrHostedOutside && Config::Instance()->FakeHdrEnabled.value_or_default() &&
+        !fakeHdrAfterNr)
     {
         auto settings = ClampFakeHdrSettings(Config::Instance()->FakeHdrPower.value_or_default(),
                                              Config::Instance()->FakeHdrRadius1.value_or_default(),
