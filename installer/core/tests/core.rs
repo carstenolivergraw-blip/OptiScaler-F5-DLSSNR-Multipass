@@ -907,3 +907,29 @@ fn logger_names_one_file_per_session() {
     let name = log.path().unwrap().file_name().unwrap().to_string_lossy().to_string();
     assert!(name.len() == "2026-12-09_131500.log".len() && name.ends_with(".log") && name.contains('_'), "{}", name);
 }
+
+// ---- progress callbacks (install and remove)
+
+#[test]
+fn progress_reports_every_step_once_in_order_for_install_and_remove() {
+    let fx = fixture();
+    let (plan, st) = plan_for(&fx, &settings());
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Progress>::new()));
+    let s2 = seen.clone();
+    // Faults holds a non-Send box, so the callback may share an Rc on this thread
+    let m = apply::apply_progress(&plan, &st, &fx.app, &Logger::null(), move |p| s2.borrow_mut().push(p.clone())).unwrap();
+    let v = seen.borrow().clone();
+    assert_eq!(v.len(), plan.entries.len());
+    for (i, p) in v.iter().enumerate() {
+        assert_eq!((p.done, p.total), (i + 1, plan.entries.len()));
+        assert_eq!(p.path, m.entries[i].path());
+    }
+    assert!(v.iter().any(|p| p.tag == "BACKUP") && v.iter().any(|p| p.tag == "ADD") && v.iter().any(|p| p.tag == "INI"));
+
+    let mut r = Vec::<Progress>::new();
+    remove_progress(&fx.game.join(MANIFEST_NAME), &fx.app, &Logger::null(), &HashMap::new(), &mut |p| r.push(p.clone())).unwrap();
+    assert!(!r.is_empty());
+    assert_eq!(r.last().unwrap().done, r.last().unwrap().total, "bar ends full");
+    assert!(r.iter().enumerate().all(|(i, p)| p.done == i + 1));
+    assert!(r.iter().any(|p| p.tag == "RESTORE") && r.iter().any(|p| p.tag == "DELETE"));
+}

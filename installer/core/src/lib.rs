@@ -15,14 +15,16 @@ pub mod mapping;
 pub mod package;
 pub mod paths;
 pub mod plan;
+pub mod progress;
 pub mod registry;
 pub mod remove;
 pub mod snapshot;
 
-pub use apply::apply;
+pub use apply::{apply, apply_progress};
 pub use error::{Error, Result};
 pub use log::{AppDirs, Logger};
 pub use manifest::{Entry, Manifest, MANIFEST_NAME};
 pub use package::{Package, StagedPackage};
 pub use plan::{IniSetting, Plan};
-pub use remove::{remove, remove_preview, Decision, RemovePreview, RemoveReport};
+pub use progress::Progress;
+pub use remove::{remove, remove_preview, remove_progress, Decision, RemovePreview, RemoveReport};

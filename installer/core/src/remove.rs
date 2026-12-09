@@ -12,6 +12,7 @@
 use crate::error::{Error, Result};
 use crate::hashing::sha256_file;
 use crate::log::{AppDirs, Logger};
+use crate::progress::Progress;
 use crate::manifest::{Entry, Manifest};
 use crate::{paths, registry};
 use serde::{Deserialize, Serialize};
@@ -195,6 +196,11 @@ pub fn remove_preview(manifest_path: &Path) -> Result<RemovePreview> {
 /// Remove an install. Fails with `NeedsDecision` (before changing anything) if a file we wrote was changed
 /// since and `decisions` has no entry for it, and with `GameRunning` while the game exe runs.
 pub fn remove(manifest_path: &Path, app: &AppDirs, log: &Logger, decisions: &HashMap<String, Decision>) -> Result<RemoveReport> {
+    remove_progress(manifest_path, app, log, decisions, &mut |_| {})
+}
+
+/// Like `remove`, reporting each file and backup as it is handled.
+pub fn remove_progress(manifest_path: &Path, app: &AppDirs, log: &Logger, decisions: &HashMap<String, Decision>, progress: &mut dyn FnMut(&Progress)) -> Result<RemoveReport> {
     let m = Manifest::load(manifest_path)?;
     let game_dir = Manifest::game_dir_of(manifest_path)?;
     if paths::exe_is_running(&game_dir.join(&m.exe)) {
@@ -202,7 +208,7 @@ pub fn remove(manifest_path: &Path, app: &AppDirs, log: &Logger, decisions: &Has
         return Err(Error::GameRunning { exe: m.exe.clone() });
     }
     log.line("REMOVE_START", &game_dir.display().to_string(), "");
-    let rep = undo(&game_dir, &m, decisions, false, log)?;
+    let rep = undo(&game_dir, &m, decisions, false, log, progress)?;
     if rep.failed.is_empty() {
         fs::remove_file(manifest_path).map_err(|e| Error::io("delete manifest", manifest_path, e))?;
         if let Err(e) = registry::remove(app, &manifest_path.display().to_string()) {
@@ -230,7 +236,7 @@ fn kept_name(full: &Path) -> std::path::PathBuf {
 
 /// Shared by Remove and the rollback in apply. `force` is the rollback: changed files are deleted (we just wrote
 /// them) and anything that cannot be undone counts as a failure, not a note.
-pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, Decision>, force: bool, log: &Logger) -> Result<RemoveReport> {
+pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, Decision>, force: bool, log: &Logger, progress: &mut dyn FnMut(&Progress)) -> Result<RemoveReport> {
     let files = check_files(game_dir, m)?;
     if !force {
         let missing: Vec<String> = files
@@ -252,6 +258,12 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
         })
         .collect();
     let mut rep = RemoveReport::default();
+    let total = files.len() + m.pending.iter().chain(m.entries.iter()).filter(|e| matches!(e, Entry::Backup { .. })).count();
+    let mut done = 0usize;
+    let mut tick = |tag: &str, path: &str| {
+        done += 1;
+        progress(&Progress { done, total, tag: tag.into(), path: path.to_string() });
+    };
     let fail = |rep: &mut RemoveReport, what: &str, note: String| {
         rep.notes.push(note);
         if force {
@@ -260,6 +272,7 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
     };
     for f in files.iter().rev() {
         let full = paths::join(game_dir, &f.path);
+        let before = (rep.deleted.len(), rep.kept.len());
         match f.state {
             FileState::Missing => {
                 rep.already_gone.push(f.path.clone());
@@ -305,6 +318,16 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
                 }
             },
         }
+        let tag = if rep.deleted.len() > before.0 {
+            "DELETE"
+        } else if rep.kept.len() > before.1 {
+            "KEEP"
+        } else if f.state == FileState::Missing {
+            "GONE"
+        } else {
+            "FAILED"
+        };
+        tick(tag, &f.path);
     }
     // A file that was being written when the process died: drop the part file, and the target only if it is
     // exactly what we meant to write.
@@ -338,6 +361,7 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
     let steps: Vec<(&Entry, bool)> = m.pending.iter().map(|e| (e, true)).chain(m.entries.iter().rev().map(|e| (e, false))).collect();
     for (e, pending) in steps {
         let Entry::Backup { path, backup_path, .. } = e else { continue };
+        tick("RESTORE", path);
         let from = paths::join(game_dir, backup_path);
         let to = paths::join(game_dir, path);
         if paths::reparse_ancestor(game_dir, path).is_some() || paths::reparse_ancestor(game_dir, backup_path).is_some() {

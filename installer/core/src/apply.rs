@@ -11,6 +11,7 @@ use crate::log::{now_iso, AppDirs, Logger};
 use crate::manifest::{write_atomic, Entry, Manifest, MANIFEST_NAME};
 use crate::package::StagedPackage;
 use crate::plan::Plan;
+use crate::progress::Progress;
 use crate::registry::{self, InstallRecord};
 use crate::remove;
 use crate::{ini, paths};
@@ -30,7 +31,16 @@ pub struct Faults {
     pub fail_write_at: Option<u64>,
     /// Called before each step; an Err fails that step.
     pub before_step: Option<Box<dyn FnMut(usize, &Entry) -> Result<()>>>,
+    /// Called after each finished step.
+    pub progress: Option<Box<dyn FnMut(&Progress)>>,
     saves: usize,
+}
+
+/// Like `apply`, reporting each finished step to `on_step`.
+pub fn apply_progress(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logger, on_step: impl FnMut(&Progress) + 'static) -> Result<Manifest> {
+    let mut f = Faults::default();
+    f.progress = Some(Box::new(on_step));
+    apply_with(plan, staged, app, log, &mut f)
 }
 
 pub fn apply(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logger) -> Result<Manifest> {
@@ -95,7 +105,7 @@ pub fn apply_with(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logg
         Err(e) => {
             log.line("INSTALL_FAILED", &game_dir.display().to_string(), &e.to_string());
             // Undo from the in-memory state (it is newer than the file if a save failed).
-            let undone = remove::undo(game_dir, &run.m, &HashMap::new(), true, log);
+            let undone = remove::undo(game_dir, &run.m, &HashMap::new(), true, log, &mut |_| {});
             match undone {
                 Ok(rep) if rep.failed.is_empty() => {
                     let _ = fs::remove_file(&manifest_path);
@@ -142,6 +152,14 @@ impl<'a> Run<'a> {
             self.m.entries.push(entry.clone());
             self.m.pending = None;
             self.save()?;
+            if let Some(p) = self.faults.progress.as_mut() {
+                let tag = match entry {
+                    Entry::Add { .. } => "ADD",
+                    Entry::Backup { .. } => "BACKUP",
+                    Entry::IniSet { .. } => "INI",
+                };
+                p(&Progress { done: i + 1, total: plan.entries.len(), tag: tag.into(), path: entry.path().to_string() });
+            }
         }
         self.m.status = "complete".into();
         self.save()

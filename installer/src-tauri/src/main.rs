@@ -5,6 +5,7 @@ use f5setup_core::mapping::{self, Mapped};
 use f5setup_core::registry::{self, InstallRecord};
 use f5setup_core::*;
 use serde::Serialize;
+use tauri::Emitter;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -114,7 +115,7 @@ async fn prepare(state: tauri::State<'_, State>, zip_path: String, exe_path: Str
 }
 
 #[tauri::command]
-async fn apply_prepared(state: tauri::State<'_, State>) -> Res<Manifest> {
+async fn apply_prepared(handle: tauri::AppHandle, state: tauri::State<'_, State>) -> Res<Manifest> {
     let pending = state
         .pending
         .lock()
@@ -129,7 +130,9 @@ async fn apply_prepared(state: tauri::State<'_, State>) -> Res<Manifest> {
         move || {
             // The command's own Logger handle cannot cross the thread boundary; open the same session file.
             let l = Logger::at(log_path);
-            apply(&pending.plan, &pending.staged, &app, &l)
+            apply_progress(&pending.plan, &pending.staged, &app, &l, move |p| {
+                let _ = handle.emit("progress", p);
+            })
         }
     })
     .await
@@ -154,10 +157,14 @@ fn remove_check(manifest_path: String) -> Res<RemovePreview> {
 }
 
 #[tauri::command]
-async fn remove_install(state: tauri::State<'_, State>, manifest_path: String, decisions: HashMap<String, Decision>) -> Res<RemoveReport> {
+async fn remove_install(handle: tauri::AppHandle, state: tauri::State<'_, State>, manifest_path: String, decisions: HashMap<String, Decision>) -> Res<RemoveReport> {
     let app = dirs()?;
     let log_path = state.log.path().map(|p| p.to_path_buf());
-    tauri::async_runtime::spawn_blocking(move || remove(&PathBuf::from(manifest_path), &app, &Logger::at(log_path), &decisions))
+    tauri::async_runtime::spawn_blocking(move || {
+        remove_progress(&PathBuf::from(manifest_path), &app, &Logger::at(log_path), &decisions, &mut |p| {
+            let _ = handle.emit("progress", p);
+        })
+    })
         .await
         .map_err(join_err)?
         .map_err(UiError::from)

@@ -1,22 +1,27 @@
 // OptiScaler-F5 Setup UI. It only calls the commands of the Rust core; it decides nothing about files.
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import "./style.css";
+import logoUrl from "./assets/f5-logo.svg";
 
+type UiError = { code: string; message: string; manifest_path?: string | null };
 type Entry =
   | { kind: "add"; path: string; sha256: string; size: number; source: string }
   | { kind: "backup"; path: string; backup_path: string; crc32: string; sha256: string }
   | { kind: "ini_set"; path: string; section: string; key: string; value: string };
 type Skipped = { path: string; reason: string };
-type UiError = { code: string; message: string; manifest_path?: string | null };
 type Plan = { warnings: string[]; game_dir: string; exe: string; proxy_name: string; release: string; entries: Entry[]; not_installed: Skipped[]; left_out: Skipped[] };
 type Install = { exe_path: string; game_dir: string; manifest_path: string; release: string; proxy_name: string; installed_at: string; status?: string };
 type FileCheck = { path: string; state: "unchanged" | "modified" | "missing" | "blocked" };
 type Preview = { unfinished: boolean; game_running: boolean; foreign: string[]; manifest_path: string; release: string; files: FileCheck[]; backups: { path: string; backup_path: string; present: boolean }[]; needs_decision: string[] };
 type Report = { deleted: string[]; restored: string[]; kept: string[]; already_gone: string[]; dirs_removed: string[]; notes: string[]; failed: string[] };
+type Progress = { done: number; total: number; tag: string; path: string };
 
 const view = document.getElementById("view")!;
+const bottom = document.getElementById("bottom")!;
 
+// ---------- small helpers ----------
 function h(tag: string, attrs: Record<string, string> = {}, ...kids: (Node | string)[]): HTMLElement {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
@@ -24,19 +29,17 @@ function h(tag: string, attrs: Record<string, string> = {}, ...kids: (Node | str
   return e;
 }
 function btn(text: string, cls: string, onclick: () => void): HTMLButtonElement {
-  const b = h("button", { class: cls }, text) as HTMLButtonElement;
+  const b = h("button", { class: `btn ${cls}`.trim(), type: "button" }, text) as HTMLButtonElement;
   b.onclick = onclick;
   return b;
 }
-function show(...nodes: Node[]) {
-  view.replaceChildren(...nodes);
+/** "1 file", "2 files"; pass the plural for irregular words. */
+function n(count: number, word: string, plural = word + "s"): string {
+  return `${count} ${count === 1 ? word : plural}`;
 }
 function asErr(e: unknown): UiError {
   if (e && typeof e === "object" && "code" in e && "message" in e) return e as UiError;
   return { code: "error", message: typeof e === "string" ? e : (e as Error)?.message ?? String(e) };
-}
-function msg(e: unknown): string {
-  return asErr(e).message;
 }
 
 // Windows virtual-key codes the menu key can be set to, by name.
@@ -44,20 +47,167 @@ const KEY_NAMES: Record<number, string> = { 0x08: "Backspace", 0x09: "Tab", 0x13
 function keyName(v: string): string {
   const t = v.trim();
   if (t === "" || t.toLowerCase() === "auto") return "Insert"; // the default menu key
-  const n = Number(t);
-  if (!Number.isFinite(n)) return `the key with code ${t}`;
-  if (KEY_NAMES[n]) return KEY_NAMES[n];
-  if (n >= 0x70 && n <= 0x87) return `F${n - 0x6f}`;
-  if ((n >= 0x30 && n <= 0x39) || (n >= 0x41 && n <= 0x5a)) return String.fromCharCode(n);
-  return `the key with code ${t}`;
+  const num = Number(t);
+  if (!Number.isFinite(num)) return `key ${t}`;
+  if (KEY_NAMES[num]) return KEY_NAMES[num];
+  if (num >= 0x70 && num <= 0x87) return `F${num - 0x6f}`;
+  if ((num >= 0x30 && num <= 0x39) || (num >= 0x41 && num <= 0x5a)) return String.fromCharCode(num);
+  return `key ${t}`;
 }
-function fileList(items: (string | Node)[]): HTMLElement {
-  const ul = h("ul", { class: "files" });
-  for (const i of items) ul.append(h("li", {}, i));
-  return ul;
+
+type Step = "release" | "game" | "review" | "install";
+const STEPS: [Step, string, string][] = [["release", "01", "Release"], ["game", "02", "Game"], ["review", "03", "Review"], ["install", "04", "Install"]];
+function tickIcon(): SVGElement {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 12 12");
+  s.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  p.setAttribute("d", "M1.5 6.5 L4.5 9.5 L10.5 2.5");
+  p.setAttribute("fill", "none");
+  p.setAttribute("stroke", "currentColor");
+  p.setAttribute("stroke-width", "1.8");
+  s.append(p);
+  return s;
 }
-function section(title: string, hint: string, body: Node): HTMLElement {
-  return h("div", { class: "card" }, h("h2", {}, title), h("p", { class: "hint" }, hint), body);
+/** `now` is the current step (or null), `doneUpTo` the number of steps finished. */
+function stepStrip(doneUpTo: number, now: number | null): HTMLElement {
+  const ol = h("ol", { class: "steps", "aria-label": "Steps" });
+  STEPS.forEach(([, num, label], i) => {
+    const cls = i < doneUpTo ? "done" : i === now ? "now" : "";
+    const li = h("li", cls ? { class: cls } : {});
+    if (cls === "done") li.append(tickIcon());
+    li.append(`${num} ${label}`);
+    if (cls === "done") li.append(h("span", { class: "sr" }, " (done)"));
+    if (i === now) li.setAttribute("aria-current", "step");
+    ol.append(li);
+  });
+  return ol;
+}
+
+function show(nodes: Node[], actions: Node[] = [], page: "setup" | "installed" | "" = "") {
+  view.replaceChildren(...nodes);
+  bottom.replaceChildren(...actions);
+  view.scrollTop = 0;
+  view.focus({ preventScroll: true });
+  for (const [id, p] of [["nav-setup", "setup"], ["nav-installed", "installed"]]) {
+    const b = document.getElementById(id)!;
+    if (p === page) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  }
+}
+
+// ---------- status texts ----------
+function bar(title: string, count?: number): HTMLElement {
+  return h("div", { class: "bar" }, title, h("span", { class: "grow" }), ...(count === undefined ? [] : [h("span", { class: "count" }, String(count))]));
+}
+function readText(text: string, dim = false): HTMLElement {
+  return h("p", { class: dim ? "read dim" : "read" }, text);
+}
+function statusOk(text: string): HTMLElement {
+  return h("div", { class: "status ok", role: "status" }, text);
+}
+function statusWarn(text: string): HTMLElement {
+  return h("div", { class: "status warn" }, h("span", { class: "bang", "aria-label": "Warning" }, "!"), text);
+}
+function errorPanel(text: string, title = "Problem"): HTMLElement {
+  return h("div", { class: "err", role: "alert" }, h("span", { class: "t" }, title), text);
+}
+function callout(tag: string, color: "orange" | "ok" | "accent" | "warn" | "error", text: string): HTMLElement {
+  return h("div", { class: `callout c-${color}` }, h("span", { class: `tag t-${color}` }, tag), h("span", { class: "body" }, text));
+}
+
+// ---------- file lists in a screen panel ----------
+type Line = { tag: string; color: string; text: string | Node[]; children?: Line[] };
+const MAX_LINES = 12;
+
+function lineEl(l: Line, child = false): HTMLElement {
+  const txt = typeof l.text === "string" ? [l.text] : l.text;
+  return h("div", { class: child ? "ln child" : "ln" }, h("span", { class: `tag t-${l.color}` }, l.tag), h("span", { class: "p" }, ...txt));
+}
+function flatCount(lines: Line[]): number {
+  return lines.reduce((a, l) => a + (l.children ? l.children.length : 1), 0);
+}
+function panel(lines: Line[], emptyText = ""): HTMLElement {
+  const box = h("div", { class: "panel" });
+  const inner = h("div", { class: "lines" });
+  box.append(inner);
+  if (!lines.length) {
+    inner.append(lineEl({ tag: "", color: "dim", text: emptyText }));
+    return box;
+  }
+  const reveal = () => box.classList.add("more-open");
+  for (const l of lines) {
+    if (!l.children) {
+      inner.append(lineEl(l));
+      continue;
+    }
+    const kids = h("div", { hidden: "" }, ...l.children.map((c) => lineEl(c, true)));
+    const d = h("button", { class: "disc", type: "button", "aria-expanded": "false" }, h("span", { class: `tag t-${l.color}` }, l.tag), h("span", { class: "p" }, ...(typeof l.text === "string" ? [l.text] : l.text)), h("span", { class: "chev", "aria-hidden": "true" }, "+")) as HTMLButtonElement;
+    d.onclick = () => {
+      const openNow = kids.hasAttribute("hidden");
+      if (openNow) { kids.removeAttribute("hidden"); reveal(); } else kids.setAttribute("hidden", "");
+      d.setAttribute("aria-expanded", String(openNow));
+      d.querySelector(".chev")!.textContent = openNow ? "-" : "+";
+    };
+    inner.append(d, kids);
+  }
+  const shown = lines.length;
+  if (shown > MAX_LINES) {
+    box.classList.add("clipped");
+    const more = btn(`Show all ${flatCount(lines)}`, "small", () => { reveal(); more.remove(); }) as HTMLButtonElement;
+    box.append(h("div", { class: "moreRow" }, more));
+  }
+  return box;
+}
+/** Group long folders (5 or more files, at least two levels deep) into one expandable line. */
+function groupLines(paths: string[], tag: string, color: string): Line[] {
+  const byDir = new Map<string, string[]>();
+  for (const p of paths) {
+    const i = p.lastIndexOf("/");
+    const dir = i > 0 && p.slice(0, i).includes("/") ? p.slice(0, i + 1) : "";
+    if (dir) byDir.set(dir, [...(byDir.get(dir) ?? []), p]);
+  }
+  const out: Line[] = [];
+  const done = new Set<string>();
+  for (const p of paths) {
+    const i = p.lastIndexOf("/");
+    const dir = i > 0 ? p.slice(0, i + 1) : "";
+    const files = dir ? byDir.get(dir) : undefined;
+    if (files && files.length >= 5) {
+      if (done.has(dir)) continue;
+      done.add(dir);
+      out.push({ tag, color, text: `${dir}   ${n(files.length, "file")}`, children: files.map((f) => ({ tag, color, text: f.slice(dir.length) })) });
+    } else {
+      out.push({ tag, color, text: p });
+    }
+  }
+  return out;
+}
+
+// ---------- progress (events from the core) ----------
+let onProgress: ((p: Progress) => void) | null = null;
+void listen<Progress>("progress", (ev) => onProgress?.(ev.payload));
+
+function progressScreen(title: string, step: number | null, total: number): { finish: () => void } {
+  const fill = h("div", { class: "fill" });
+  const num = h("span", { class: "num", "aria-hidden": "true" }, `0 / ${total}`);
+  const track = h("div", { class: "track", role: "progressbar", "aria-label": title, "aria-valuemin": "0", "aria-valuemax": String(total), "aria-valuenow": "0" }, h("div", { class: "plates" }, fill));
+  const live = h("ul", { class: "live", role: "log", "aria-live": "polite", "aria-label": "What is happening" });
+  show(
+    [...(step !== null ? [stepStrip(step, step)] : []), bar(title), h("div", { class: "reactor" }, track, num), live],
+    [],
+  );
+  const tagColor: Record<string, string> = { ADD: "ok", BACKUP: "warn", INI: "accent", DELETE: "orange", RESTORE: "ok", KEEP: "accent", GONE: "dim", FAILED: "error" };
+  onProgress = (p) => {
+    const t = p.total || total;
+    fill.style.width = `${Math.min(100, (p.done / t) * 100)}%`;
+    num.textContent = `${p.done} / ${t}`;
+    track.setAttribute("aria-valuenow", String(p.done));
+    track.setAttribute("aria-valuemax", String(t));
+    live.append(h("li", {}, h("span", { class: `tag t-${tagColor[p.tag] ?? "dim"}` }, p.tag), h("span", { class: "p" }, p.path)));
+    live.scrollTop = live.scrollHeight;
+  };
+  return { finish: () => { onProgress = null; } };
 }
 
 // ---------- screen 1: pick the release zip and the game ----------
@@ -81,55 +231,61 @@ async function screenStart(error = "") {
   const exeBox = h("div", { class: exePath ? "path" : "path empty" }, exePath || "No game chosen");
   const next = btn("Show what will change", "primary", async () => {
     next.disabled = true;
-    show(h("p", {}, "Opening the release and checking the game folder. This can take a few seconds."));
+    show([stepStrip(2, 2), bar("Checking"), readText("Opening the release and checking the game folder. This can take a few seconds.")], []);
     try {
       const plan = await invoke<Plan>("prepare", { zipPath, exePath, proxy });
       screenPlan(plan);
     } catch (e) {
       const err = asErr(e);
-      if (err.code === "already_installed" && err.manifest_path) {
-        screenAlreadyInstalled(err.manifest_path);
-      } else {
-        await screenStart(err.message);
-      }
+      if (err.code === "already_installed" && err.manifest_path) screenAlreadyInstalled(err.manifest_path);
+      else await screenStart(err.message);
     }
   }) as HTMLButtonElement;
   next.disabled = !zipPath || !exePath;
-  const sel = h("select", { id: "proxy" }) as HTMLSelectElement;
+  const sel = h("select", { id: "proxy", "aria-label": "File name in the game folder" }) as HTMLSelectElement;
   for (const p of proxies) {
     const o = h("option", { value: p }, p) as HTMLOptionElement;
     if (p === proxy) o.selected = true;
     sel.append(o);
   }
   sel.onchange = () => (proxy = sel.value);
+  const done = (zipPath ? 1 : 0) + (zipPath && exePath ? 1 : 0);
   show(
-    h("h2", {}, "Set up a game"),
-    ...(error ? [h("div", { class: "error" }, error)] : []),
-    h("label", {}, "1. The OptiScaler-F5 release (a .zip file you downloaded)"),
-    h("div", { class: "row" }, zipBox, btn("Choose file...", "", async () => {
-      const p = await pickFile("Release zip", ["zip"]);
-      if (p) { zipPath = p; await screenStart(); }
-    })),
-    h("label", {}, "2. The game's .exe file"),
-    h("div", { class: "row" }, exeBox, btn("Choose game...", "", async () => {
-      const p = await pickFile("Game program", ["exe"]);
-      if (p) { exePath = p; await screenStart(); }
-    })),
-    h("p", { class: "hint" }, "OptiScaler-F5 goes into the folder this exe is in."),
-    h("label", { for: "proxy" }, "3. The file name OptiScaler-F5 will have in the game folder"),
-    h("div", { class: "row" }, sel),
-    h("p", { class: "hint" }, "The game loads OptiScaler-F5 under this name. dxgi.dll is right for most games."),
-    h("div", { class: "actions" }, next),
+    [
+      stepStrip(done, done < 2 ? done : null),
+      ...(error ? [errorPanel(error)] : []),
+      bar("01 Release"),
+      readText("The OptiScaler-F5 release: the .zip file you downloaded."),
+      h("div", { class: "row" }, zipBox, btn("Choose file...", "", async () => {
+        const p = await pickFile("Release zip", ["zip"]);
+        if (p) { zipPath = p; await screenStart(); }
+      })),
+      bar("02 Game"),
+      readText("The game's .exe file. OptiScaler-F5 goes into the folder this exe is in."),
+      h("div", { class: "row" }, exeBox, btn("Choose game...", "", async () => {
+        const p = await pickFile("Game program", ["exe"]);
+        if (p) { exePath = p; await screenStart(); }
+      })),
+      h("label", { class: "field-label", for: "proxy" }, "File name in the game folder"),
+      h("div", { class: "row" }, sel),
+      readText("The game loads OptiScaler-F5 under this name. dxgi.dll is right for most games.", true),
+    ],
+    [next],
+    "setup",
   );
 }
 
 function screenAlreadyInstalled(manifestPath: string) {
   show(
-    h("h2", {}, "OptiScaler-F5 is already set up here"),
-    h("p", {}, "This game folder already has an OptiScaler-F5 install (or one that was left unfinished). Remove it first, then set up again."),
-    h("div", { class: "actions" },
+    [
+      bar("Already set up"),
+      readText("This game folder already has an OptiScaler-F5 install, or one that was left unfinished. Remove it first, then set up again."),
+    ],
+    [
       btn("Back", "", () => void screenStart()),
-      btn("Remove it...", "danger", () => void screenRemove({ exe_path: exePath, game_dir: "", manifest_path: manifestPath, release: "", proxy_name: "", installed_at: "" }))),
+      btn("Remove it...", "danger", () => void screenRemove({ exe_path: exePath, game_dir: "", manifest_path: manifestPath, release: "", proxy_name: "", installed_at: "" })),
+    ],
+    "setup",
   );
 }
 
@@ -138,146 +294,162 @@ function screenPlan(plan: Plan) {
   const adds = plan.entries.filter((e) => e.kind === "add") as Extract<Entry, { kind: "add" }>[];
   const backups = plan.entries.filter((e) => e.kind === "backup") as Extract<Entry, { kind: "backup" }>[];
   const inis = plan.entries.filter((e) => e.kind === "ini_set") as Extract<Entry, { kind: "ini_set" }>[];
+  const addLines = groupLines(adds.map((a) => a.path), "ADD", "ok");
+  // the proxy line says where the program file comes from
+  const proxyLine = addLines.find((l) => l.text === plan.proxy_name);
+  if (proxyLine) proxyLine.text = `${plan.proxy_name}   (the OptiScaler-F5 program, from OptiScaler.dll)`;
   const nodes: Node[] = [
-    h("h2", {}, "Here is what will change"),
-    h("p", {}, `Game folder: ${plan.game_dir}`),
-    h("p", { class: "hint" }, `Nothing has been changed yet. Release: ${plan.release}.`),
-    ...plan.warnings.map((w) => h("p", { class: "warn" }, w)),
-    section(
-      `OptiScaler-F5 will add ${adds.length} files`,
-      "These are new files in the game folder (and the folders they need).",
-      fileList(adds.map((a) => (a.source === "OptiScaler.dll" ? `${a.path}   (the OptiScaler-F5 program, from OptiScaler.dll)` : a.path))),
-    ),
+    stepStrip(2, 2),
+    h("p", { class: "path" }, "Game folder: " + plan.game_dir),
+    statusOk(`Ready: ${n(plan.entries.length, "step")}, nothing changed yet`),
+    ...plan.warnings.map(statusWarn),
+    bar("Will add", adds.length),
+    panel(addLines),
   ];
-  if (backups.length)
+  if (backups.length) {
     nodes.push(
-      section(
-        `${backups.length} existing files will be renamed to a backup`,
-        "They are not deleted. Removing OptiScaler-F5 later puts them back under their old names.",
-        fileList(backups.map((b) => h("span", {}, b.path, h("span", { class: "arrow" }, "  becomes  "), b.backup_path))),
-      ),
+      bar("Existing files kept as backup", backups.length),
+      readText(`${n(backups.length, "existing file")} will be renamed, not deleted. Removing OptiScaler-F5 later puts ${backups.length === 1 ? "it" : "them"} back under the old name${backups.length === 1 ? "" : "s"}.`),
+      panel(backups.map((b) => ({ tag: "BACKUP", color: "warn", text: [document.createTextNode(b.path), h("span", { class: "arrow" }, "  becomes  "), document.createTextNode(b.backup_path)] }))),
     );
+  }
   nodes.push(
-    section(
-      inis.length ? `${inis.length} settings will be set in OptiScaler.ini` : "No settings are changed",
-      inis.length ? "Only these lines change; the rest of the file stays as it is." : "OptiScaler-F5 starts with its normal default settings.",
-      fileList(inis.map((i) => `[${i.section}] ${i.key} = ${i.value}`)),
-    ),
+    bar("Settings in OptiScaler.ini", inis.length),
+    panel(inis.map((i) => ({ tag: "INI", color: "accent", text: `[${i.section}] ${i.key} = ${i.value}` })), "No settings are changed. OptiScaler-F5 starts with its normal defaults."),
   );
   if (plan.left_out.length)
     nodes.push(
-      section(
-        `${plan.left_out.length} files left out`,
-        "These would go below a junction or link in the game folder. Files are never written through a link.",
-        fileList(plan.left_out.map((s) => `${s.path}: ${s.reason}`)),
-      ),
+      bar("Left out", plan.left_out.length),
+      readText(`${n(plan.left_out.length, "file")} would go below a junction or link in the game folder. Files are never written through a link.`),
+      panel(plan.left_out.map((s) => ({ tag: "LEFT OUT", color: "dim", text: `${s.path}: ${s.reason}` }))),
     );
   if (plan.not_installed.length)
     nodes.push(
-      h("details", {}, h("summary", {}, `${plan.not_installed.length} files in the zip are not installed (documentation, old setup scripts)`),
-        fileList(plan.not_installed.map((s) => `${s.path}: ${s.reason}`))),
+      h("details", {}, h("summary", {}, `${n(plan.not_installed.length, "file")} in the zip are not installed (documentation, old setup scripts)`),
+        panel(plan.not_installed.map((s) => ({ tag: "SKIPPED", color: "dim", text: `${s.path}: ${s.reason}` })))),
     );
   const go = btn("Set up this game", "primary", async () => {
     go.disabled = true;
-    show(h("h2", {}, "Setting up..."), h("p", {}, "Copying files. Please wait."));
+    const prog = progressScreen("Installing", 3, plan.entries.length);
     try {
       const m = await invoke<{ entries: unknown[]; game_dir: string }>("apply_prepared");
+      prog.finish();
       const sk = inis.find((i) => i.key.toLowerCase() === "shortcutkey");
-      screenDone(`Done. ${m.entries.length} steps were made in ${m.game_dir}.`, [
-        `Start the game and press ${keyName(sk ? sk.value : "auto")} to open the OptiScaler-F5 menu.`,
-        "To undo everything later, use Installed games and press Remove.",
-      ]);
+      screenDone("Installed", [h("span", {}, `${n(m.entries.length, "step")} done in ${m.game_dir}`)], keyName(sk ? sk.value : "auto"));
     } catch (e) {
+      prog.finish();
       const err = asErr(e);
-      // "Nothing was left changed" only when the core confirms the rollback finished.
-      const text = err.code === "rolled_back" ? `Nothing was left changed. ${err.message}` : err.message;
-      screenDone("", [], text);
+      screenDone("", [], "", err.code === "rolled_back" ? `Nothing was left changed. ${err.message}` : err.message);
     }
   }) as HTMLButtonElement;
-  nodes.push(h("div", { class: "actions" }, btn("Back", "", async () => { await invoke("cancel_prepared"); await screenStart(); }), go));
-  show(...nodes);
+  show(nodes, [btn("Back", "", async () => { await invoke("cancel_prepared"); await screenStart(); }), go], "setup");
 }
 
 // ---------- screen 3: result ----------
-function screenDone(ok: string, tips: string[], err = "") {
-  show(
-    h("h2", {}, err ? "It did not work" : "All set"),
-    err ? h("div", { class: "error" }, err) : h("p", {}, ok),
-    ...tips.map((t) => h("p", { class: "hint" }, t)),
-    h("div", { class: "actions" }, btn("Open log", "", () => void invoke("open_log")), btn("Set up another game", "primary", () => { zipPath = ""; exePath = ""; void screenStart(); })),
-  );
+function screenDone(title: string, lines: Node[], key = "", err = "") {
+  const nodes: Node[] = [stepStrip(err ? 3 : 4, err ? 3 : null)];
+  if (err) {
+    nodes.push(h("div", { class: "big bad", role: "alert" }, "Not installed"), errorPanel(err, "It did not work"));
+  } else {
+    nodes.push(h("img", { class: "logo-big", src: logoUrl, alt: "", width: "72", height: "72" }), h("div", { class: "big", role: "status" }, title), ...lines.map((l) => h("p", { class: "path" }, l)));
+    if (key) nodes.push(h("p", { class: "read" }, "Start the game and press ", h("kbd", {}, key), " to open the OptiScaler-F5 menu."));
+    nodes.push(readText("To undo everything later, open Installed games and press Remove.", true));
+  }
+  show(nodes, [
+    btn("Open log", "", () => void invoke("open_log")),
+    btn("Installed games", "", () => void screenInstalled()),
+    btn("Set up another game", "primary", () => { zipPath = ""; exePath = ""; void screenStart(); }),
+  ], "setup");
 }
 
 // ---------- screen 4: installed games ----------
 async function screenInstalled() {
   let list: Install[] = [];
   let error = "";
-  try { list = await invoke<Install[]>("list_installs"); } catch (e) { error = msg(e); }
+  try { list = await invoke<Install[]>("list_installs"); } catch (e) { error = asErr(e).message; }
   const rows = list.map((i) =>
     h("tr", {},
-      h("td", { class: "mono" }, i.exe_path),
-      h("td", {}, i.status === "applying" ? `${i.release}: unfinished setup (Remove puts the folder back)` : `${i.release} as ${i.proxy_name}`),
-      h("td", {}, btn("Remove", "danger", () => void screenRemove(i))),
+      h("td", { class: "path" }, i.exe_path),
+      h("td", {}, i.status === "applying"
+        ? h("span", { class: "tag t-warn" }, "Unfinished")
+        : h("span", { class: "tag t-ok" }, "Complete")),
+      h("td", { class: "path" }, `${i.release} as ${i.proxy_name}`),
+      h("td", {}, btn("Remove", "danger small", () => void screenRemove(i))),
     ),
   );
   show(
-    h("h2", {}, "Installed games"),
-    ...(error ? [h("div", { class: "error" }, error)] : []),
-    list.length
-      ? h("table", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "Release"), h("th", {})), ...rows)
-      : h("p", {}, "No game has been set up with this app yet."),
+    [
+      bar("Installed games", list.length),
+      ...(error ? [errorPanel(error)] : []),
+      list.length
+        ? h("div", { class: "panel" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "State"), h("th", {}, "Release"), h("th", {}))), h("tbody", {}, ...rows)))
+        : readText("No game has been set up with this app yet."),
+      ...(list.some((i) => i.status === "applying") ? [readText("An unfinished setup was interrupted. Remove puts that game folder back as it was.", true)] : []),
+    ],
+    [],
+    "installed",
   );
 }
 
 async function screenRemove(i: Install) {
   let prev: Preview;
   try { prev = await invoke<Preview>("remove_check", { manifestPath: i.manifest_path }); }
-  catch (e) { show(h("h2", {}, "Remove"), h("div", { class: "error" }, msg(e)), btn("Back", "", () => void screenInstalled())); return; }
+  catch (e) { show([bar("Remove"), errorPanel(asErr(e).message)], [btn("Back", "", () => void screenInstalled())], "installed"); return; }
   const decisions: Record<string, "keep" | "delete"> = {};
+  const unchanged = prev.files.filter((f) => f.state === "unchanged").length;
+  const putBack = prev.backups.filter((b) => b.present).length;
   const changed = prev.files.filter((f) => f.state === "modified" && f.path !== "OptiScaler.ini");
-  const nodes: Node[] = [
-    h("h2", {}, "Remove OptiScaler-F5"),
-    h("p", {}, i.exe_path),
-    h("p", { class: "hint" }, `OptiScaler-F5 will delete the ${prev.files.filter((f) => f.state === "unchanged").length} files it added and put ${prev.backups.filter((b) => b.present).length} renamed files back. Nothing else is touched.`),
-  ];
-  if (prev.game_running) nodes.push(h("div", { class: "error" }, "The game is running. Close it first; Remove will not work while it runs."));
-  if (prev.unfinished) nodes.push(h("p", { class: "warn" }, "This setup was never finished. Remove puts the folder back as it was."));
+  const nodes: Node[] = [bar("Remove OptiScaler-F5"), h("p", { class: "path" }, i.exe_path)];
+  if (prev.game_running) nodes.push(errorPanel("The game is running. Close it first; Remove will not work while it runs.", "Game running"));
+  if (prev.unfinished) nodes.push(statusWarn("This setup was never finished. Remove puts the folder back as it was."));
+  nodes.push(callout("Deletes", "orange", `${n(unchanged, "file")} OptiScaler-F5 added.`));
+  if (putBack) nodes.push(callout("Puts back", "ok", `${n(putBack, "renamed file")} return${putBack === 1 ? "s" : ""} under the old name${putBack === 1 ? "" : "s"}.`));
   const iniChanged = prev.files.some((f) => f.path === "OptiScaler.ini" && f.state === "modified");
-  if (iniChanged) nodes.push(h("p", { class: "hint" }, "Your OptiScaler.ini has your own settings. It is saved as OptiScaler.ini.f5kept, and the ini you had before comes back (if you had one)."));
-  if (prev.foreign.length)
-    nodes.push(h("div", {}, h("p", { class: "hint" }, `Remove only deletes what OptiScaler-F5 put there. ${prev.foreign.length} other files in its folders (logs, settings the game saved) will stay, and so will the folders that hold them:`), fileList(prev.foreign.slice(0, 20))));
-  const missingBackups = prev.backups.filter((b) => !b.present);
-  if (missingBackups.length)
-    nodes.push(h("div", { class: "error" }, "These backups are gone, so these files cannot be put back: " + missingBackups.map((b) => b.backup_path).join(", ")));
+  if (iniChanged) nodes.push(callout("Keeps", "accent", "Your OptiScaler.ini has your own settings. It is saved as OptiScaler.ini.f5kept, and the ini you had before comes back (if you had one)."));
+  const gone = prev.backups.filter((b) => !b.present);
+  if (gone.length) nodes.push(callout("Problem", "error", `${n(gone.length, "backup")} gone, so ${gone.length === 1 ? "this file" : "these files"} cannot be put back: ${gone.map((b) => b.backup_path).join(", ")}`));
   const blocked = prev.files.filter((f) => f.state === "blocked");
-  if (blocked.length) nodes.push(h("p", { class: "warn" }, "Left alone because they are behind a junction or link: " + blocked.map((f) => f.path).join(", ")));
+  if (blocked.length) nodes.push(callout("Stays", "warn", "Behind a junction or link, left alone: " + blocked.map((f) => f.path).join(", ")));
+  if (prev.foreign.length) {
+    nodes.push(callout("Stays", "warn", `${n(prev.foreign.length, "other file")} in OptiScaler-F5's folders (logs, settings the game saved) stay, and so ${prev.foreign.length === 1 ? "does" : "do"} the folders that hold them.`));
+    nodes.push(panel(prev.foreign.map((f) => ({ tag: "STAYS", color: "warn", text: f }))));
+  }
   if (changed.length) {
-    nodes.push(h("h2", { class: "warn" }, "These files were changed after OptiScaler-F5 put them there"));
-    nodes.push(h("p", { class: "hint" }, "Choose for each one. Keep saves your version (as <name>.f5kept if an older file has to come back); Delete anyway removes it."));
+    nodes.push(bar("Changed since install", changed.length), readText("These files were changed after OptiScaler-F5 put them there. Choose for each one. Keep saves your version (as <name>.f5kept if an older file has to come back); Delete anyway removes it."));
     for (const f of changed) {
       decisions[f.path] = "keep";
-      const sel = h("select", {}, h("option", { value: "keep" }, "Keep this file"), h("option", { value: "delete" }, "Delete anyway")) as HTMLSelectElement;
+      const sel = h("select", { "aria-label": `What to do with ${f.path}` }, h("option", { value: "keep" }, "Keep this file"), h("option", { value: "delete" }, "Delete anyway")) as HTMLSelectElement;
       sel.onchange = () => (decisions[f.path] = sel.value as "keep" | "delete");
-      nodes.push(h("div", { class: "row" }, h("div", { class: "path" }, f.path), sel));
+      nodes.push(h("div", { class: "choice" }, h("div", { class: "path" }, f.path), sel));
     }
   }
   const go = btn("Remove", "danger", async () => {
     go.disabled = true;
+    const total = prev.files.length + prev.backups.length;
+    const prog = progressScreen("Removing", null, total);
     try {
       const r = await invoke<Report>("remove_install", { manifestPath: i.manifest_path, decisions });
-      show(
-        h("h2", {}, r.failed.length ? "Removed, with problems" : "Removed"),
-        h("p", {}, `${r.deleted.length} files deleted, ${r.restored.length} put back, ${r.kept.length} kept.`),
-        ...r.notes.map((n) => h("p", { class: "hint" }, n)),
-        h("div", { class: "actions" }, btn("Open log", "", () => void invoke("open_log")), btn("Installed games", "primary", () => void screenInstalled())),
-      );
+      prog.finish();
+      screenRemoved(r);
     } catch (e) {
-      show(h("h2", {}, "Remove"), h("div", { class: "error" }, msg(e)), btn("Back", "", () => void screenInstalled()));
+      prog.finish();
+      show([bar("Remove"), errorPanel(asErr(e).message)], [btn("Back", "", () => void screenInstalled())], "installed");
     }
   }) as HTMLButtonElement;
   go.disabled = prev.game_running;
-  nodes.push(h("div", { class: "actions" }, btn("Cancel", "", () => void screenInstalled()), go));
-  show(...nodes);
+  show(nodes, [btn("Cancel", "", () => void screenInstalled()), go], "installed");
+}
+
+function screenRemoved(r: Report) {
+  const bad = r.failed.length > 0;
+  const nodes: Node[] = [
+    h("div", { class: bad ? "big bad" : "big", role: "status" }, bad ? "Removed with problems" : "Removed"),
+    callout("Deleted", "orange", n(r.deleted.length, "file") + "."),
+    callout("Put back", "ok", n(r.restored.length, "file") + "."),
+  ];
+  if (r.kept.length) nodes.push(callout("Kept", "accent", n(r.kept.length, "changed file") + " kept."));
+  for (const note of r.notes) nodes.push(callout(bad ? "Problem" : "Note", bad ? "error" : "warn", note));
+  show(nodes, [btn("Open log", "", () => void invoke("open_log")), btn("Installed games", "primary", () => void screenInstalled())], "installed");
 }
 
 document.getElementById("nav-setup")!.onclick = () => void screenStart();
