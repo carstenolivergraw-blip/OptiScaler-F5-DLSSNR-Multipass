@@ -118,6 +118,22 @@ jobs:
       # See https://docs.microsoft.com/visualstudio/msbuild/msbuild-command-line-reference
       run: msbuild /m /p:Configuration=${{env.BUILD_CONFIGURATION}} ${{env.SOLUTION_FILE_PATH}} /verbosity:minimal
       
+    - name: Add the engine sets for the Kernels page (OptiScaler\nr_kernels)
+      shell: pwsh
+      run: |
+        # Each set gets only its set.txt and its own copy of nr_engine.dll, as package_release.ps1 stages them. The kernels
+        # and weights are not ours to ship: they come from the nvfp4 folder of wilsjo2's release, which the player adds.
+        $engine = "${{ github.workspace }}\x64\Release\nr_engine\nr_engine.dll"
+        if (-not (Test-Path -LiteralPath $engine)) { throw 'nr_engine.dll was not built' }
+        $out = "${{ github.workspace }}\x64\Release\a\OptiScaler\nr_kernels"
+        foreach ($set in Get-ChildItem -LiteralPath "${{ github.workspace }}\OptiScaler\dlssnr\engine_sets" -Directory) {
+          $target = Join-Path $out $set.Name
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          Copy-Item -LiteralPath (Join-Path $set.FullName 'set.txt') -Destination $target -Force
+          Copy-Item -LiteralPath $engine -Destination $target -Force
+          Write-Output "engine set staged: $($set.Name)"
+        }
+
     - name: Add the f5low kit (F5Low frame generation 1.1.0.218)
       shell: pwsh
       run: |
