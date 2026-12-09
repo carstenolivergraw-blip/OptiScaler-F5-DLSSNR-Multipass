@@ -92,7 +92,11 @@ impl Plan {
                 Mapped::Skip(reason) => not_installed.push(Skipped { path: f.zip_path.clone(), reason: reason.to_string() }),
             }
         }
-        // Skipped zip entries that were not staged (not asked for) are listed by the caller via the Package.
+        for name in &staged.skipped {
+            if let Mapped::Skip(reason) = map_entry(name, proxy) {
+                not_installed.push(Skipped { path: name.clone(), reason: reason.to_string() });
+            }
+        }
         dests.sort_by(|a, b| a.0.cmp(&b.0));
 
         let mut backups = Vec::new();

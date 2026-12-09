@@ -37,6 +37,8 @@ pub struct StagedFile {
 pub struct StagedPackage {
     pub root: PathBuf,
     pub files: Vec<StagedFile>,
+    /// Zip files that were not extracted because the caller did not want them.
+    pub skipped: Vec<String>,
 }
 
 impl StagedPackage {
@@ -110,6 +112,7 @@ impl Package {
         let f = fs::File::open(&self.zip_path).map_err(|e| Error::io("open release zip", &self.zip_path, e))?;
         let mut zip = zip::ZipArchive::new(f).map_err(|e| Error::Zip(e.to_string()))?;
         let mut files = Vec::new();
+        let skipped: Vec<String> = self.entries.iter().filter(|e| !e.is_dir && !want(&e.name)).map(|e| e.name.clone()).collect();
         let mut buf = vec![0u8; 1 << 20];
         for e in self.entries.iter().filter(|e| !e.is_dir && want(&e.name)) {
             let mut src = zip.by_index(e.index).map_err(|e| Error::Zip(e.to_string()))?;
@@ -137,6 +140,6 @@ impl Package {
             }
             files.push(StagedFile { zip_path: e.name.clone(), sha256: hex(&sha.finalize()), size });
         }
-        Ok(StagedPackage { root: staging_dir.to_path_buf(), files })
+        Ok(StagedPackage { root: staging_dir.to_path_buf(), files, skipped })
     }
 }
