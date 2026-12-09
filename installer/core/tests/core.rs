@@ -933,3 +933,103 @@ fn progress_reports_every_step_once_in_order_for_install_and_remove() {
     assert!(r.iter().enumerate().all(|(i, p)| p.done == i + 1));
     assert!(r.iter().any(|p| p.tag == "RESTORE") && r.iter().any(|p| p.tag == "DELETE"));
 }
+
+// ---------- release folder (the setup ships inside the zip) ----------
+
+fn extracted(fx: &Fx) -> PathBuf {
+    let dir = fx._tmp.path().join("release-folder");
+    zip::ZipArchive::new(fs::File::open(&fx.zip).unwrap()).unwrap().extract(&dir).unwrap();
+    dir
+}
+
+fn plan_json(fx: &Fx, pkg: &Package, name: &str) -> (String, StagedPackage) {
+    let st = pkg.stage(&fx._tmp.path().join(name), |n| matches!(mapping::map_entry(n, "dxgi.dll"), mapping::Mapped::Install(_))).unwrap();
+    let plan = Plan::build(&fx.exe, &st, "dxgi.dll", &settings(), "test-release").unwrap();
+    // the zip lists files in its own order, a folder alphabetically: compare the skipped list sorted
+    let mut v = serde_json::to_value(&plan).unwrap();
+    v["not_installed"].as_array_mut().unwrap().sort_by_key(|x| x["path"].as_str().unwrap().to_string());
+    (v.to_string(), st)
+}
+
+#[test]
+fn folder_source_gives_the_same_plan_as_the_zip() {
+    let fx = fixture();
+    let dir = extracted(&fx);
+    let (zip_plan, zst) = plan_json(&fx, &Package::open(&fx.zip).unwrap(), "st_zip");
+    let (dir_plan, fst) = plan_json(&fx, &Package::open_folder(&dir).unwrap(), "st_dir");
+    assert_eq!(zip_plan, dir_plan);
+    let mut a: Vec<_> = zst.files.iter().map(|f| (f.zip_path.clone(), f.sha256.clone(), f.size)).collect();
+    let mut b: Vec<_> = fst.files.iter().map(|f| (f.zip_path.clone(), f.sha256.clone(), f.size)).collect();
+    a.sort();
+    b.sort();
+    assert_eq!(a, b);
+    // and the staged copy installs and removes like any other
+    let log = Logger::null();
+    let plan = Plan::build(&fx.exe, &fst, "dxgi.dll", &settings(), "test-release").unwrap();
+    let m = apply(&plan, &fst, &fx.app, &log).unwrap();
+    assert!(fx.game.join("OptiScaler/plugins/f5low.dll").is_file());
+    assert!(!fx.game.join("README.md").exists());
+    let _ = m;
+    // the release folder itself is untouched
+    assert!(dir.join("OptiScaler.dll").is_file());
+}
+
+#[test]
+fn setup_exe_in_the_release_is_listed_as_not_installed() {
+    let fx = fixture();
+    let dir = extracted(&fx);
+    fs::write(dir.join("OptiScaler-F5 Setup.exe"), b"MZ setup").unwrap();
+    fs::write(dir.join("optiscaler-f5-setup (1).EXE"), b"MZ setup copy").unwrap();
+    let (json, st) = plan_json(&fx, &Package::open_folder(&dir).unwrap(), "st_exe");
+    assert!(st.files.iter().all(|f| !f.zip_path.to_ascii_lowercase().contains("setup")));
+    assert!(json.contains("OptiScaler-F5 Setup.exe") && json.contains("this setup program"), "{}", json);
+    assert!(!json.contains("\"add\",\"path\":\"OptiScaler-F5 Setup.exe\""));
+}
+
+#[test]
+fn junction_inside_the_release_folder_is_refused() {
+    let fx = fixture();
+    let dir = extracted(&fx);
+    let outside = fx._tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("secret.dll"), b"s").unwrap();
+    let link = dir.join("OptiScaler").join("linked");
+    let ok = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link.to_string_lossy().replace('/', "\\"))
+        .arg(outside.to_string_lossy().replace('/', "\\"))
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("skipped: could not create a junction here");
+        return;
+    }
+    let err = Package::open_folder(&dir).unwrap_err();
+    assert!(matches!(err, Error::UnsafeEntry { .. }), "{:?}", err);
+    assert!(outside.join("secret.dll").is_file());
+}
+
+#[test]
+fn folder_with_a_bad_name_is_refused() {
+    let fx = fixture();
+    let dir = extracted(&fx);
+    // a name Windows allows through the \?\ prefix but check_rel refuses (trailing dot)
+    let bad = format!(r"\\?\{}",dir.join("OptiScaler").join("evil.dll.").display().to_string().replace('/', "\\"));
+    if fs::write(&bad, b"x").is_err() {
+        eprintln!("skipped: could not create the odd name");
+        return;
+    }
+    assert!(matches!(Package::open_folder(&dir).unwrap_err(), Error::UnsafeEntry { .. }));
+}
+
+#[test]
+fn release_folder_detection() {
+    let fx = fixture();
+    let dir = extracted(&fx);
+    let d = release::detect_in(&dir, None);
+    assert_eq!(d.kind, release::Kind::Release);
+    fs::remove_file(dir.join("OptiScaler.ini")).unwrap();
+    assert_eq!(release::detect_in(&dir, None).kind, release::Kind::NoRelease);
+    assert_eq!(release::detect_in(&dir, Some(fx._tmp.path())).kind, release::Kind::ExtractFirst);
+}

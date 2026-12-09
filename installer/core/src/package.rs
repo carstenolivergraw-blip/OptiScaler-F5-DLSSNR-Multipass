@@ -22,9 +22,15 @@ pub struct PackageEntry {
 
 #[derive(Debug)]
 pub struct Package {
+    /// The zip file; for a release folder this is the folder itself.
     pub zip_path: PathBuf,
+    /// Set when the release is an extracted folder instead of a zip (the setup ships inside the zip).
+    pub folder: Option<PathBuf>,
     pub entries: Vec<PackageEntry>,
 }
+
+/// Deepest folder nesting accepted in a release folder (a real release is 4 deep).
+const MAX_DEPTH: usize = 24;
 
 #[derive(Debug, Clone)]
 pub struct StagedFile {
@@ -100,7 +106,51 @@ impl Package {
                 return Err(unsafe_entry(&e.name, "is both a file and a folder"));
             }
         }
-        Ok(Package { zip_path: zip_path.to_path_buf(), entries })
+        Ok(Package { zip_path: zip_path.to_path_buf(), folder: None, entries })
+    }
+
+    /// Read an extracted release folder with the same checks as a zip: every name goes through `check_rel`, and a
+    /// junction, symlink or other reparse point anywhere inside is refused (never followed, never walked into).
+    pub fn open_folder(dir: &Path) -> Result<Package> {
+        let mut entries = Vec::new();
+        let mut total = 0u64;
+        let mut stack: Vec<(PathBuf, String, usize)> = vec![(dir.to_path_buf(), String::new(), 0)];
+        while let Some((cur, prefix, depth)) = stack.pop() {
+            if depth > MAX_DEPTH {
+                return Err(unsafe_entry(&prefix, "folders nested unreasonably deep"));
+            }
+            let rd = fs::read_dir(&cur).map_err(|e| Error::io("read release folder", &cur, e))?;
+            for item in rd {
+                let item = item.map_err(|e| Error::io("read release folder", &cur, e))?;
+                let os_name = item.file_name();
+                let raw = match os_name.to_str() {
+                    Some(n) => format!("{}{}", prefix, n),
+                    None => return Err(unsafe_entry(&os_name.to_string_lossy(), "name is not valid text")),
+                };
+                let name = paths::check_rel(&raw).map_err(|e| match e {
+                    Error::BadPath { reason, .. } => unsafe_entry(&raw, &reason),
+                    o => o,
+                })?;
+                let meta = fs::symlink_metadata(item.path()).map_err(|e| Error::io("read release folder", &item.path(), e))?;
+                if paths::is_reparse(&meta) {
+                    return Err(unsafe_entry(&raw, "junction or link"));
+                }
+                if meta.is_dir() {
+                    entries.push(PackageEntry { name: name.clone(), size: 0, is_dir: true, index: 0 });
+                    stack.push((item.path(), format!("{}/", name), depth + 1));
+                } else if meta.is_file() {
+                    total = total.saturating_add(meta.len());
+                    if total > MAX_TOTAL {
+                        return Err(unsafe_entry(&raw, "unpacked size is unreasonably large"));
+                    }
+                    entries.push(PackageEntry { name, size: meta.len(), is_dir: false, index: 0 });
+                } else {
+                    return Err(unsafe_entry(&raw, "not a plain file or folder"));
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Package { zip_path: dir.to_path_buf(), folder: Some(dir.to_path_buf()), entries })
     }
 
     /// Extract the files for which `want(name)` is true into `staging_dir` (must not exist yet), hashing as it goes.
@@ -117,13 +167,29 @@ impl Package {
 
     fn stage_inner(&self, staging_dir: &Path, want: impl Fn(&str) -> bool) -> Result<StagedPackage> {
         fs::create_dir_all(staging_dir).map_err(|e| Error::io("create staging folder", staging_dir, e))?;
-        let f = fs::File::open(&self.zip_path).map_err(|e| Error::io("open release zip", &self.zip_path, e))?;
-        let mut zip = zip::ZipArchive::new(f).map_err(|e| Error::Zip(e.to_string()))?;
+        let mut zip = match self.folder {
+            Some(_) => None,
+            None => {
+                let f = fs::File::open(&self.zip_path).map_err(|e| Error::io("open release zip", &self.zip_path, e))?;
+                Some(zip::ZipArchive::new(f).map_err(|e| Error::Zip(e.to_string()))?)
+            }
+        };
         let mut files = Vec::new();
         let skipped: Vec<String> = self.entries.iter().filter(|e| !e.is_dir && !want(&e.name)).map(|e| e.name.clone()).collect();
         let mut buf = vec![0u8; 1 << 20];
         for e in self.entries.iter().filter(|e| !e.is_dir && want(&e.name)) {
-            let mut src = zip.by_index(e.index).map_err(|e| Error::Zip(e.to_string()))?;
+            let mut src: Box<dyn Read + '_> = match (&self.folder, zip.as_mut()) {
+                (Some(root), _) => {
+                    let from = paths::join(root, &e.name);
+                    // A link swapped in after the folder was read is still refused.
+                    if paths::path_is_reparse(&from) || paths::reparse_ancestor(root, &e.name).is_some() {
+                        return Err(unsafe_entry(&e.name, "junction or link"));
+                    }
+                    Box::new(fs::File::open(&from).map_err(|er| Error::io("read release file", &from, er))?)
+                }
+                (None, Some(z)) => Box::new(z.by_index(e.index).map_err(|e| Error::Zip(e.to_string()))?),
+                (None, None) => return Err(Error::Zip("no release source".into())),
+            };
             let dest = paths::join(staging_dir, &e.name);
             if let Some(p) = dest.parent() {
                 fs::create_dir_all(p).map_err(|e| Error::io("create staging folder", p, e))?;

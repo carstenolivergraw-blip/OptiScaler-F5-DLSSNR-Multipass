@@ -72,21 +72,44 @@ fn proxy_names() -> ProxyInfo {
     ProxyInfo { names: mapping::PROXY_NAMES.to_vec(), default: mapping::DEFAULT_PROXY }
 }
 
-/// Open the zip, unpack what is needed, build the change list. Nothing in the game folder changes.
+/// What the setup found beside itself at start (the release it shipped in, or why there is none).
 #[tauri::command]
-async fn prepare(state: tauri::State<'_, State>, zip_path: String, exe_path: String, proxy: String) -> Res<Plan> {
+fn detect_release(state: tauri::State<'_, State>) -> release::Detected {
+    let d = release::detect();
+    state.log.line("RELEASE_FOLDER", &d.dir, &format!("{:?} {}", d.kind, d.version));
+    d
+}
+
+/// Open the release (the folder the setup is in, or a zip the player chose), unpack what is needed, build the
+/// change list. Nothing in the game folder changes.
+#[tauri::command]
+async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_path: String, proxy: String) -> Res<Plan> {
     clear_pending(&state);
     let app = dirs()?;
     let log = &state.log;
-    let zp = zip_path.clone();
+    // The folder is always the one the running exe is in; the UI never passes a folder path.
+    let zip_arg = zip_path.clone();
+    let zip_path = zip_path.unwrap_or_else(|| "release folder".to_string());
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<Pending> {
-        let pkg = Package::open(Path::new(&zp))?;
+        let (pkg, release) = match zip_arg {
+            Some(zp) => {
+                let name = Path::new(&zp).file_name().and_then(|n| n.to_str()).unwrap_or("release").to_string();
+                (Package::open(Path::new(&zp))?, name)
+            }
+            None => {
+                let d = release::detect();
+                if d.kind != release::Kind::Release {
+                    return Err(Error::Plan("There are no release files next to this setup.".into()));
+                }
+                let name = if d.version.is_empty() { "release folder".to_string() } else { d.version.clone() };
+                (Package::open_folder(&release::release_dir(&d))?, name)
+            }
+        };
         let proxy_name = mapping::check_proxy(&proxy)?.to_string();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let staging = app.staging().join(format!("s{}", stamp));
         // stage() removes its folder itself when it fails
         let staged = pkg.stage(&staging, |n| matches!(mapping::map_entry(n, &proxy_name), Mapped::Install(_)))?;
-        let release = Path::new(&zp).file_name().and_then(|n| n.to_str()).unwrap_or("release").to_string();
         match Plan::build(Path::new(&exe_path), &staged, &proxy_name, &[], &release) {
             Ok(plan) => Ok(Pending { plan, staged }),
             Err(e) => {
@@ -194,7 +217,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(State { pending: Mutex::new(None), log })
         .invoke_handler(tauri::generate_handler![
-            proxy_names, prepare, apply_prepared, cancel_prepared, list_installs, remove_check, remove_install, open_log
+            proxy_names, detect_release, prepare, apply_prepared, cancel_prepared, list_installs, remove_check, remove_install, open_log
         ])
         .run(tauri::generate_context!())
         .expect("OptiScaler-F5 Setup could not start");

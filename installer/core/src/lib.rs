@@ -17,6 +17,7 @@ pub mod paths;
 pub mod plan;
 pub mod progress;
 pub mod registry;
+pub mod release;
 pub mod remove;
 pub mod snapshot;
 

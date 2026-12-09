@@ -16,6 +16,7 @@ type Install = { exe_path: string; game_dir: string; manifest_path: string; rele
 type FileCheck = { path: string; state: "unchanged" | "modified" | "missing" | "blocked" };
 type Preview = { unfinished: boolean; game_running: boolean; foreign: string[]; manifest_path: string; release: string; files: FileCheck[]; backups: { path: string; backup_path: string; present: boolean }[]; needs_decision: string[] };
 type Report = { deleted: string[]; restored: string[]; kept: string[]; already_gone: string[]; dirs_removed: string[]; notes: string[]; failed: string[] };
+type Detected = { kind: "release" | "extract_first" | "no_release"; dir: string; version: string };
 type Progress = { done: number; total: number; tag: string; path: string };
 
 const view = document.getElementById("view")!;
@@ -211,7 +212,8 @@ function progressScreen(title: string, step: number | null, total: number): { fi
 }
 
 // ---------- screen 1: pick the release zip and the game ----------
-let zipPath = "";
+let zipPath = ""; // only set when the player chose a zip instead of the release this setup is in
+let detected: Detected | null = null;
 let exePath = "";
 let proxy = "dxgi.dll";
 let proxies: string[] = [];
@@ -227,13 +229,19 @@ async function screenStart(error = "") {
     proxies = info.names;
     proxy = info.default;
   }
-  const zipBox = h("div", { class: zipPath ? "path" : "path empty" }, zipPath || "No file chosen");
+  if (!detected) detected = await invoke<Detected>("detect_release");
+  const fromFolder = detected.kind === "release" && !zipPath;
+  if (!fromFolder && !zipPath) return screenNoRelease(detected, error);
+  const pickZip = async () => {
+    const p = await pickFile("Release zip", ["zip"]);
+    if (p) { zipPath = p; await screenStart(); }
+  };
   const exeBox = h("div", { class: exePath ? "path" : "path empty" }, exePath || "No game chosen");
   const next = btn("Show what will change", "primary", async () => {
     next.disabled = true;
     show([stepStrip(2, 2), bar("Checking"), readText("Opening the release and checking the game folder. This can take a few seconds.")], []);
     try {
-      const plan = await invoke<Plan>("prepare", { zipPath, exePath, proxy });
+      const plan = await invoke<Plan>("prepare", { zipPath: zipPath || null, exePath, proxy });
       screenPlan(plan);
     } catch (e) {
       const err = asErr(e);
@@ -241,7 +249,7 @@ async function screenStart(error = "") {
       else await screenStart(err.message);
     }
   }) as HTMLButtonElement;
-  next.disabled = !zipPath || !exePath;
+  next.disabled = !exePath;
   const sel = h("select", { id: "proxy", "aria-label": "File name in the game folder" }) as HTMLSelectElement;
   for (const p of proxies) {
     const o = h("option", { value: p }, p) as HTMLOptionElement;
@@ -249,17 +257,24 @@ async function screenStart(error = "") {
     sel.append(o);
   }
   sel.onchange = () => (proxy = sel.value);
-  const done = (zipPath ? 1 : 0) + (zipPath && exePath ? 1 : 0);
+  const done = exePath ? 2 : 1;
   show(
     [
       stepStrip(done, done < 2 ? done : null),
       ...(error ? [errorPanel(error)] : []),
       bar("01 Release"),
-      readText("The OptiScaler-F5 release: the .zip file you downloaded."),
-      h("div", { class: "row" }, zipBox, btn("Choose file...", "", async () => {
-        const p = await pickFile("Release zip", ["zip"]);
-        if (p) { zipPath = p; await screenStart(); }
-      })),
+      ...(fromFolder
+        ? [
+            readText("This setup installs the release it came in, so nothing to choose here."),
+            h("div", { class: "row" }, h("div", { class: "path" }, `Release: ${detected.version || "this folder"} (the folder this setup is in)`)),
+            h("p", { class: "path dim" }, detected.dir),
+            h("div", { class: "row" }, btn("Use a different release zip...", "small", pickZip)),
+          ]
+        : [
+            readText("A release zip you chose instead of the folder this setup is in."),
+            h("div", { class: "row" }, h("div", { class: "path" }, zipPath), btn("Choose file...", "", pickZip)),
+            ...(detected.kind === "release" ? [h("div", { class: "row" }, btn("Use the release this setup is in", "small", () => { zipPath = ""; void screenStart(); }))] : []),
+          ]),
       bar("02 Game"),
       readText("The game's .exe file. OptiScaler-F5 goes into the folder this exe is in."),
       h("div", { class: "row" }, exeBox, btn("Choose game...", "", async () => {
@@ -271,6 +286,31 @@ async function screenStart(error = "") {
       readText("The game loads OptiScaler-F5 under this name. dxgi.dll is right for most games.", true),
     ],
     [next],
+    "setup",
+  );
+}
+
+/** No release beside the setup: say what to do. The usual cause is starting the exe from inside the zip. */
+function screenNoRelease(d: Detected, error = "") {
+  const first = d.kind === "extract_first";
+  show(
+    [
+      stepStrip(0, 0),
+      ...(error ? [errorPanel(error)] : []),
+      bar(first ? "Extract the zip first" : "No release files next to the setup"),
+      readText(first
+        ? "Extract the whole zip first, then run OptiScaler-F5 Setup from the extracted folder."
+        : "OptiScaler-F5 Setup installs the release it came in. Put it back in the extracted release folder (the one with OptiScaler.dll and OptiScaler.ini), or choose a release zip."),
+      ...(first ? [readText("It looks like it was started from inside the zip in Windows Explorer. Explorer copies only the setup to a temporary folder, without the release files.", true)] : []),
+      h("p", { class: "path" }, "Ran from: " + d.dir),
+    ],
+    [
+      btn("Check again", "", () => { detected = null; void screenStart(); }),
+      btn("Choose a release zip...", "primary", async () => {
+        const p = await pickFile("Release zip", ["zip"]);
+        if (p) { zipPath = p; await screenStart(); }
+      }),
+    ],
     "setup",
   );
 }
@@ -325,7 +365,7 @@ function screenPlan(plan: Plan) {
     );
   if (plan.not_installed.length)
     nodes.push(
-      h("details", {}, h("summary", {}, `${n(plan.not_installed.length, "file")} in the zip are not installed (documentation, old setup scripts)`),
+      h("details", {}, h("summary", {}, `${n(plan.not_installed.length, "file")} in the release are not installed (documentation, old setup scripts, this setup program)`),
         panel(plan.not_installed.map((s) => ({ tag: "SKIPPED", color: "dim", text: `${s.path}: ${s.reason}` })))),
     );
   const go = btn("Set up this game", "primary", async () => {

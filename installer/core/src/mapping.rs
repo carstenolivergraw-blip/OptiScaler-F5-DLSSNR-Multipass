@@ -47,6 +47,9 @@ pub fn check_proxy(name: &str) -> Result<&'static str> {
 
 /// `zip_path` is the entry name already checked by `paths::check_rel` (`/` separators).
 pub fn map_entry(zip_path: &str, proxy: &str) -> Mapped {
+    if is_setup_exe(zip_path) {
+        return Mapped::Skip("this setup program itself; it is not part of the game install");
+    }
     if zip_path.eq_ignore_ascii_case("OptiScaler.dll") {
         return Mapped::Install(proxy.to_string());
     }
@@ -76,6 +79,13 @@ pub fn map_entry(zip_path: &str, proxy: &str) -> Mapped {
     }
 }
 
+/// The setup exe ships in the release zip; it (also "OptiScaler-F5 Setup.exe" or a renamed copy such as "OptiScaler-F5-Setup (1).exe") must never
+/// be copied into a game. Only files at the release root count.
+pub fn is_setup_exe(zip_path: &str) -> bool {
+    let l = zip_path.to_ascii_lowercase();
+    !l.contains('/') && l.starts_with("optiscaler-f5") && l.contains("setup") && l.ends_with(".exe")
+}
+
 /// True if `path` is somewhere `map_entry` could have put a file (used to distrust manifests).
 pub fn is_install_path(path: &str, proxy: &str) -> bool {
     let p = path.to_ascii_lowercase();
@@ -97,6 +107,9 @@ mod tests {
         assert_eq!(map_entry("nvngx.dll_dlssnr.dll", "x"), Mapped::Install("nvngx.dll_dlssnr.dll".into()));
         assert_eq!(map_entry("Licenses/x.txt", "x"), Mapped::Install("OptiScaler/Licenses/x.txt".into()));
         assert_eq!(map_entry("LICENSE", "x"), Mapped::Install("OptiScaler/Licenses/LICENSE".into()));
+        for s in ["OptiScaler-F5-Setup.exe", "optiscaler-f5-setup (1).EXE", "OptiScaler-F5 Setup.exe"] {
+            assert!(matches!(map_entry(s, "dxgi.dll"), Mapped::Skip(_)), "{}", s);
+        }
         for s in ["docs/a.md", "README.md", "setup_windows.bat", "redist/fsr4/manifest.json", "SHA256SUMS.txt", "!! EXTRACT ALL FILES TO GAME FOLDER !!"] {
             assert!(matches!(map_entry(s, "dxgi.dll"), Mapped::Skip(_)), "{}", s);
         }
