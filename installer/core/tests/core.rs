@@ -1031,5 +1031,5 @@ fn release_folder_detection() {
     assert_eq!(d.kind, release::Kind::Release);
     fs::remove_file(dir.join("OptiScaler.ini")).unwrap();
     assert_eq!(release::detect_in(&dir, None).kind, release::Kind::NoRelease);
-    assert_eq!(release::detect_in(&dir, Some(fx._tmp.path())).kind, release::Kind::ExtractFirst);
+    assert_eq!(release::detect_in(&dir, Some(fx._tmp.path())).kind, release::Kind::NoRelease); // temp alone is not enough
 }

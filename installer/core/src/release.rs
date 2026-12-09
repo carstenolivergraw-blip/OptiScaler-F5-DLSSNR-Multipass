@@ -23,7 +23,7 @@ pub fn classify(exe_dir: &Path, temp_dir: Option<&Path>, has_release_files: bool
         return Kind::Release;
     }
     match temp_dir {
-        Some(t) if is_below(exe_dir, t) => Kind::ExtractFirst,
+        Some(t) if in_zip_copy(exe_dir, t) => Kind::ExtractFirst,
         _ => Kind::NoRelease,
     }
 }
@@ -32,9 +32,20 @@ fn norm(p: &Path) -> String {
     strip_verbatim(p.to_path_buf()).to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
-fn is_below(dir: &Path, parent: &Path) -> bool {
-    let (d, p) = (norm(dir), norm(parent));
-    !p.is_empty() && (d == p || d.starts_with(&format!("{}\\", p)))
+/// True if, below the temp folder, a path component looks like the copy Explorer makes when a program is started
+/// from inside a zip: `Temp<digits>_<zip name>.zip`. 7-Zip / WinRAR temp names are left out on purpose (not sure
+/// enough of them); those players get the generic screen.
+fn in_zip_copy(dir: &Path, temp: &Path) -> bool {
+    let (d, t) = (norm(dir), norm(temp));
+    if t.is_empty() {
+        return false;
+    }
+    let Some(rest) = d.strip_prefix(&format!("{}\\", t)) else { return false };
+    rest.split('\\').any(|c| {
+        c.strip_prefix("temp").and_then(|r| r.split_once('_')).map_or(false, |(digits, tail)| {
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && tail.len() > 4 && tail.ends_with(".zip")
+        })
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,11 +139,22 @@ mod tests {
         let docs = Path::new(r"D:\Downloads\v0.1.42");
         assert_eq!(classify(docs, Some(t), true), Kind::Release);
         assert_eq!(classify(zipview, Some(t), false), Kind::ExtractFirst);
-        assert_eq!(classify(Path::new(r"c:\users\P\appdata\local\temp\x"), Some(t), false), Kind::ExtractFirst);
+        assert_eq!(classify(Path::new(r"c:\users\P\appdata\local\temp\TEMP12_x.ZIP"), Some(t), false), Kind::ExtractFirst);
         assert_eq!(classify(docs, Some(t), false), Kind::NoRelease);
+        // plain folders under temp are not the zip view
+        assert_eq!(classify(Path::new(r"C:\Users\p\AppData\Local\Temp\x"), Some(t), false), Kind::NoRelease);
+        assert_eq!(classify(Path::new(r"C:\Users\p\AppData\Local\Temp\Temp_x.zip"), Some(t), false), Kind::NoRelease);
+        assert_eq!(classify(Path::new(r"C:\Users\p\AppData\Local\Temp\Tempx1_a.zip"), Some(t), false), Kind::NoRelease);
         assert_eq!(classify(Path::new(r"C:\Users\p\AppData\Local\Temporary"), Some(t), false), Kind::NoRelease);
         assert_eq!(classify(zipview, None, false), Kind::NoRelease);
-        // release files beside it win even in temp (an extracted copy in temp is still a release)
+        // a Temp1_x.zip folder outside the temp folder is not the zip view
+        assert_eq!(classify(Path::new(r"D:\Temp1_x.zip"), Some(t), false), Kind::NoRelease);
+        // this PC: TEMP=H:\Temp
+        let h = Path::new(r"H:\Temp");
+        assert_eq!(classify(Path::new(r"H:\Temp\f5setup-try\only-exe"), Some(h), false), Kind::NoRelease);
+        assert_eq!(classify(Path::new(r"H:\Temp\Temp1_x.zip"), Some(h), false), Kind::ExtractFirst);
+        assert_eq!(classify(Path::new(r"H:\Temp\Temp3_v0.1.42-Optiscaler-F5.zip\v0.1.42"), Some(h), false), Kind::ExtractFirst);
+        // release files beside it win even in a zip copy
         assert_eq!(classify(zipview, Some(t), true), Kind::Release);
     }
     #[test]

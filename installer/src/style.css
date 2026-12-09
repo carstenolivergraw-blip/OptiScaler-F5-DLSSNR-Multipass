@@ -62,6 +62,8 @@ nav { display: flex; gap: 6px; }
 button { font: 13px var(--mono); letter-spacing: .5px; text-transform: uppercase; cursor: pointer; }
 :focus { outline: none; }
 :focus-visible { outline: 1.5px solid var(--lit); outline-offset: 2px; }
+/* the page container is focused by script for screen readers; it is not a control */
+#view:focus, #view:focus-visible { outline: none; }
 .key, .btn {
   color: var(--accent); background: var(--track); border: 1px solid var(--edge); border-radius: 4px; padding: 5px 12px;
 }
