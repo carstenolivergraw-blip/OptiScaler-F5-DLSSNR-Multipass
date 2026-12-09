@@ -1,12 +1,21 @@
 //! Undo an install from its manifest. Only files listed in the manifest are deleted; junctions and links are never
 //! followed or removed; a file somebody changed after we wrote it is never deleted without an explicit decision.
+//!
+//! What Remove does with changed files (the player's own work is never destroyed):
+//! - OptiScaler.ini changed (the player saved settings in the menu): no question asked; their file is kept as
+//!   `OptiScaler.ini.f5kept`, and the ini that was there before the install comes back, if there was one.
+//! - Any other changed file: the player chooses Keep or Delete anyway. Keep leaves it in place; if a backup of an
+//!   older file is waiting to be put back there, the kept file is renamed `<name>.f5kept` first so the backup can
+//!   return and nothing is lost.
+//! Files OptiScaler or the game created in our folders (logs, plugin inis) are not ours; they stay, and a folder
+//! that still holds them stays too. The preview lists them so the Remove screen can say so.
 use crate::error::{Error, Result};
 use crate::hashing::sha256_file;
 use crate::log::{AppDirs, Logger};
-use crate::manifest::{Entry, Manifest, MANIFEST_NAME};
+use crate::manifest::{Entry, Manifest};
 use crate::{paths, registry};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -15,7 +24,7 @@ use std::path::Path;
 pub enum FileState {
     /// Still exactly what we wrote.
     Unchanged,
-    /// Someone changed it after install: needs a decision.
+    /// Someone changed it after install.
     Modified,
     /// Already gone.
     Missing,
@@ -42,10 +51,16 @@ pub struct BackupCheck {
 pub struct RemovePreview {
     pub manifest_path: String,
     pub release: String,
+    /// The install never finished (crash or a failed undo).
+    pub unfinished: bool,
+    /// The game exe is running; Remove refuses until it is closed.
+    pub game_running: bool,
     pub files: Vec<FileCheck>,
     pub backups: Vec<BackupCheck>,
-    /// Paths of `Modified` files: remove asks for a decision on each.
+    /// Paths of `Modified` files that need a Keep / Delete choice (OptiScaler.ini never does).
     pub needs_decision: Vec<String>,
+    /// Files in the folders we created that we did not put there (logs, settings); they will stay.
+    pub foreign: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +74,7 @@ pub enum Decision {
 pub struct RemoveReport {
     pub deleted: Vec<String>,
     pub restored: Vec<String>,
+    /// Changed files that were kept (in place or renamed `.f5kept`).
     pub kept: Vec<String>,
     pub already_gone: Vec<String>,
     pub dirs_removed: Vec<String>,
@@ -66,9 +82,13 @@ pub struct RemoveReport {
     pub failed: Vec<String>,
 }
 
+fn is_ini(path: &str) -> bool {
+    path.eq_ignore_ascii_case("OptiScaler.ini")
+}
+
 fn check_files(game_dir: &Path, m: &Manifest) -> Result<Vec<FileCheck>> {
     let mut out = Vec::new();
-    for (path, expected) in m.expected_hashes() {
+    for (path, expected, alt) in m.expected_hashes() {
         let full = paths::join(game_dir, &path);
         let blocked = paths::reparse_ancestor(game_dir, &path).is_some();
         let (state, actual) = if blocked {
@@ -80,7 +100,12 @@ fn check_files(game_dir: &Path, m: &Manifest) -> Result<Vec<FileCheck>> {
                 Ok(md) if paths::is_reparse(&md) || !md.is_file() => (FileState::Blocked, None),
                 Ok(_) => {
                     let h = sha256_file(&full)?;
-                    (if h == expected { FileState::Unchanged } else { FileState::Modified }, Some(h))
+                    let same = h == expected || alt.as_deref() == Some(h.as_str());
+                    // The file we find is the player's own original, put back by an earlier Remove that did not
+                    // finish: it is not ours to delete, and nothing is left to do for it.
+                    let original = m.entries.iter().any(|e| matches!(e, Entry::Backup { path: p, sha256, .. } if *p == path && *sha256 == h));
+                    let st = if same { FileState::Unchanged } else if original { FileState::Missing } else { FileState::Modified };
+                    (st, Some(h))
                 }
             }
         };
@@ -89,11 +114,60 @@ fn check_files(game_dir: &Path, m: &Manifest) -> Result<Vec<FileCheck>> {
     Ok(out)
 }
 
+fn decision_for(path: &str, decisions: &HashMap<String, Decision>) -> Option<Decision> {
+    decisions.get(path).copied().or(if is_ini(path) { Some(Decision::Keep) } else { None })
+}
+
+/// Files in the folders we created that are not ours.
+fn foreign_files(game_dir: &Path, m: &Manifest) -> Vec<String> {
+    let ours: HashSet<String> = m
+        .expected_hashes()
+        .into_iter()
+        .map(|(p, _, _)| p.to_ascii_lowercase())
+        .chain(m.entries.iter().filter_map(|e| match e {
+            Entry::Backup { backup_path, .. } => Some(backup_path.to_ascii_lowercase()),
+            _ => None,
+        }))
+        .collect();
+    let mut out = Vec::new();
+    for d in &m.created_dirs {
+        // top-most created folders only; walking them covers the rest
+        if d.contains('/') {
+            continue;
+        }
+        walk_foreign(game_dir, d, &ours, &mut out);
+    }
+    out.sort();
+    out.truncate(200);
+    out
+}
+
+fn walk_foreign(game_dir: &Path, rel: &str, ours: &HashSet<String>, out: &mut Vec<String>) {
+    let dir = paths::join(game_dir, rel);
+    let Ok(rd) = fs::read_dir(&dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let child = format!("{}/{}", rel, name);
+        let Ok(md) = fs::symlink_metadata(e.path()) else { continue };
+        if paths::is_reparse(&md) {
+            out.push(format!("{} (junction or link)", child));
+        } else if md.is_dir() {
+            walk_foreign(game_dir, &child, ours, out);
+        } else if !ours.contains(&child.to_ascii_lowercase()) {
+            out.push(child);
+        }
+    }
+}
+
 pub fn remove_preview(manifest_path: &Path) -> Result<RemovePreview> {
     let m = Manifest::load(manifest_path)?;
     let game_dir = Manifest::game_dir_of(manifest_path)?;
     let files = check_files(&game_dir, &m)?;
-    let needs_decision = files.iter().filter(|f| f.state == FileState::Modified).map(|f| f.path.clone()).collect();
+    let needs_decision = files
+        .iter()
+        .filter(|f| f.state == FileState::Modified && !is_ini(&f.path))
+        .map(|f| f.path.clone())
+        .collect();
     let backups = m
         .entries
         .iter()
@@ -106,22 +180,34 @@ pub fn remove_preview(manifest_path: &Path) -> Result<RemovePreview> {
             _ => None,
         })
         .collect();
-    Ok(RemovePreview { manifest_path: manifest_path.display().to_string(), release: m.release.clone(), files, backups, needs_decision })
+    Ok(RemovePreview {
+        manifest_path: manifest_path.display().to_string(),
+        release: m.release.clone(),
+        unfinished: m.status != "complete",
+        game_running: paths::exe_is_running(&game_dir.join(&m.exe)),
+        files,
+        backups,
+        needs_decision,
+        foreign: foreign_files(&game_dir, &m),
+    })
 }
 
 /// Remove an install. Fails with `NeedsDecision` (before changing anything) if a file we wrote was changed
-/// since and `decisions` has no entry for it.
+/// since and `decisions` has no entry for it, and with `GameRunning` while the game exe runs.
 pub fn remove(manifest_path: &Path, app: &AppDirs, log: &Logger, decisions: &HashMap<String, Decision>) -> Result<RemoveReport> {
-    if manifest_path.file_name().and_then(|n| n.to_str()) != Some(MANIFEST_NAME) {
-        return Err(Error::Plan("that is not an OptiScaler-F5 install file".into()));
-    }
     let m = Manifest::load(manifest_path)?;
     let game_dir = Manifest::game_dir_of(manifest_path)?;
+    if paths::exe_is_running(&game_dir.join(&m.exe)) {
+        log.line("REMOVE_REFUSED", &game_dir.display().to_string(), "game is running");
+        return Err(Error::GameRunning { exe: m.exe.clone() });
+    }
     log.line("REMOVE_START", &game_dir.display().to_string(), "");
     let rep = undo(&game_dir, &m, decisions, false, log)?;
     if rep.failed.is_empty() {
         fs::remove_file(manifest_path).map_err(|e| Error::io("delete manifest", manifest_path, e))?;
-        registry::remove(app, &manifest_path.display().to_string())?;
+        if let Err(e) = registry::remove(app, &manifest_path.display().to_string()) {
+            log.line("REGISTRY_FAILED", "installs.json", &e.to_string());
+        }
         log.line("REMOVE_DONE", &game_dir.display().to_string(), &format!("deleted={} restored={} kept={}", rep.deleted.len(), rep.restored.len(), rep.kept.len()));
     } else {
         log.line("REMOVE_INCOMPLETE", &game_dir.display().to_string(), "manifest kept");
@@ -129,21 +215,49 @@ pub fn remove(manifest_path: &Path, app: &AppDirs, log: &Logger, decisions: &Has
     Ok(rep)
 }
 
-/// Shared by Remove and the rollback in apply. `force` treats Modified files as Delete (rollback only).
+/// `<name>.f5kept`, or `.f5kept2`, `.f5kept3` ... if that exists.
+fn kept_name(full: &Path) -> std::path::PathBuf {
+    let base = full.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    for i in 1.. {
+        let suffix = if i == 1 { ".f5kept".to_string() } else { format!(".f5kept{}", i) };
+        let cand = full.with_file_name(format!("{}{}", base, suffix));
+        if fs::symlink_metadata(&cand).is_err() {
+            return cand;
+        }
+    }
+    unreachable!()
+}
+
+/// Shared by Remove and the rollback in apply. `force` is the rollback: changed files are deleted (we just wrote
+/// them) and anything that cannot be undone counts as a failure, not a note.
 pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, Decision>, force: bool, log: &Logger) -> Result<RemoveReport> {
     let files = check_files(game_dir, m)?;
     if !force {
         let missing: Vec<String> = files
             .iter()
-            .filter(|f| f.state == FileState::Modified && !decisions.contains_key(&f.path))
+            .filter(|f| f.state == FileState::Modified && decision_for(&f.path, decisions).is_none())
             .map(|f| f.path.clone())
             .collect();
         if !missing.is_empty() {
             return Err(Error::NeedsDecision(missing));
         }
     }
+    let backup_paths: HashSet<String> = m
+        .entries
+        .iter()
+        .chain(m.pending.iter())
+        .filter_map(|e| match e {
+            Entry::Backup { path, .. } => Some(path.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
     let mut rep = RemoveReport::default();
-    let mut kept: Vec<&str> = Vec::new();
+    let fail = |rep: &mut RemoveReport, what: &str, note: String| {
+        rep.notes.push(note);
+        if force {
+            rep.failed.push(what.to_string());
+        }
+    };
     for f in files.iter().rev() {
         let full = paths::join(game_dir, &f.path);
         match f.state {
@@ -153,62 +267,108 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
             }
             FileState::Blocked => {
                 rep.kept.push(f.path.clone());
-                kept.push(&f.path);
                 rep.notes.push(format!("{} is behind a junction or link and was left alone", f.path));
                 log.line("KEEP", &f.path, "blocked: junction or link");
             }
-            FileState::Modified if !force && decisions.get(&f.path) == Some(&Decision::Keep) => {
-                rep.kept.push(f.path.clone());
-                kept.push(&f.path);
-                rep.notes.push(format!("{} was changed after install and was kept", f.path));
-                log.line("KEEP", &f.path, "changed since install, kept by choice");
+            FileState::Modified if !force && decision_for(&f.path, decisions) == Some(Decision::Keep) => {
+                let move_aside = is_ini(&f.path) || backup_paths.contains(&f.path.to_ascii_lowercase());
+                if move_aside {
+                    let kept = kept_name(&full);
+                    match paths::rename_no_replace(&full, &kept) {
+                        Ok(()) => {
+                            let kn = kept.file_name().unwrap().to_string_lossy().to_string();
+                            rep.kept.push(f.path.clone());
+                            rep.notes.push(format!("{} was changed after install; your version was kept as {}", f.path, kn));
+                            log.line("KEEP", &f.path, &format!("changed since install, kept as {}", kn));
+                        }
+                        Err(e) => {
+                            rep.failed.push(f.path.clone());
+                            rep.notes.push(format!("could not keep {}: {}", f.path, e));
+                            log.line("FAILED", &f.path, &format!("keep: {}", e));
+                        }
+                    }
+                } else {
+                    rep.kept.push(f.path.clone());
+                    rep.notes.push(format!("{} was changed after install and was left in place", f.path));
+                    log.line("KEEP", &f.path, "changed since install, left in place");
+                }
             }
-            FileState::Unchanged | FileState::Modified => {
-                match fs::remove_file(&full) {
-                    Ok(()) => {
-                        rep.deleted.push(f.path.clone());
-                        log.line("DELETE", &f.path, &format!("sha256={}", f.actual_sha256.clone().unwrap_or_default()));
+            FileState::Unchanged | FileState::Modified => match paths::retry(|| fs::remove_file(&full)) {
+                Ok(()) => {
+                    rep.deleted.push(f.path.clone());
+                    log.line("DELETE", &f.path, &format!("sha256={}", f.actual_sha256.clone().unwrap_or_default()));
+                }
+                Err(e) => {
+                    rep.failed.push(f.path.clone());
+                    rep.notes.push(format!("could not delete {}: {}", f.path, e));
+                    log.line("FAILED", &f.path, &format!("delete: {}", e));
+                }
+            },
+        }
+    }
+    // A file that was being written when the process died: drop the part file, and the target only if it is
+    // exactly what we meant to write.
+    if let Some(Entry::Add { path, sha256, .. }) = &m.pending {
+        if paths::reparse_ancestor(game_dir, path).is_none() {
+            let full = paths::join(game_dir, path);
+            let part = crate::apply::part_path(&full);
+            if fs::symlink_metadata(&part).map(|md| md.is_file() && !paths::is_reparse(&md)).unwrap_or(false) {
+                let _ = fs::remove_file(&part);
+                log.line("DELETE", &format!("{}.f5part", path), "unfinished file");
+            }
+            if let Ok(md) = fs::symlink_metadata(&full) {
+                if md.is_file() && !paths::is_reparse(&md) && sha256_file(&full).map(|h| &h == sha256).unwrap_or(false) {
+                    match fs::remove_file(&full) {
+                        Ok(()) => {
+                            rep.deleted.push(path.clone());
+                            log.line("DELETE", path, "unfinished step");
+                        }
+                        Err(e) => {
+                            rep.failed.push(path.clone());
+                            rep.notes.push(format!("could not delete {}: {}", path, e));
+                        }
                     }
-                    Err(e) => {
-                        rep.failed.push(f.path.clone());
-                        rep.notes.push(format!("could not delete {}: {}", f.path, e));
-                        log.line("FAILED", &f.path, &format!("delete: {}", e));
-                    }
+                } else {
+                    rep.notes.push(format!("{} is not the file OptiScaler-F5 was writing and was left alone", path));
                 }
             }
         }
     }
-    // Backups back in place, last first.
-    for e in m.entries.iter().rev() {
-        if let Entry::Backup { path, backup_path, .. } = e {
-            let from = paths::join(game_dir, backup_path);
-            let to = paths::join(game_dir, path);
-            if paths::reparse_ancestor(game_dir, path).is_some() || paths::reparse_ancestor(game_dir, backup_path).is_some() {
-                rep.notes.push(format!("{} was not put back: its folder is a junction or link", path));
-                continue;
-            }
-            if fs::symlink_metadata(&to).is_ok() {
-                rep.notes.push(format!("{} could not be put back because {} is still there; the backup stays as {}", path, path, backup_path));
-                log.line("KEEP", backup_path, "target still exists");
-                continue;
-            }
-            match fs::symlink_metadata(&from) {
-                Ok(md) if md.is_file() => match fs::rename(&from, &to) {
-                    Ok(()) => {
-                        rep.restored.push(path.clone());
-                        log.line("RESTORE", path, &format!("<- {}", backup_path));
-                    }
-                    Err(er) => {
-                        rep.failed.push(backup_path.clone());
-                        rep.notes.push(format!("could not put back {}: {}", path, er));
-                        log.line("FAILED", backup_path, &format!("restore: {}", er));
-                    }
-                },
-                _ => {
-                    rep.notes.push(format!("the backup {} is missing, so {} could not be put back", backup_path, path));
+    // Backups back in place, last first. A backup whose rename was only started (pending) is put back if it landed.
+    let steps: Vec<(&Entry, bool)> = m.pending.iter().map(|e| (e, true)).chain(m.entries.iter().rev().map(|e| (e, false))).collect();
+    for (e, pending) in steps {
+        let Entry::Backup { path, backup_path, .. } = e else { continue };
+        let from = paths::join(game_dir, backup_path);
+        let to = paths::join(game_dir, path);
+        if paths::reparse_ancestor(game_dir, path).is_some() || paths::reparse_ancestor(game_dir, backup_path).is_some() {
+            fail(&mut rep, path, format!("{} was not put back: its folder is a junction or link", path));
+            continue;
+        }
+        let from_is_file = fs::symlink_metadata(&from).map(|md| md.is_file()).unwrap_or(false);
+        let to_exists = fs::symlink_metadata(&to).is_ok();
+        match (from_is_file, to_exists) {
+            (false, true) => {} // already back in place (an earlier Remove, or the rename never happened)
+            (false, false) => {
+                if !pending {
                     log.line("MISSING", backup_path, "backup not found");
+                    fail(&mut rep, path, format!("the backup {} is missing, so {} could not be put back", backup_path, path));
                 }
             }
+            (true, true) => {
+                log.line("KEEP", backup_path, "target still exists");
+                fail(&mut rep, path, format!("{} could not be put back because {} is still there; the backup stays as {}", path, path, backup_path));
+            }
+            (true, false) => match paths::rename_no_replace(&from, &to) {
+                Ok(()) => {
+                    rep.restored.push(path.clone());
+                    log.line("RESTORE", path, &format!("<- {}", backup_path));
+                }
+                Err(er) => {
+                    rep.failed.push(backup_path.clone());
+                    rep.notes.push(format!("could not put back {}: {}", path, er));
+                    log.line("FAILED", backup_path, &format!("restore: {}", er));
+                }
+            },
         }
     }
     // Folders we created: only if empty and not a link. Never recursive.
@@ -217,7 +377,7 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
         match fs::symlink_metadata(&full) {
             Err(_) => {}
             Ok(md) if paths::is_reparse(&md) => {
-                rep.notes.push(format!("folder {} is now a junction or link and was left alone", d));
+                fail(&mut rep, d, format!("folder {} is now a junction or link and was left alone", d));
             }
             Ok(md) if md.is_dir() => match fs::remove_dir(&full) {
                 Ok(()) => {
@@ -225,8 +385,8 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
                     log.line("RMDIR", d, "");
                 }
                 Err(_) => {
-                    rep.notes.push(format!("folder {} was left because it still contains files that are not ours", d));
                     log.line("KEEP", d, "folder not empty");
+                    fail(&mut rep, d, format!("folder {} was left because it still contains files that are not ours", d));
                 }
             },
             Ok(_) => {}

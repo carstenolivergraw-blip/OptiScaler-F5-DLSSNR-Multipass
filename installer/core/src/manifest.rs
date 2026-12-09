@@ -1,9 +1,11 @@
 //! What was done to a game folder. Written beside the exe as OptiScaler-F5.install.json.
 use crate::error::{Error, Result};
-use crate::paths;
+use crate::{mapping, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MANIFEST_NAME: &str = "OptiScaler-F5.install.json";
 
@@ -25,13 +27,31 @@ impl Entry {
             Entry::Add { path, .. } | Entry::Backup { path, .. } | Entry::IniSet { path, .. } => path,
         }
     }
-    /// Validate every path in the entry (manifests are not trusted either).
-    pub fn check(&self) -> Result<()> {
-        paths::check_rel(self.path())?;
-        if let Entry::Backup { backup_path, .. } = self {
-            paths::check_rel(backup_path)?;
+
+    /// Validate the entry (plans and manifests are not trusted): only paths the mapping could have produced,
+    /// never the game exe or the manifest itself, backups named exactly `<path>.f5bak_<8 hex>`.
+    pub fn check(&self, proxy: &str, exe: &str) -> Result<()> {
+        let p = paths::check_rel(self.path())?;
+        let bad = |why: &str| Error::BadPath { path: p.clone(), reason: why.to_string() };
+        if !mapping::is_install_path(&p, proxy) {
+            return Err(bad("not a place OptiScaler-F5 installs files"));
         }
-        Ok(())
+        if p.eq_ignore_ascii_case(exe) || p.eq_ignore_ascii_case(MANIFEST_NAME) {
+            return Err(bad("the game exe and the install record are never touched"));
+        }
+        match self {
+            Entry::IniSet { .. } if !p.eq_ignore_ascii_case("OptiScaler.ini") => Err(bad("ini edits only apply to OptiScaler.ini")),
+            Entry::Backup { backup_path, .. } => {
+                let b = paths::check_rel(backup_path)?;
+                let prefix = format!("{}.f5bak_", p);
+                let crc = b.get(prefix.len()..).unwrap_or("");
+                let ok = b.len() == prefix.len() + 8
+                    && b[..prefix.len()].eq_ignore_ascii_case(&prefix)
+                    && crc.chars().all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c));
+                if ok { Ok(()) } else { Err(bad("backup name is not <name>.f5bak_<CRC32>")) }
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -46,28 +66,53 @@ pub struct Manifest {
     pub exe: String,
     pub proxy_name: String,
     pub game_dir: String,
-    /// Folders we created, in creation order (parents first).
+    /// Folders we created, in creation order (parents first). Recorded before the folder is created.
     pub created_dirs: Vec<String>,
-    /// Steps done so far, in order.
+    /// Steps finished, in order.
     pub entries: Vec<Entry>,
+    /// The step that was started but not finished (write-ahead: saved before the step runs).
+    #[serde(default)]
+    pub pending: Option<Entry>,
 }
 
 impl Manifest {
     pub fn load(path: &Path) -> Result<Manifest> {
+        let name_ok = path.file_name().and_then(|n| n.to_str()).map_or(false, |n| n.eq_ignore_ascii_case(MANIFEST_NAME));
+        if !name_ok {
+            return Err(Error::Plan("that is not an OptiScaler-F5 install file".into()));
+        }
         let data = std::fs::read(path).map_err(|e| Error::io("read manifest", path, e))?;
         let m: Manifest = serde_json::from_slice(&data)
             .map_err(|e| Error::Data { path: path.display().to_string(), reason: e.to_string() })?;
         if m.version != 1 {
             return Err(Error::Data { path: path.display().to_string(), reason: format!("unknown version {}", m.version) });
         }
-        for e in &m.entries {
-            e.check()?;
+        paths::check_file_name(&m.exe)?;
+        mapping::check_proxy(&m.proxy_name)?;
+        for e in m.entries.iter().chain(m.pending.iter()) {
+            e.check(&m.proxy_name, &m.exe)?;
         }
         for d in &m.created_dirs {
-            paths::check_rel(d)?;
+            let d = paths::check_rel(d)?;
+            if !d.to_ascii_lowercase().split('/').next().map_or(false, |f| f == "optiscaler") {
+                return Err(Error::BadPath { path: d, reason: "not a folder OptiScaler-F5 creates".into() });
+            }
         }
-        paths::check_file_name(&m.exe)?;
         Ok(m)
+    }
+
+    /// Write the manifest for the first time. Fails if one exists (this is also the lock against a second
+    /// instance of the app installing into the same folder at the same time).
+    pub fn create(&self, path: &Path) -> Result<()> {
+        let json = serde_json::to_vec_pretty(self).map_err(|e| Error::Apply(e.to_string()))?;
+        let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(Error::AlreadyInstalled { manifest_path: path.display().to_string() })
+            }
+            Err(e) => return Err(Error::io("create install record", path, e)),
+        };
+        f.write_all(&json).and_then(|_| f.sync_all()).map_err(|e| Error::io("write install record", path, e))
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -75,25 +120,31 @@ impl Manifest {
         write_atomic(path, &json)
     }
 
-    /// The hash each file we wrote should have now: the last Add / IniSet that touched it.
-    pub fn expected_hashes(&self) -> Vec<(String, String)> {
+    /// For each file we wrote: the hash it should have now (the last Add / IniSet that touched it) and, for an
+    /// ini edit that was started but not finished, the hash it has if the edit did land.
+    pub fn expected_hashes(&self) -> Vec<(String, String, Option<String>)> {
         let mut order: Vec<String> = Vec::new();
-        let mut map: HashMap<String, String> = HashMap::new();
+        let mut map: HashMap<String, (String, Option<String>)> = HashMap::new();
         for e in &self.entries {
             match e {
                 Entry::Add { path, sha256, .. } => {
                     if !map.contains_key(path) {
                         order.push(path.clone());
                     }
-                    map.insert(path.clone(), sha256.clone());
+                    map.insert(path.clone(), (sha256.clone(), None));
                 }
                 Entry::IniSet { path, after_sha256, .. } => {
-                    map.insert(path.clone(), after_sha256.clone());
+                    map.insert(path.clone(), (after_sha256.clone(), None));
                 }
                 Entry::Backup { .. } => {}
             }
         }
-        order.into_iter().map(|p| { let h = map[&p].clone(); (p, h) }).collect()
+        if let Some(Entry::IniSet { path, after_sha256, .. }) = &self.pending {
+            if let Some(v) = map.get_mut(path) {
+                v.1 = Some(after_sha256.clone());
+            }
+        }
+        order.into_iter().map(|p| { let (h, alt) = map[&p].clone(); (p, h, alt) }).collect()
     }
 
     pub fn game_dir_of(manifest_path: &Path) -> Result<PathBuf> {
@@ -104,9 +155,22 @@ impl Manifest {
     }
 }
 
-/// Write via a temp file in the same folder, then rename over the target.
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Write via a uniquely named temp file in the same folder (flushed to disk), then rename over the target.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp-f5setup");
-    std::fs::write(&tmp, data).map_err(|e| Error::io("write", &tmp, e))?;
-    std::fs::rename(&tmp, path).map_err(|e| Error::io("rename", path, e))
+    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp-f5setup-{}-{}", std::process::id(), n));
+    let res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        paths::retry(|| std::fs::rename(&tmp, path))
+    })();
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::io("write", path, e));
+    }
+    Ok(())
 }

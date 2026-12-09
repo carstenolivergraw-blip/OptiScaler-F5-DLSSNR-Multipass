@@ -37,6 +37,40 @@ pub struct Plan {
     pub not_installed: Vec<Skipped>,
     /// Zip files that would have been installed but cannot be: they sit below a junction or link in the game folder.
     pub left_out: Vec<Skipped>,
+    /// Plain sentences to show before the player confirms (for example an unusual game folder).
+    pub warnings: Vec<String>,
+}
+
+/// Refuse folders an installer must never write into and warn about odd ones. `windir` / `profile` are the
+/// Windows folder and the user profile root (passed in so tests can use fixtures).
+pub fn judge_game_dir(dir: &Path, windir: Option<&Path>, profile: Option<&Path>) -> Result<Vec<String>> {
+    let norm = |p: &Path| strip_verbatim(p.to_path_buf()).to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let d = norm(dir);
+    let under = |base: &str| d == base || d.starts_with(&format!("{}\\", base));
+    if let Some(w) = windir {
+        let w = norm(w);
+        if !w.is_empty() && under(&w) {
+            return Err(Error::Refused("This folder belongs to Windows itself. OptiScaler-F5 will not be put there.".into()));
+        }
+    }
+    let mut warnings = Vec::new();
+    if let Some(p) = profile {
+        let p = norm(p);
+        if !p.is_empty() {
+            if d == p {
+                return Err(Error::Refused("This is your user folder, not a game folder. Please pick the game's own exe.".into()));
+            }
+            for name in ["downloads", "desktop"] {
+                if under(&format!("{}\\{}", p, name)) {
+                    warnings.push(format!("This game is in your {} folder. Files placed there can be cleaned up by other programs; a proper game folder is a safer place.", name));
+                }
+            }
+        }
+    }
+    if d.len() <= 2 && d.ends_with(':') {
+        return Err(Error::Refused("This is the root of a drive, not a game folder.".into()));
+    }
+    Ok(warnings)
 }
 
 impl Plan {
@@ -64,10 +98,12 @@ impl Plan {
         let game_dir = fs::canonicalize(exe.parent().ok_or_else(|| Error::Plan("exe has no folder".into()))?)
             .map_err(|e| Error::io("open the game folder", exe, e))?;
         let game_dir = strip_verbatim(game_dir);
-        if game_dir.join(MANIFEST_NAME).exists() {
-            return Err(Error::Plan(
-                "OptiScaler-F5 is already set up in this folder. Remove it first, or use Update (coming later).".into(),
-            ));
+        let windir = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")).map(PathBuf::from);
+        let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        let warnings = judge_game_dir(&game_dir, windir.as_deref(), profile.as_deref())?;
+        let manifest = game_dir.join(MANIFEST_NAME);
+        if fs::symlink_metadata(&manifest).is_ok() {
+            return Err(Error::AlreadyInstalled { manifest_path: manifest.display().to_string() });
         }
         // Installing the proxy needs a name that is not the game's own exe.
         if proxy.eq_ignore_ascii_case(&exe_name) {
@@ -98,6 +134,11 @@ impl Plan {
             }
         }
         dests.sort_by(|a, b| a.0.cmp(&b.0));
+        for w in dests.windows(2) {
+            if w[0].0.eq_ignore_ascii_case(&w[1].0) {
+                return Err(Error::Plan(format!("the release would put two files at {}", w[0].0)));
+            }
+        }
 
         let mut backups = Vec::new();
         let mut adds = Vec::new();
@@ -152,6 +193,9 @@ impl Plan {
         let mut entries = backups;
         entries.extend(adds);
         entries.extend(ini_entries);
+        for e in &entries {
+            e.check(proxy, &exe_name)?;
+        }
         Ok(Plan {
             game_dir,
             exe: exe_name,
@@ -160,6 +204,7 @@ impl Plan {
             entries,
             not_installed,
             left_out,
+            warnings,
         })
     }
 }

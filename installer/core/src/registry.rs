@@ -1,6 +1,6 @@
-//! %LOCALAPPDATA%/OptiScaler-F5/installs.json: one record per game folder we installed into.
+//! %LOCALAPPDATA%/OptiScaler-F5/installs.json: one record per game folder we installed into (or started to).
 use crate::error::{Error, Result};
-use crate::log::AppDirs;
+use crate::log::{now_iso, AppDirs};
 use crate::manifest::write_atomic;
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,9 @@ pub struct InstallRecord {
     pub release: String,
     pub proxy_name: String,
     pub installed_at: String,
+    /// "applying" for an unfinished install (still removable), "complete" otherwise.
+    #[serde(default)]
+    pub status: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -19,10 +22,20 @@ struct File {
     installs: Vec<InstallRecord>,
 }
 
+/// A broken installs.json is moved aside (installs.json.bad_<time>) and replaced by an empty list, so one bad
+/// file can never block installing or removing.
 fn load(dirs: &AppDirs) -> Result<File> {
     let p = dirs.installs_json();
     match std::fs::read(&p) {
-        Ok(d) => serde_json::from_slice(&d).map_err(|e| Error::Data { path: p.display().to_string(), reason: e.to_string() }),
+        Ok(d) => match serde_json::from_slice(&d) {
+            Ok(f) => Ok(f),
+            Err(_) => {
+                let stamp = now_iso().replace(':', "");
+                let bad = p.with_file_name(format!("installs.json.bad_{}", stamp));
+                let _ = std::fs::rename(&p, bad);
+                Ok(File::default())
+            }
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(File::default()),
         Err(e) => Err(Error::io("read", &p, e)),
     }

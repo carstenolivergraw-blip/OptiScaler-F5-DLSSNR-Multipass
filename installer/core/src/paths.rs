@@ -3,9 +3,10 @@ use crate::error::{Error, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const RESERVED: [&str; 22] = [
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2",
-    "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+const RESERVED: [&str; 30] = [
+    "con", "prn", "aux", "nul", "conin$", "conout$", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "com\u{b9}", "com\u{b2}", "com\u{b3}", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8",
+    "lpt9", "lpt\u{b9}", "lpt\u{b2}", "lpt\u{b3}",
 ];
 
 fn bad(path: &str, reason: &str) -> Error {
@@ -39,7 +40,7 @@ pub fn check_rel(path: &str) -> Result<String> {
         if part.ends_with('.') || part.ends_with(' ') {
             return Err(bad(path, "name ends with a dot or space"));
         }
-        let stem = part.split('.').next().unwrap_or("").to_ascii_lowercase();
+        let stem = part.split('.').next().unwrap_or("").trim_end_matches(' ').to_lowercase();
         if RESERVED.contains(&stem.as_str()) {
             return Err(bad(path, "reserved device name"));
         }
@@ -101,4 +102,48 @@ pub fn reparse_ancestor(root: &Path, rel: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Windows can refuse a rename or delete for a moment while a virus scanner or the search indexer has the file
+/// open. Retry a few times before reporting the error.
+pub fn retry<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match f() {
+            Err(e) if tries < 8 && (e.kind() == std::io::ErrorKind::PermissionDenied || matches!(e.raw_os_error(), Some(32) | Some(33))) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50 * tries));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Rename without replacing an existing target (Windows `rename` would replace it silently).
+/// A hard link is atomic and fails if the target exists; where links are not available, check and rename.
+pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    match retry(|| fs::hard_link(from, to)) {
+        Ok(()) => {
+            if let Err(e) = retry(|| fs::remove_file(from)) {
+                let _ = fs::remove_file(to);
+                return Err(e);
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            retry(|| fs::rename(from, to))
+        }
+    }
+}
+
+/// True if the exe cannot be opened for writing because a process is running it (Windows sharing violation).
+pub fn exe_is_running(exe: &Path) -> bool {
+    match fs::OpenOptions::new().write(true).open(exe) {
+        Ok(_) => false,
+        Err(e) => e.raw_os_error() == Some(32),
+    }
 }

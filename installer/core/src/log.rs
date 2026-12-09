@@ -32,6 +32,10 @@ impl AppDirs {
     pub fn staging(&self) -> PathBuf {
         self.root.join("staging")
     }
+    /// Delete leftovers of earlier runs (unpacked releases of changes that were never applied).
+    pub fn clear_staging(&self) {
+        let _ = std::fs::remove_dir_all(self.staging());
+    }
 }
 
 /// (year, month, day, hour, minute, second) in UTC.
@@ -65,10 +69,16 @@ pub struct Logger {
 }
 
 impl Logger {
+    /// One log file per app session: `<date>_<time>.log` (UTC). The app keeps one Logger and `path()` names the
+    /// file "Open log" shows.
     pub fn to_app_dir(dirs: &AppDirs) -> Logger {
-        let (y, m, d, ..) = utc_now();
-        let path = dirs.logs().join(format!("{:04}-{:02}-{:02}.log", y, m, d));
+        let (y, m, d, h, mi, s) = utc_now();
+        let path = dirs.logs().join(format!("{:04}-{:02}-{:02}_{:02}{:02}{:02}.log", y, m, d, h, mi, s));
         Logger { file: Some(path), lock: Mutex::new(()) }
+    }
+    /// A handle on an existing session log file (another thread of the same app).
+    pub fn at(path: Option<PathBuf>) -> Logger {
+        Logger { file: path, lock: Mutex::new(()) }
     }
     /// Does not write anywhere.
     pub fn null() -> Logger {

@@ -1,8 +1,10 @@
 //! Run a Plan. Steps run in order; the first failure rolls back everything done so far.
 //!
-//! Crash safety: the manifest is written before the first step with status "applying" and rewritten after every
-//! finished step, so a crash (power loss, killed process) in the middle leaves a manifest that lists exactly what
-//! was done, and Remove can undo it. It becomes "complete" only after the last step.
+//! Crash safety (write-ahead): the manifest is created before the first step (status "applying", and the create
+//! fails if one already exists, which also stops a second app instance), and before every step the step is saved
+//! as `pending`. Folders are recorded before they are created. A file is written to `<name>.f5part` and renamed
+//! into place only when complete and hash-checked. If the process dies anywhere, the manifest says what was done
+//! and what was in flight, and Remove can undo it. A manifest save failure is a step failure: it rolls back too.
 use crate::error::{Error, Result};
 use crate::hashing::{hash_file, hex, sha256_bytes};
 use crate::log::{now_iso, AppDirs, Logger};
@@ -16,29 +18,42 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub fn apply(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logger) -> Result<Manifest> {
-    apply_with_hook(plan, staged, app, log, &mut |_, _| Ok(()))
+/// Fault injection for tests (does nothing by default).
+#[derive(Default)]
+#[doc(hidden)]
+pub struct Faults {
+    /// The n-th (1-based) manifest save fails.
+    pub fail_save_n: Option<usize>,
+    /// A file write fails once this many bytes were written in one file.
+    pub fail_write_at: Option<u64>,
+    /// Called before each step; an Err fails that step.
+    pub before_step: Option<Box<dyn FnMut(usize, &Entry) -> Result<()>>>,
+    saves: usize,
 }
 
-/// Like `apply`, with a hook called before each step (used by tests to inject a failure).
-pub fn apply_with_hook(
-    plan: &Plan,
-    staged: &StagedPackage,
-    app: &AppDirs,
-    log: &Logger,
-    hook: &mut dyn FnMut(usize, &Entry) -> Result<()>,
-) -> Result<Manifest> {
-    let game_dir = &plan.game_dir;
+pub fn apply(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logger) -> Result<Manifest> {
+    apply_with(plan, staged, app, log, &mut Faults::default())
+}
+
+struct Run<'a> {
+    game_dir: &'a Path,
+    manifest_path: PathBuf,
+    m: Manifest,
+    staged: &'a StagedPackage,
+    log: &'a Logger,
+    faults: &'a mut Faults,
+}
+
+#[doc(hidden)]
+pub fn apply_with(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logger, faults: &mut Faults) -> Result<Manifest> {
+    let game_dir = plan.game_dir.as_path();
     let manifest_path = game_dir.join(MANIFEST_NAME);
-    if manifest_path.exists() {
-        return Err(Error::Apply("OptiScaler-F5 is already set up in this folder".into()));
-    }
     for e in &plan.entries {
-        e.check()?;
+        e.check(&plan.proxy_name, &plan.exe)?;
     }
-    let mut m = Manifest {
+    let m = Manifest {
         version: 1,
         status: "applying".into(),
         app_version: env!("CARGO_PKG_VERSION").into(),
@@ -49,141 +64,199 @@ pub fn apply_with_hook(
         game_dir: game_dir.display().to_string(),
         created_dirs: Vec::new(),
         entries: Vec::new(),
+        pending: None,
     };
+    m.create(&manifest_path)?; // fails with AlreadyInstalled if a record is there
     log.line("INSTALL_START", &game_dir.display().to_string(), &format!("release={} proxy={}", plan.release, plan.proxy_name));
-    m.save(&manifest_path)?;
-
-    for (i, entry) in plan.entries.iter().enumerate() {
-        let r = hook(i, entry).and_then(|_| run_entry(entry, game_dir, staged, &mut m, log));
-        match r {
-            Ok(()) => {
-                m.entries.push(entry.clone());
-                m.save(&manifest_path)?;
+    let installed_at = m.installed_at.clone();
+    let rec = |status: &str| InstallRecord {
+        exe_path: game_dir.join(&plan.exe).display().to_string(),
+        game_dir: game_dir.display().to_string(),
+        manifest_path: manifest_path.display().to_string(),
+        release: plan.release.clone(),
+        proxy_name: plan.proxy_name.clone(),
+        installed_at: installed_at.clone(),
+        status: status.to_string(),
+    };
+    // The record exists from the start, so an unfinished install can be found and removed from the UI.
+    // A registry problem never fails an install.
+    if let Err(e) = registry::add(app, rec("applying")) {
+        log.line("REGISTRY_FAILED", "installs.json", &e.to_string());
+    }
+    let mut run = Run { game_dir, manifest_path: manifest_path.clone(), m, staged, log, faults };
+    match run.run_all(plan) {
+        Ok(()) => {
+            if let Err(e) = registry::add(app, rec("complete")) {
+                log.line("REGISTRY_FAILED", "installs.json", &e.to_string());
             }
-            Err(e) => {
-                log.line("INSTALL_FAILED", entry.path(), &e.to_string());
-                // Undo what was done, then drop the manifest. If undoing fails the manifest stays so Remove can retry.
-                let undo = remove::undo(game_dir, &m, &HashMap::new(), true, log);
-                match undo {
-                    Ok(rep) if rep.failed.is_empty() => {
-                        let _ = fs::remove_file(&manifest_path);
-                        log.line("ROLLBACK_DONE", &game_dir.display().to_string(), "");
-                        return Err(e);
+            log.line("INSTALL_DONE", &game_dir.display().to_string(), &format!("{} steps", run.m.entries.len()));
+            Ok(run.m)
+        }
+        Err(e) => {
+            log.line("INSTALL_FAILED", &game_dir.display().to_string(), &e.to_string());
+            // Undo from the in-memory state (it is newer than the file if a save failed).
+            let undone = remove::undo(game_dir, &run.m, &HashMap::new(), true, log);
+            match undone {
+                Ok(rep) if rep.failed.is_empty() => {
+                    let _ = fs::remove_file(&manifest_path);
+                    if let Err(er) = registry::remove(app, &manifest_path.display().to_string()) {
+                        log.line("REGISTRY_FAILED", "installs.json", &er.to_string());
                     }
-                    _ => {
-                        log.line("ROLLBACK_INCOMPLETE", &game_dir.display().to_string(), "manifest kept");
-                        return Err(Error::Apply(format!(
-                            "{} Undoing the changes was not fully possible; use Remove for this game to finish.",
-                            e
-                        )));
-                    }
+                    log.line("ROLLBACK_DONE", &game_dir.display().to_string(), "");
+                    Err(Error::ApplyFailed { reason: e.to_string(), rolled_back: true })
+                }
+                other => {
+                    let why = match other {
+                        Ok(rep) => rep.notes.join("; "),
+                        Err(er) => er.to_string(),
+                    };
+                    let _ = run.m.save(&manifest_path); // best effort, so Remove sees the latest state
+                    log.line("ROLLBACK_INCOMPLETE", &game_dir.display().to_string(), &format!("manifest kept; {}", why));
+                    Err(Error::ApplyFailed {
+                        reason: format!("{} Some changes could not be undone ({}). Use Remove for this game to finish.", e, why),
+                        rolled_back: false,
+                    })
                 }
             }
         }
     }
-    m.status = "complete".into();
-    m.save(&manifest_path)?;
-    registry::add(
-        app,
-        InstallRecord {
-            exe_path: game_dir.join(&plan.exe).display().to_string(),
-            game_dir: game_dir.display().to_string(),
-            manifest_path: manifest_path.display().to_string(),
-            release: plan.release.clone(),
-            proxy_name: plan.proxy_name.clone(),
-            installed_at: m.installed_at.clone(),
-        },
-    )?;
-    log.line("INSTALL_DONE", &game_dir.display().to_string(), &format!("{} steps", m.entries.len()));
-    Ok(m)
 }
 
-fn run_entry(entry: &Entry, game_dir: &Path, staged: &StagedPackage, m: &mut Manifest, log: &Logger) -> Result<()> {
-    match entry {
-        Entry::Backup { path, backup_path, sha256, crc32 } => {
-            let from = paths::join(game_dir, path);
-            let to = paths::join(game_dir, backup_path);
-            if let Some(l) = paths::reparse_ancestor(game_dir, path) {
-                return Err(Error::Apply(format!("{} is below a link ({})", path, l)));
-            }
-            let (now, _, _) = hash_file(&from)?;
-            if &now != sha256 {
-                return Err(Error::Apply(format!("{} changed since the change list was made; start again", path)));
-            }
-            if to.exists() {
-                return Err(Error::Apply(format!("{} already exists", backup_path)));
-            }
-            fs::rename(&from, &to).map_err(|e| Error::io("rename to backup", &from, e))?;
-            log.line("BACKUP", path, &format!("-> {} crc32={} sha256={}", backup_path, crc32, sha256));
+impl<'a> Run<'a> {
+    fn save(&mut self) -> Result<()> {
+        self.faults.saves += 1;
+        if self.faults.fail_save_n == Some(self.faults.saves) {
+            return Err(Error::AccessDenied { path: self.manifest_path.display().to_string() });
         }
-        Entry::Add { path, sha256, source, .. } => {
-            let target = paths::join(game_dir, path);
-            ensure_parents(game_dir, path, m)?;
-            let src = staged.path_of(source);
-            let mut inp = fs::File::open(&src).map_err(|e| Error::io("open staged file", &src, e))?;
-            let mut out = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)
-                .map_err(|e| Error::io("create", &target, e))?;
-            let mut sha = Sha256::new();
-            let mut buf = vec![0u8; 1 << 20];
-            loop {
-                let n = inp.read(&mut buf).map_err(|e| Error::io("read staged file", &src, e))?;
-                if n == 0 {
-                    break;
+        self.m.save(&self.manifest_path)
+    }
+
+    fn run_all(&mut self, plan: &Plan) -> Result<()> {
+        for (i, entry) in plan.entries.iter().enumerate() {
+            if let Some(h) = self.faults.before_step.as_mut() {
+                h(i, entry)?;
+            }
+            self.m.pending = Some(entry.clone());
+            self.save()?; // write-ahead
+            self.run_entry(entry)?;
+            self.m.entries.push(entry.clone());
+            self.m.pending = None;
+            self.save()?;
+        }
+        self.m.status = "complete".into();
+        self.save()
+    }
+
+    fn run_entry(&mut self, entry: &Entry) -> Result<()> {
+        let game_dir = self.game_dir;
+        match entry {
+            Entry::Backup { path, backup_path, sha256, crc32 } => {
+                let from = paths::join(game_dir, path);
+                let to = paths::join(game_dir, backup_path);
+                if let Some(l) = paths::reparse_ancestor(game_dir, path) {
+                    return Err(Error::Apply(format!("{} is below a link ({})", path, l)));
                 }
-                sha.update(&buf[..n]);
-                out.write_all(&buf[..n]).map_err(|e| Error::io("write", &target, e))?;
+                let (now, _, _) = hash_file(&from)?;
+                if &now != sha256 {
+                    return Err(Error::Apply(format!("{} changed since the change list was made; start again", path)));
+                }
+                paths::rename_no_replace(&from, &to).map_err(|e| Error::io("rename to backup", &from, e))?;
+                self.log.line("BACKUP", path, &format!("-> {} crc32={} sha256={}", backup_path, crc32, sha256));
             }
-            drop(out);
-            let got = hex(&sha.finalize());
-            if &got != sha256 {
-                let _ = fs::remove_file(&target);
-                return Err(Error::Apply(format!("staged file for {} does not match its hash", path)));
+            Entry::Add { path, sha256, source, .. } => {
+                let target = paths::join(game_dir, path);
+                self.ensure_parents(path)?;
+                let part = part_path(&target);
+                if fs::symlink_metadata(&part).is_ok() {
+                    let _ = fs::remove_file(&part); // left by an earlier crash
+                }
+                let res = self.copy_to_part(&self.staged.path_of(source), &part, sha256, path);
+                let res = res.and_then(|_| paths::rename_no_replace(&part, &target).map_err(|e| Error::io("put in place", &target, e)));
+                if let Err(e) = res {
+                    let _ = fs::remove_file(&part);
+                    return Err(e);
+                }
+                self.log.line("ADD", path, &format!("sha256={}", sha256));
             }
-            log.line("ADD", path, &format!("sha256={}", sha256));
+            Entry::IniSet { path, section, key, value, before_sha256, after_sha256 } => {
+                let target = paths::join(game_dir, path);
+                let data = fs::read(&target).map_err(|e| Error::io("read ini", &target, e))?;
+                if &sha256_bytes(&data) != before_sha256 {
+                    return Err(Error::Apply(format!("{} is not what the change list expected", path)));
+                }
+                let new = ini::set_value(&data, section, key, value)?;
+                if &sha256_bytes(&new) != after_sha256 {
+                    return Err(Error::Apply(format!("ini edit of {} gave an unexpected result", path)));
+                }
+                write_atomic(&target, &new)?;
+                self.log.line("INI_SET", path, &format!("[{}] {}={} sha256={}", section, key, value, after_sha256));
+            }
         }
-        Entry::IniSet { path, section, key, value, before_sha256, after_sha256 } => {
-            let target = paths::join(game_dir, path);
-            let data = fs::read(&target).map_err(|e| Error::io("read ini", &target, e))?;
-            if &sha256_bytes(&data) != before_sha256 {
-                return Err(Error::Apply(format!("{} is not what the change list expected", path)));
-            }
-            let new = ini::set_value(&data, section, key, value)?;
-            if &sha256_bytes(&new) != after_sha256 {
-                return Err(Error::Apply(format!("ini edit of {} gave an unexpected result", path)));
-            }
-            write_atomic(&target, &new)?;
-            log.line("INI_SET", path, &format!("[{}] {}={} sha256={}", section, key, value, after_sha256));
-        }
+        Ok(())
     }
-    Ok(())
+
+    fn copy_to_part(&self, src: &Path, part: &Path, want: &str, rel: &str) -> Result<()> {
+        let mut inp = fs::File::open(src).map_err(|e| Error::io("open staged file", src, e))?;
+        let mut out = fs::OpenOptions::new().write(true).create_new(true).open(part).map_err(|e| Error::io("create", part, e))?;
+        let mut sha = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut total = 0u64;
+        loop {
+            let n = inp.read(&mut buf).map_err(|e| Error::io("read staged file", src, e))?;
+            if n == 0 {
+                break;
+            }
+            sha.update(&buf[..n]);
+            if let Some(limit) = self.faults.fail_write_at {
+                if total + n as u64 > limit {
+                    let keep = (limit - total.min(limit)) as usize;
+                    let _ = out.write_all(&buf[..keep]);
+                    return Err(Error::Io { context: format!("write {}", rel), source: std::io::Error::new(std::io::ErrorKind::Other, "injected write failure") });
+                }
+            }
+            out.write_all(&buf[..n]).map_err(|e| Error::io("write", part, e))?;
+            total += n as u64;
+        }
+        out.sync_all().map_err(|e| Error::io("flush", part, e))?;
+        if hex(&sha.finalize()) != want {
+            return Err(Error::Apply(format!("staged file for {} does not match its hash", rel)));
+        }
+        Ok(())
+    }
+
+    /// Create missing folders on the way to `rel` one by one. Each is written into the manifest first, so a
+    /// crash right after the create still knows the folder is ours.
+    fn ensure_parents(&mut self, rel: &str) -> Result<()> {
+        let parts: Vec<&str> = rel.split('/').collect();
+        let mut acc = String::new();
+        let mut cur = self.game_dir.to_path_buf();
+        for part in &parts[..parts.len() - 1] {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(part);
+            cur.push(part);
+            match fs::symlink_metadata(&cur) {
+                Ok(md) if paths::is_reparse(&md) => {
+                    return Err(Error::Apply(format!("{} is a junction or link; refusing to write through it", acc)))
+                }
+                Ok(md) if md.is_dir() => {}
+                Ok(_) => return Err(Error::Apply(format!("{} is a file, not a folder", acc))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    self.m.created_dirs.push(acc.clone());
+                    self.save()?;
+                    fs::create_dir(&cur).map_err(|e| Error::io("create folder", &cur, e))?;
+                }
+                Err(e) => return Err(Error::io("look at", &cur, e)),
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Create missing folders on the way to `rel` one by one, recording each as ours.
-fn ensure_parents(game_dir: &Path, rel: &str, m: &mut Manifest) -> Result<()> {
-    let parts: Vec<&str> = rel.split('/').collect();
-    let mut acc = String::new();
-    let mut cur = game_dir.to_path_buf();
-    for part in &parts[..parts.len() - 1] {
-        if !acc.is_empty() {
-            acc.push('/');
-        }
-        acc.push_str(part);
-        cur.push(part);
-        match fs::symlink_metadata(&cur) {
-            Ok(md) if paths::is_reparse(&md) => {
-                return Err(Error::Apply(format!("{} is a junction or link; refusing to write through it", acc)))
-            }
-            Ok(md) if md.is_dir() => {}
-            Ok(_) => return Err(Error::Apply(format!("{} is a file, not a folder", acc))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&cur).map_err(|e| Error::io("create folder", &cur, e))?;
-                m.created_dirs.push(acc.clone());
-            }
-            Err(e) => return Err(Error::io("look at", &cur, e)),
-        }
-    }
-    Ok(())
+/// `<file>.f5part`: where a file is written before it is renamed into place.
+pub(crate) fn part_path(target: &Path) -> PathBuf {
+    let mut n = target.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    n.push(".f5part");
+    target.with_file_name(n)
 }

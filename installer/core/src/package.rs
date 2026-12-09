@@ -108,6 +108,14 @@ impl Package {
         if staging_dir.exists() {
             return Err(Error::Plan(format!("staging folder {} already exists", staging_dir.display())));
         }
+        let r = self.stage_inner(staging_dir, want);
+        if r.is_err() {
+            let _ = fs::remove_dir_all(staging_dir); // never leave a half-unpacked release behind
+        }
+        r
+    }
+
+    fn stage_inner(&self, staging_dir: &Path, want: impl Fn(&str) -> bool) -> Result<StagedPackage> {
         fs::create_dir_all(staging_dir).map_err(|e| Error::io("create staging folder", staging_dir, e))?;
         let f = fs::File::open(&self.zip_path).map_err(|e| Error::io("open release zip", &self.zip_path, e))?;
         let mut zip = zip::ZipArchive::new(f).map_err(|e| Error::Zip(e.to_string()))?;

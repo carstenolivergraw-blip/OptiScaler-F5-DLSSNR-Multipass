@@ -8,7 +8,8 @@
 //! | `OptiScaler.ini`                           | `OptiScaler.ini`          | settings |
 //! | `OptiScaler/**` (dlls, plugins, streamline, LUTs, nr_kernels, ...) | same path | runtime files OptiScaler looks for here |
 //! | `nvngx.dll_dlssnr.dll`                     | same                      | Neural Rendering forwarder, loaded by name |
-//! | everything else (`docs/`, `Licenses/`, `*.md`, `LICENSE`, `setup_windows.bat`, `setup_linux.sh`, `get_*.ps1`, `SHA256SUMS.txt`, `redist/`, the "EXTRACT ALL FILES" marker) | not installed | documentation, the old scripts this app replaces, and manifests only those scripts read |
+//! | `Licenses/**`, `LICENSE`                   | `OptiScaler/Licenses/**`  | legal notices travel with the files; kept inside our own folder so they cannot mix with a game's own Licenses folder |
+//! | everything else (`docs/`, `*.md`, `setup_windows.bat`, `setup_linux.sh`, `get_*.ps1`, `SHA256SUMS.txt`, `redist/`, the "EXTRACT ALL FILES" marker) | not installed | documentation, the old scripts this app replaces, and manifests only those scripts read |
 //!
 //! Folder entries are never installed (a folder appears when a file needs it, and we record that).
 use crate::error::{Error, Result};
@@ -24,6 +25,8 @@ pub const PROXY_NAMES: [&str; 8] = [
     "winhttp.dll",
     "OptiScaler.asi",
 ];
+// TODO(Story 2): OptiScaler.asi is only usable when the game has an ASI loader, and a game that already has a manual
+// OptiScaler install should be detected; both come from the scanner. Story 1 lets the player pick any name.
 pub const DEFAULT_PROXY: &str = "dxgi.dll";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,17 +57,33 @@ pub fn map_entry(zip_path: &str, proxy: &str) -> Mapped {
         return Mapped::Install(zip_path.to_string());
     }
     let lower = zip_path.to_ascii_lowercase();
-    if lower.starts_with("docs/") || lower.starts_with("licenses/") {
-        Mapped::Skip("documentation and licence texts")
+    if lower.starts_with("licenses/") && lower.len() > 9 {
+        return Mapped::Install(format!("OptiScaler/Licenses/{}", &zip_path[9..]));
+    }
+    if zip_path == "LICENSE" {
+        return Mapped::Install("OptiScaler/Licenses/LICENSE".to_string());
+    }
+    if lower.starts_with("docs/") {
+        Mapped::Skip("documentation")
     } else if lower.starts_with("redist/") {
         Mapped::Skip("manifests used only by the old get_*.ps1 scripts")
-    } else if lower.ends_with(".md") || lower == "license" || lower == "sha256sums.txt" {
+    } else if lower.ends_with(".md") || lower == "sha256sums.txt" {
         Mapped::Skip("documentation")
     } else if lower.ends_with(".bat") || lower.ends_with(".sh") || lower.ends_with(".ps1") {
         Mapped::Skip("old setup scripts, replaced by this app")
     } else {
         Mapped::Skip("not part of the game install")
     }
+}
+
+/// True if `path` is somewhere `map_entry` could have put a file (used to distrust manifests).
+pub fn is_install_path(path: &str, proxy: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    PROXY_NAMES.iter().any(|n| n.eq_ignore_ascii_case(proxy))
+        && (p == proxy.to_ascii_lowercase()
+            || p == "optiscaler.ini"
+            || p == "nvngx.dll_dlssnr.dll"
+            || p.starts_with("optiscaler/"))
 }
 
 #[cfg(test)]
@@ -76,7 +95,9 @@ mod tests {
         assert_eq!(map_entry("OptiScaler.ini", "x"), Mapped::Install("OptiScaler.ini".into()));
         assert_eq!(map_entry("OptiScaler/plugins/f5low.dll", "x"), Mapped::Install("OptiScaler/plugins/f5low.dll".into()));
         assert_eq!(map_entry("nvngx.dll_dlssnr.dll", "x"), Mapped::Install("nvngx.dll_dlssnr.dll".into()));
-        for s in ["docs/a.md", "Licenses/x.txt", "README.md", "setup_windows.bat", "redist/fsr4/manifest.json", "LICENSE", "SHA256SUMS.txt", "!! EXTRACT ALL FILES TO GAME FOLDER !!"] {
+        assert_eq!(map_entry("Licenses/x.txt", "x"), Mapped::Install("OptiScaler/Licenses/x.txt".into()));
+        assert_eq!(map_entry("LICENSE", "x"), Mapped::Install("OptiScaler/Licenses/LICENSE".into()));
+        for s in ["docs/a.md", "README.md", "setup_windows.bat", "redist/fsr4/manifest.json", "SHA256SUMS.txt", "!! EXTRACT ALL FILES TO GAME FOLDER !!"] {
             assert!(matches!(map_entry(s, "dxgi.dll"), Mapped::Skip(_)), "{}", s);
         }
     }

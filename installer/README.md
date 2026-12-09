@@ -38,13 +38,18 @@ after. Use a fixture folder, never a real game.
   - `mapping` is the one table that says which zip file goes where (documented at the top of the file).
   - `plan` builds the ordered change list: `Backup` (existing file renamed to `<name>.f5bak_<CRC32>`), `Add`,
     `IniSet`; each entry carries the hash it expects.
-  - `apply` runs it, writes `OptiScaler-F5.install.json` beside the exe after every step (a crash leaves a manifest
-    Remove can use), rolls back on the first failure.
+  - `apply` runs it. The manifest `OptiScaler-F5.install.json` is created first (it doubles as a lock against a second
+    instance) and each step is saved as `pending` before it runs (write-ahead), folders are recorded before they are
+    created, files are written to `<name>.f5part` and renamed into place when complete. A crash anywhere leaves a
+    manifest Remove can use. Any failure, including a manifest save failure, rolls back; the app's `installs.json`
+    gets a record before the first step, and a registry problem never fails an install.
   - `remove` undoes it from the manifest: deletes only listed files whose hash still matches (a changed file needs an
-    explicit keep / delete choice), puts backups back, removes folders it created if empty, never follows or deletes
-    junctions and links.
+    explicit keep / delete choice; a kept file whose backup must return is renamed `<name>.f5kept`; a changed
+    OptiScaler.ini is always kept as `OptiScaler.ini.f5kept` and the earlier ini comes back), puts backups back,
+    removes folders it created if empty, never follows or deletes junctions and links, refuses while the game runs.
+    Manifests are not trusted: only paths the install mapping can produce are accepted.
   - `ini` edits OptiScaler.ini as bytes (CRLF kept, only the value text changes).
-  - `registry` is `%LOCALAPPDATA%/OptiScaler-F5/installs.json`, `log` writes `%LOCALAPPDATA%/OptiScaler-F5/logs/<date>.log`
-    (UTC times). Set `F5SETUP_DATA_DIR` to use another folder (tests and tools do).
+  - `registry` is `%LOCALAPPDATA%/OptiScaler-F5/installs.json`, `log` writes `%LOCALAPPDATA%/OptiScaler-F5/logs/<date>_<time>.log`
+    (one file per app session, UTC times). Set `F5SETUP_DATA_DIR` to use another folder (tests and tools do).
 - `src-tauri/` the Tauri shell: wires commands to the core.
 - `src/` the web UI (plain TypeScript). It only calls the commands.

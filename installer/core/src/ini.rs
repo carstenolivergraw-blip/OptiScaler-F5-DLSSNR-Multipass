@@ -27,6 +27,20 @@ fn lines(b: &[u8]) -> Vec<Line> {
     v
 }
 
+/// `[Name]` optionally followed by a ; or # comment.
+fn header_name(t: &[u8]) -> Option<&[u8]> {
+    if !t.starts_with(b"[") {
+        return None;
+    }
+    let close = t.iter().position(|&c| c == b']')?;
+    let rest = trim(&t[close + 1..]);
+    if rest.is_empty() || rest.starts_with(b";") || rest.starts_with(b"#") {
+        Some(&t[1..close])
+    } else {
+        None
+    }
+}
+
 fn trim(s: &[u8]) -> &[u8] {
     let a = s.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(s.len());
     let z = s.iter().rposition(|c| !c.is_ascii_whitespace()).map(|p| p + 1).unwrap_or(a);
@@ -51,9 +65,11 @@ pub fn set_value(data: &[u8], section: &str, key: &str, value: &str) -> Result<V
     let mut sec_last_content: Option<usize> = None; // index of last non-blank line in the target section
     let mut sec_found = false;
     for (i, l) in ls.iter().enumerate() {
-        let t = trim(&data[l.start..l.content_end]);
-        if t.starts_with(b"[") && t.ends_with(b"]") {
-            in_section = t[1..t.len() - 1].eq_ignore_ascii_case(section.as_bytes());
+        // A UTF-8 byte order mark in front of the first line does not count as part of it.
+        let ls_start = if i == 0 && data.starts_with(b"\xEF\xBB\xBF") { l.start + 3 } else { l.start };
+        let t = trim(&data[ls_start..l.content_end]);
+        if let Some(name) = header_name(t) {
+            in_section = name.eq_ignore_ascii_case(section.as_bytes());
             if in_section {
                 sec_found = true;
                 sec_last_content = Some(i);
@@ -72,8 +88,13 @@ pub fn set_value(data: &[u8], section: &str, key: &str, value: &str) -> Result<V
         if let Some(eq) = data[l.start..l.content_end].iter().position(|&c| c == b'=') {
             let k = trim(&data[l.start..l.start + eq]);
             if k.eq_ignore_ascii_case(key.as_bytes()) {
+                // Keep the spacing after '=' ("Key = old" becomes "Key = new").
+                let mut vs = l.start + eq + 1;
+                while vs < l.content_end && (data[vs] == b' ' || data[vs] == b'\t') {
+                    vs += 1;
+                }
                 let mut out = Vec::with_capacity(data.len() + value.len());
-                out.extend_from_slice(&data[..l.start + eq + 1]);
+                out.extend_from_slice(&data[..vs]);
                 out.extend_from_slice(value.as_bytes());
                 out.extend_from_slice(&data[l.content_end..]);
                 return Ok(out);
@@ -125,9 +146,18 @@ mod tests {
     }
 
     #[test]
-    fn keeps_spacing_before_equals_and_case() {
+    fn keeps_spacing_around_equals_and_case() {
         let o = set_value(SRC, "upscalers", "dx11upscaler", "xess").unwrap();
-        assert!(o.windows(24).any(|w| w == b"Dx11Upscaler =xess\r\n\r\n[M".as_slice()) || String::from_utf8_lossy(&o).contains("Dx11Upscaler =xess\r\n"));
+        assert!(String::from_utf8_lossy(&o).contains("Dx11Upscaler = xess\r\n"));
+    }
+
+    #[test]
+    fn header_with_comment_and_bom_is_recognised() {
+        let src = b"\xEF\xBB\xBF[A]\r\nK=1\r\n[B] ; note\r\nK=2\r\n";
+        let o = set_value(src, "A", "K", "9").unwrap();
+        assert_eq!(&o[..], &b"\xEF\xBB\xBF[A]\r\nK=9\r\n[B] ; note\r\nK=2\r\n"[..]);
+        let o = set_value(src, "B", "K", "9").unwrap();
+        assert_eq!(&o[..], &b"\xEF\xBB\xBF[A]\r\nK=1\r\n[B] ; note\r\nK=9\r\n"[..], "must not add a second [B]");
     }
 
     #[test]

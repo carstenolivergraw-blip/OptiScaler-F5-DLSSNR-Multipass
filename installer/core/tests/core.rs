@@ -21,6 +21,8 @@ fn release_zip(path: &Path) {
         ("OptiScaler/plugins/f5low.dll", b"f5low".to_vec()),
         ("OptiScaler/LUTs/identity.cube", b"lut".to_vec()),
         ("nvngx.dll_dlssnr.dll", b"fwd".to_vec()),
+        ("Licenses/third_party.txt", b"licence text".to_vec()),
+        ("LICENSE", b"GPL".to_vec()),
         ("README.md", b"readme".to_vec()),
         ("docs/guide.md", b"doc".to_vec()),
         ("setup_windows.bat", b"@echo off".to_vec()),
@@ -158,7 +160,7 @@ fn plan_lists_backups_adds_and_ini_with_expected_hashes() {
     let st = stage(&fx, "dxgi.dll");
     let plan = Plan::build(&fx.exe, &st, "dxgi.dll", &settings(), "r").unwrap();
     let kinds: Vec<_> = plan.entries.iter().map(|e| match e { Entry::Backup { .. } => 'B', Entry::Add { .. } => 'A', Entry::IniSet { .. } => 'I' }).collect();
-    assert_eq!(kinds.iter().collect::<String>(), "BBAAAAAAII"); // dxgi.dll + ini backed up, 6 adds, 2 ini keys
+    assert_eq!(kinds.iter().collect::<String>(), "BBAAAAAAAAII"); // dxgi.dll + ini backed up, 8 adds, 2 ini keys
     // the proxy is the zip's OptiScaler.dll under the chosen name
     assert!(plan.entries.iter().any(|e| matches!(e, Entry::Add { path, source, .. } if path == "dxgi.dll" && source == "OptiScaler.dll")));
     // backup name = old name + CRC32 of the old file (8 upper-case hex)
@@ -264,6 +266,7 @@ fn changed_file_is_not_deleted_without_a_decision() {
     assert_eq!(fs::read(fx.game.join("OptiScaler/plugins/f5low.dll")).unwrap(), b"someone else's build");
     assert!(!fx.game.join("OptiScaler/amd_fidelityfx_loader_dx12.dll").exists());
     assert!(fx.game.join("OptiScaler/plugins").is_dir(), "folder with a kept file stays");
+    assert!(rep.notes.iter().any(|n| n.contains("left in place")));
     assert!(!mp.exists());
 }
 
@@ -291,8 +294,10 @@ fn modified_ini_counts_as_changed() {
     let mut b = fs::read(&p).unwrap();
     b.extend_from_slice(b"X=1\r\n");
     fs::write(&p, b).unwrap();
-    let prev = remove_preview(&fx.game.join(MANIFEST_NAME)).unwrap();
-    assert_eq!(prev.needs_decision, vec!["OptiScaler.ini".to_string()]);
+    let mp = fx.game.join(MANIFEST_NAME);
+    let prev = remove_preview(&mp).unwrap();
+    assert!(prev.needs_decision.is_empty(), "the ini never asks");
+    assert!(prev.files.iter().any(|f| f.path == "OptiScaler.ini" && f.state == remove::FileState::Modified));
 }
 
 // ---------- junctions ----------
@@ -350,11 +355,13 @@ fn failure_in_the_middle_rolls_everything_back() {
     let n = plan.entries.len();
     for fail_at in [1usize, 4, n - 1] {
         let log = Logger::null();
-        let mut hook = |i: usize, _e: &Entry| -> Result<()> {
+        let mut f = apply::Faults::default();
+        f.before_step = Some(Box::new(move |i: usize, _e: &Entry| -> Result<()> {
             if i == fail_at { Err(Error::Apply("injected failure".into())) } else { Ok(()) }
-        };
-        let err = apply::apply_with_hook(&plan, &st, &fx.app, &log, &mut hook).unwrap_err();
-        assert!(err.to_string().contains("injected"));
+        }));
+        let err = apply::apply_with(&plan, &st, &fx.app, &log, &mut f).unwrap_err();
+        assert!(err.to_string().contains("injected"), "{}", err);
+        assert_eq!(err.code(), "rolled_back");
         assert_eq!(snapshot(&fx.game).unwrap(), before, "fail_at={}", fail_at);
         assert!(registry::list(&fx.app).unwrap().is_empty());
     }
@@ -414,4 +421,489 @@ fn partial_manifest_from_a_crash_can_be_removed() {
     registry::remove(&fx.app, &mp.display().to_string()).unwrap();
     remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
     assert_eq!(snapshot(&fx.game).unwrap(), before);
+}
+
+// =====================================================================================================
+// Review fixes
+// =====================================================================================================
+
+fn plan_for(fx: &Fx, ini: &[IniSetting]) -> (Plan, StagedPackage) {
+    let st = stage(fx, "dxgi.dll");
+    let plan = Plan::build(&fx.exe, &st, "dxgi.dll", ini, "r").unwrap();
+    (plan, st)
+}
+
+fn rewrite_manifest(path: &Path, f: impl FnOnce(&mut serde_json::Value)) {
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    f(&mut v);
+    fs::write(path, serde_json::to_vec(&v).unwrap()).unwrap();
+}
+
+// ---- B1: a manifest save failure rolls back like any step failure; folders are recorded before they are made
+
+#[test]
+fn b1_manifest_save_failure_at_every_point_rolls_back() {
+    let fx = fixture();
+    let before = snapshot(&fx.game).unwrap();
+    let (plan, st) = plan_for(&fx, &settings());
+    let mut n = 1;
+    loop {
+        let mut f = apply::Faults::default();
+        f.fail_save_n = Some(n);
+        match apply::apply_with(&plan, &st, &fx.app, &Logger::null(), &mut f) {
+            Err(e) => {
+                assert_eq!(e.code(), "rolled_back", "save #{}: {}", n, e);
+                assert_eq!(snapshot(&fx.game).unwrap(), before, "save #{} left changes", n);
+                assert!(registry::list(&fx.app).unwrap().is_empty(), "save #{}", n);
+            }
+            Ok(_) => {
+                // fewer saves than n: the install went through; undo it and stop
+                remove(&fx.game.join(MANIFEST_NAME), &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+                assert_eq!(snapshot(&fx.game).unwrap(), before);
+                break;
+            }
+        }
+        n += 1;
+        assert!(n < 200);
+    }
+    assert!(n > 20, "expected many save points, got {}", n);
+    // and a fresh install is possible afterwards
+    let (plan, st) = plan_for(&fx, &[]);
+    apply(&plan, &st, &fx.app, &Logger::null()).unwrap();
+}
+
+// ---- B2: unfinished installs are listed and removable; a broken installs.json never fails an install
+
+#[test]
+fn b2_record_exists_from_the_first_step_and_unfinished_install_can_be_removed_from_it() {
+    let fx = fixture();
+    let before = snapshot(&fx.game).unwrap();
+    let (plan, st) = plan_for(&fx, &settings());
+    // simulate a crash after 5 steps: apply a cut plan, then reopen the manifest as "applying"
+    let mut cut = plan.clone();
+    cut.entries.truncate(5);
+    let app = fx.app.clone();
+    let mut f = apply::Faults::default();
+    f.before_step = Some(Box::new(move |i, _| {
+        if i == 2 {
+            let l = registry::list(&app).unwrap();
+            assert_eq!(l.len(), 1, "record must exist before the steps run");
+            assert_eq!(l[0].status, "applying");
+        }
+        Ok(())
+    }));
+    let mut m = apply::apply_with(&cut, &st, &fx.app, &Logger::null(), &mut f).unwrap();
+    m.status = "applying".into();
+    m.save(&fx.game.join(MANIFEST_NAME)).unwrap();
+    // pretend the final registry update never happened
+    let mut rec = registry::list(&fx.app).unwrap().remove(0);
+    rec.status = "applying".into();
+    registry::add(&fx.app, rec.clone()).unwrap();
+
+    // a new plan is refused with the typed error that names the manifest ...
+    let st2 = stage(&fx, "dxgi.dll");
+    match Plan::build(&fx.exe, &st2, "dxgi.dll", &[], "r") {
+        Err(Error::AlreadyInstalled { manifest_path }) => assert!(manifest_path.ends_with(MANIFEST_NAME)),
+        other => panic!("{:?}", other.err()),
+    }
+    // ... and Remove works from the registry record
+    let prev = remove_preview(Path::new(&rec.manifest_path)).unwrap();
+    assert!(prev.unfinished);
+    remove(Path::new(&rec.manifest_path), &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert_eq!(snapshot(&fx.game).unwrap(), before);
+    assert!(registry::list(&fx.app).unwrap().is_empty());
+}
+
+#[test]
+fn b2_broken_installs_json_never_fails_apply_or_list() {
+    let fx = fixture();
+    fs::create_dir_all(&fx.app.root).unwrap();
+    fs::write(fx.app.installs_json(), b"{not json").unwrap();
+    let (plan, st) = plan_for(&fx, &[]);
+    let m = apply(&plan, &st, &fx.app, &Logger::null()).expect("apply must succeed");
+    assert_eq!(m.status, "complete");
+    let l = registry::list(&fx.app).unwrap();
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].status, "complete");
+    let bad = fs::read_dir(&fx.app.root).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("installs.json.bad_"));
+    assert!(bad, "the broken file is kept aside");
+}
+
+#[test]
+fn b2_registry_that_cannot_be_written_does_not_fail_apply() {
+    let fx = fixture();
+    // a folder where installs.json should be: reading and writing it both fail
+    fs::create_dir_all(fx.app.installs_json()).unwrap();
+    let (plan, st) = plan_for(&fx, &[]);
+    assert!(apply(&plan, &st, &fx.app, &Logger::null()).is_ok());
+}
+
+#[test]
+fn typed_error_codes() {
+    let fx = fixture();
+    let (plan, st) = plan_for(&fx, &[]);
+    let mut f = apply::Faults::default();
+    f.before_step = Some(Box::new(|i, _| if i == 3 { Err(Error::Apply("x".into())) } else { Ok(()) }));
+    assert_eq!(apply::apply_with(&plan, &st, &fx.app, &Logger::null(), &mut f).unwrap_err().code(), "rolled_back");
+    assert_eq!(Error::NeedsDecision(vec![]).code(), "needs_decision");
+}
+
+// ---- B3: partial files, and a rollback that cannot finish says so
+
+#[test]
+fn b3_write_failure_mid_file_leaves_no_partial_file_and_restores_the_proxy() {
+    let fx = fixture();
+    let before = snapshot(&fx.game).unwrap();
+    let (plan, st) = plan_for(&fx, &[]);
+    let mut f = apply::Faults::default();
+    f.fail_write_at = Some(10); // the 17-byte dxgi.dll and the ini fail half way
+    let err = apply::apply_with(&plan, &st, &fx.app, &Logger::null(), &mut f).unwrap_err();
+    assert_eq!(err.code(), "rolled_back");
+    assert_eq!(snapshot(&fx.game).unwrap(), before, "no .f5part, no truncated dxgi.dll, old dxgi.dll back");
+    assert_eq!(fs::read(fx.game.join("dxgi.dll")).unwrap(), b"old dxgi from another tool");
+}
+
+#[test]
+fn b3_rollback_that_cannot_put_a_backup_back_is_reported_and_keeps_the_record() {
+    let fx = fixture();
+    let (plan, st) = plan_for(&fx, &[]);
+    let game = fx.game.clone();
+    let mut f = apply::Faults::default();
+    // At the third step (after both backups) someone drops a file where the ini was, then a step fails.
+    f.before_step = Some(Box::new(move |i, _| {
+        if i == 2 {
+            fs::write(game.join("OptiScaler.ini"), b"appeared meanwhile").unwrap();
+            return Err(Error::Apply("injected".into()));
+        }
+        Ok(())
+    }));
+    let err = apply::apply_with(&plan, &st, &fx.app, &Logger::null(), &mut f).unwrap_err();
+    assert_eq!(err.code(), "rollback_incomplete", "{}", err);
+    assert!(fx.game.join(MANIFEST_NAME).is_file(), "manifest stays so Remove can finish");
+    assert_eq!(registry::list(&fx.app).unwrap().len(), 1);
+}
+
+// ---- S1: write-ahead; Remove handles the step that was in flight
+
+fn crash_fixture(fx: &Fx, steps_done: usize) -> (Plan, StagedPackage, PathBuf) {
+    let (plan, st) = plan_for(fx, &settings());
+    let mut cut = plan.clone();
+    cut.entries.truncate(steps_done);
+    let mut m = apply(&cut, &st, &fx.app, &Logger::null()).unwrap();
+    m.status = "applying".into();
+    m.pending = Some(plan.entries[steps_done].clone());
+    let mp = fx.game.join(MANIFEST_NAME);
+    m.save(&mp).unwrap();
+    (plan, st, mp)
+}
+
+#[test]
+fn s1_pending_add_with_part_file_and_with_landed_file_is_cleaned() {
+    for landed in [false, true] {
+        let fx = fixture();
+        let before = snapshot(&fx.game).unwrap();
+        let (plan, st, mp) = crash_fixture(&fx, 2); // both backups done, the first Add is in flight
+        let Entry::Add { path, source, .. } = &plan.entries[2] else { panic!() };
+        if landed {
+            fs::copy(st.path_of(source), fx.game.join(path)).unwrap();
+        } else {
+            fs::write(fx.game.join(format!("{}.f5part", path)), b"half a file").unwrap();
+        }
+        remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+        assert_eq!(snapshot(&fx.game).unwrap(), before, "landed={}", landed);
+    }
+}
+
+#[test]
+fn s1_pending_add_with_foreign_file_at_the_target_is_not_deleted() {
+    let fx = fixture();
+    let (plan, _st, mp) = crash_fixture(&fx, 2);
+    let Entry::Add { path, .. } = &plan.entries[2] else { panic!() };
+    fs::write(fx.game.join(path), b"not what we were writing").unwrap();
+    let rep = remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert_eq!(fs::read(fx.game.join(path)).unwrap(), b"not what we were writing");
+    assert!(rep.notes.iter().any(|n| n.contains("left alone")));
+}
+
+#[test]
+fn s1_pending_backup_whose_rename_landed_is_put_back() {
+    let fx = fixture();
+    let before = snapshot(&fx.game).unwrap();
+    let (plan, _st, mp) = crash_fixture(&fx, 0);
+    let Entry::Backup { path, backup_path, .. } = &plan.entries[0] else { panic!() };
+    fs::rename(fx.game.join(path), fx.game.join(backup_path)).unwrap();
+    remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert_eq!(snapshot(&fx.game).unwrap(), before);
+}
+
+#[test]
+fn s1_pending_backup_whose_rename_never_happened_is_a_quiet_no_op() {
+    let fx = fixture();
+    let before = snapshot(&fx.game).unwrap();
+    let (_plan, _st, mp) = crash_fixture(&fx, 0);
+    let rep = remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(rep.failed.is_empty() && rep.notes.is_empty(), "{:?}", rep);
+    assert_eq!(snapshot(&fx.game).unwrap(), before);
+}
+
+#[test]
+fn s1_pending_ini_edit_that_landed_is_not_reported_as_changed() {
+    let fx = fixture();
+    let before = snapshot(&fx.game).unwrap();
+    let (plan, _st, mp) = crash_fixture(&fx, 10); // 2 backups + 8 adds done, first ini edit in flight
+    let Entry::IniSet { section, key, value, .. } = &plan.entries[10] else { panic!() };
+    let p = fx.game.join("OptiScaler.ini");
+    let edited = ini::set_value(&fs::read(&p).unwrap(), section, key, value).unwrap();
+    fs::write(&p, edited).unwrap();
+    assert!(remove_preview(&mp).unwrap().needs_decision.is_empty());
+    let rep = remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(rep.kept.is_empty(), "{:?}", rep);
+    assert_eq!(snapshot(&fx.game).unwrap(), before);
+}
+
+// ---- S2 / S3: the manifest is not trusted
+
+#[test]
+fn s2_forged_manifest_cannot_name_files_outside_what_we_install() {
+    let fx = fixture();
+    install(&fx, &Logger::null());
+    let mp = fx.game.join(MANIFEST_NAME);
+    let good = fs::read(&mp).unwrap();
+    let h = hashing::sha256_file(&fx.exe).unwrap();
+    let forged: Vec<serde_json::Value> = vec![
+        serde_json::json!({"kind":"add","path":"Game.exe","sha256":h,"size":3,"source":"OptiScaler.dll"}),
+        serde_json::json!({"kind":"add","path":"data/pak.bin","sha256":h,"size":3,"source":"x"}),
+        serde_json::json!({"kind":"add","path":MANIFEST_NAME,"sha256":h,"size":3,"source":"x"}),
+        serde_json::json!({"kind":"ini_set","path":"data/pak.bin","section":"a","key":"b","value":"c","before_sha256":h,"after_sha256":h}),
+        serde_json::json!({"kind":"backup","path":"dxgi.dll","backup_path":"data/pak.bin","crc32":"00000000","sha256":h}),
+        serde_json::json!({"kind":"backup","path":"data/pak.bin","backup_path":"data/pak.bin.f5bak_00000000","crc32":"00000000","sha256":h}),
+    ];
+    for e in forged {
+        fs::write(&mp, &good).unwrap();
+        rewrite_manifest(&mp, |v| v["entries"].as_array_mut().unwrap().push(e.clone()));
+        assert!(matches!(remove_preview(&mp), Err(Error::BadPath { .. })), "{}", e);
+        assert!(remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).is_err());
+        assert!(fx.exe.exists() && fx.game.join("data/pak.bin").exists());
+    }
+    fs::write(&mp, &good).unwrap();
+    rewrite_manifest(&mp, |v| v["created_dirs"].as_array_mut().unwrap().push("data".into()));
+    assert!(matches!(remove_preview(&mp), Err(Error::BadPath { .. })));
+}
+
+#[test]
+fn s3_only_the_manifest_file_name_is_accepted() {
+    let fx = fixture();
+    install(&fx, &Logger::null());
+    let other = fx.game.join("data").join("any.json");
+    fs::copy(fx.game.join(MANIFEST_NAME), &other).unwrap();
+    assert!(remove_preview(&other).is_err());
+    assert!(remove(&other, &fx.app, &Logger::null(), &HashMap::new()).is_err());
+    assert!(Manifest::load(&other).is_err());
+}
+
+// ---- S4: staging
+
+#[test]
+fn s4_failed_staging_leaves_no_folder_and_never_deletes_a_foreign_one() {
+    let fx = fixture();
+    // corrupt the stored bytes of one file so its CRC check fails while unpacking
+    let bad = fx.zip.with_file_name("corrupt.zip");
+    let mut z = zip::ZipWriter::new(fs::File::create(&bad).unwrap());
+    let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    z.start_file("OptiScaler.dll", o).unwrap();
+    z.write_all(b"MZ-new-optiscaler").unwrap();
+    z.finish().unwrap();
+    let mut b = fs::read(&bad).unwrap();
+    let pos = b.windows(17).position(|w| w == b"MZ-new-optiscaler").unwrap();
+    b[pos] ^= 0xFF;
+    fs::write(&bad, &b).unwrap();
+    let pkg = Package::open(&bad).unwrap();
+    let dir = fx.staging.with_extension("bad");
+    assert!(pkg.stage(&dir, |_| true).is_err());
+    assert!(!dir.exists(), "half-unpacked staging folder must be removed");
+    // an existing folder is refused and left alone
+    let keep = fx.staging.with_extension("keep");
+    fs::create_dir_all(&keep).unwrap();
+    fs::write(keep.join("x"), b"x").unwrap();
+    assert!(Package::open(&fx.zip).unwrap().stage(&keep, |_| true).is_err());
+    assert!(keep.join("x").exists());
+}
+
+#[test]
+fn s4_staging_root_can_be_emptied() {
+    let fx = fixture();
+    fs::create_dir_all(fx.app.staging().join("s1")).unwrap();
+    fs::write(fx.app.staging().join("s1").join("f"), b"x").unwrap();
+    fx.app.clear_staging();
+    assert!(!fx.app.staging().join("s1").exists());
+}
+
+// ---- S5: Remove keeps the player's work
+
+#[test]
+fn s5_saved_ini_is_kept_as_f5kept_and_the_earlier_ini_comes_back() {
+    let fx = fixture();
+    let before = snapshot(&fx.game).unwrap();
+    install(&fx, &Logger::null());
+    let p = fx.game.join("OptiScaler.ini");
+    fs::write(&p, b"[Menu]\r\nScale=1.7\r\n").unwrap(); // the player saved settings from the menu
+    let rep = remove(&fx.game.join(MANIFEST_NAME), &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(rep.failed.is_empty(), "{:?}", rep);
+    assert_eq!(fs::read(fx.game.join("OptiScaler.ini.f5kept")).unwrap(), b"[Menu]\r\nScale=1.7\r\n");
+    assert_eq!(fs::read(&p).unwrap(), b"[Menu]\r\nShortcutKey=0x24\r\n", "their earlier ini is back");
+    // everything else is exactly as before
+    let mut after = snapshot(&fx.game).unwrap();
+    after.remove("OptiScaler.ini.f5kept");
+    assert_eq!(after, before);
+}
+
+#[test]
+fn s5_kept_proxy_is_moved_aside_so_the_backup_can_return() {
+    let fx = fixture();
+    install(&fx, &Logger::null());
+    fs::write(fx.game.join("dxgi.dll"), b"patched by user").unwrap();
+    let mut d = HashMap::new();
+    d.insert("dxgi.dll".to_string(), Decision::Keep);
+    let rep = remove(&fx.game.join(MANIFEST_NAME), &fx.app, &Logger::null(), &d).unwrap();
+    assert!(rep.failed.is_empty(), "{:?}", rep);
+    assert_eq!(fs::read(fx.game.join("dxgi.dll.f5kept")).unwrap(), b"patched by user");
+    assert_eq!(fs::read(fx.game.join("dxgi.dll")).unwrap(), b"old dxgi from another tool");
+    assert!(!fx.game.join(MANIFEST_NAME).exists());
+}
+
+#[test]
+fn s5_preview_lists_files_that_are_not_ours_in_our_folders() {
+    let fx = fixture();
+    install(&fx, &Logger::null());
+    fs::write(fx.game.join("OptiScaler/OptiScaler.log"), b"log").unwrap();
+    fs::write(fx.game.join("OptiScaler/plugins/f5low.ini"), b"ini").unwrap();
+    let prev = remove_preview(&fx.game.join(MANIFEST_NAME)).unwrap();
+    assert_eq!(prev.foreign, vec!["OptiScaler/OptiScaler.log".to_string(), "OptiScaler/plugins/f5low.ini".to_string()]);
+    let rep = remove(&fx.game.join(MANIFEST_NAME), &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(rep.failed.is_empty());
+    assert!(fx.game.join("OptiScaler/OptiScaler.log").exists(), "not ours, stays");
+    assert!(rep.notes.iter().any(|n| n.contains("OptiScaler/plugins") || n.contains("OptiScaler ")));
+}
+
+#[test]
+fn second_remove_after_a_partial_one_does_not_report_a_missing_backup() {
+    let fx = fixture();
+    let before = snapshot(&fx.game).unwrap();
+    install(&fx, &Logger::null());
+    let mp = fx.game.join(MANIFEST_NAME);
+    let manifest = fs::read(&mp).unwrap();
+    remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    // as if deleting the manifest had failed the first time: everything else is already undone
+    fs::write(&mp, manifest).unwrap();
+    let again = remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(again.failed.is_empty() && !again.notes.iter().any(|n| n.contains("missing")), "{:?}", again.notes);
+    assert_eq!(snapshot(&fx.game).unwrap(), before);
+}
+
+// ---- S6: unsuitable game folders
+
+#[test]
+fn s6_game_folder_judgement() {
+    let win = Path::new("C:\\Windows");
+    let prof = Path::new("C:\\Users\\Jan");
+    for bad in ["C:\\Windows", "C:\\Windows\\System32", "c:\\windows\\system32\\drivers", "C:\\Users\\Jan", "C:\\"] {
+        assert!(matches!(plan::judge_game_dir(Path::new(bad), Some(win), Some(prof)), Err(Error::Refused(_))), "{}", bad);
+    }
+    for ok in ["C:\\Program Files\\Game", "C:\\Users\\Jan\\Games\\X", "D:\\Games\\Y", "C:\\WindowsGames\\Z"] {
+        assert!(plan::judge_game_dir(Path::new(ok), Some(win), Some(prof)).unwrap().is_empty(), "{}", ok);
+    }
+    for warn in ["C:\\Users\\Jan\\Downloads\\Game", "C:\\Users\\Jan\\Desktop"] {
+        assert_eq!(plan::judge_game_dir(Path::new(warn), Some(win), Some(prof)).unwrap().len(), 1, "{}", warn);
+    }
+}
+
+// ---- S7 + nits
+
+#[test]
+fn s7_concurrent_atomic_writes_do_not_collide() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("x.json");
+    let hs: Vec<_> = (0..8)
+        .map(|i| {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    manifest::write_atomic(&p, format!("{{\"w\":{}}}", i).as_bytes()).unwrap();
+                }
+            })
+        })
+        .collect();
+    for h in hs { h.join().unwrap(); }
+    assert!(fs::read_dir(tmp.path()).unwrap().count() == 1, "no temp files left");
+}
+
+#[test]
+fn nit_rename_never_replaces() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
+    fs::write(&a, b"A").unwrap();
+    fs::write(&b, b"B").unwrap();
+    assert!(paths::rename_no_replace(&a, &b).is_err());
+    assert_eq!((fs::read(&a).unwrap(), fs::read(&b).unwrap()), (b"A".to_vec(), b"B".to_vec()));
+    fs::remove_file(&b).unwrap();
+    paths::rename_no_replace(&a, &b).unwrap();
+    assert!(!a.exists() && b.exists());
+}
+
+#[test]
+fn nit_more_reserved_names() {
+    for n in ["CONIN$", "conout$", "OptiScaler/COM\u{b9}.txt", "LPT\u{b2}", "lpt\u{b3}.dll", "NUL .txt", "x/COM1"] {
+        assert!(paths::check_rel(n).is_err(), "{}", n);
+    }
+    assert!(paths::check_rel("OptiScaler/console.dll").is_ok());
+}
+
+#[test]
+fn nit_second_apply_on_the_same_folder_is_locked_out() {
+    let fx = fixture();
+    let (plan, st) = plan_for(&fx, &[]);
+    apply(&plan, &st, &fx.app, &Logger::null()).unwrap();
+    let snap = snapshot(&fx.game).unwrap();
+    // a second app instance with the same (older) plan
+    assert!(matches!(apply(&plan, &st, &fx.app, &Logger::null()), Err(Error::AlreadyInstalled { .. })));
+    assert_eq!(snapshot(&fx.game).unwrap(), snap);
+}
+
+#[test]
+fn nit_remove_is_refused_while_the_game_runs() {
+    let fx = fixture();
+    install(&fx, &Logger::null());
+    // make the fixture exe a real program that keeps running for a while
+    let ping = Path::new("C:\\Windows\\System32\\PING.EXE");
+    fs::remove_file(&fx.exe).unwrap();
+    fs::copy(ping, &fx.exe).unwrap();
+    let mut child = std::process::Command::new(&fx.exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mp = fx.game.join(MANIFEST_NAME);
+    assert!(remove_preview(&mp).unwrap().game_running);
+    let err = remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap_err();
+    assert_eq!(err.code(), "game_running");
+    assert!(mp.exists() && fx.game.join("dxgi.dll").exists(), "nothing changed");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!remove_preview(&mp).unwrap().game_running);
+    remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+}
+
+#[test]
+fn licences_go_into_our_own_folder() {
+    let fx = fixture();
+    let (plan, _st) = plan_for(&fx, &[]);
+    let paths_: Vec<&str> = plan.entries.iter().map(|e| e.path()).collect();
+    assert!(paths_.contains(&"OptiScaler/Licenses/third_party.txt") && paths_.contains(&"OptiScaler/Licenses/LICENSE"));
+    assert!(!paths_.iter().any(|p| p.starts_with("Licenses/")));
+}
+
+#[test]
+fn logger_names_one_file_per_session() {
+    let fx = fixture();
+    let log = Logger::to_app_dir(&fx.app);
+    log.line("X", "y", "");
+    let name = log.path().unwrap().file_name().unwrap().to_string_lossy().to_string();
+    assert!(name.len() == "2026-12-09_131500.log".len() && name.ends_with(".log") && name.contains('_'), "{}", name);
 }

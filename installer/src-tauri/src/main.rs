@@ -15,16 +15,48 @@ struct Pending {
     staged: StagedPackage,
 }
 
-#[derive(Default)]
-struct State(Mutex<Option<Pending>>);
+struct State {
+    pending: Mutex<Option<Pending>>,
+    /// One log file per app session; "Open log" opens this one.
+    log: Logger,
+}
 
-fn dirs() -> std::result::Result<AppDirs, String> {
-    AppDirs::from_env().map_err(|e| e.to_string())
+/// What the UI receives for a failure: a stable code (the UI never parses messages), the plain sentence, and
+/// for an existing install the path of its record.
+#[derive(Serialize)]
+struct UiError {
+    code: String,
+    message: String,
+    manifest_path: Option<String>,
+}
+
+impl From<Error> for UiError {
+    fn from(e: Error) -> Self {
+        let manifest_path = match &e {
+            Error::AlreadyInstalled { manifest_path } => Some(manifest_path.clone()),
+            _ => None,
+        };
+        UiError { code: e.code().to_string(), message: e.to_string(), manifest_path }
+    }
+}
+
+type Res<T> = std::result::Result<T, UiError>;
+
+fn dirs() -> Res<AppDirs> {
+    AppDirs::from_env().map_err(UiError::from)
+}
+
+fn join_err(e: tauri::Error) -> UiError {
+    UiError { code: "error".into(), message: e.to_string(), manifest_path: None }
+}
+
+fn discard(p: Pending) {
+    let _ = std::fs::remove_dir_all(&p.staged.root);
 }
 
 fn clear_pending(state: &State) {
-    if let Some(p) = state.0.lock().unwrap().take() {
-        let _ = std::fs::remove_dir_all(&p.staged.root);
+    if let Some(p) = state.pending.lock().unwrap().take() {
+        discard(p);
     }
 }
 
@@ -41,48 +73,69 @@ fn proxy_names() -> ProxyInfo {
 
 /// Open the zip, unpack what is needed, build the change list. Nothing in the game folder changes.
 #[tauri::command]
-async fn prepare(state: tauri::State<'_, State>, zip_path: String, exe_path: String, proxy: String) -> std::result::Result<Plan, String> {
+async fn prepare(state: tauri::State<'_, State>, zip_path: String, exe_path: String, proxy: String) -> Res<Plan> {
     clear_pending(&state);
     let app = dirs()?;
-    let log = Logger::to_app_dir(&app);
-    let r = tauri::async_runtime::spawn_blocking(move || -> Result<Pending> {
-        let pkg = Package::open(Path::new(&zip_path))?;
+    let log = &state.log;
+    let zp = zip_path.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<Pending> {
+        let pkg = Package::open(Path::new(&zp))?;
         let proxy_name = mapping::check_proxy(&proxy)?.to_string();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let staging = app.staging().join(format!("s{}", stamp));
+        // stage() removes its folder itself when it fails
         let staged = pkg.stage(&staging, |n| matches!(mapping::map_entry(n, &proxy_name), Mapped::Install(_)))?;
-        let release = Path::new(&zip_path).file_name().and_then(|n| n.to_str()).unwrap_or("release").to_string();
-        let plan = match Plan::build(Path::new(&exe_path), &staged, &proxy_name, &[], &release) {
-            Ok(p) => p,
+        let release = Path::new(&zp).file_name().and_then(|n| n.to_str()).unwrap_or("release").to_string();
+        match Plan::build(Path::new(&exe_path), &staged, &proxy_name, &[], &release) {
+            Ok(plan) => Ok(Pending { plan, staged }),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&staging);
-                return Err(e);
+                Err(e)
             }
-        };
-        log.line("PLAN", &plan.game_dir.display().to_string(), &format!("{} steps, release={}", plan.entries.len(), release));
-        Ok(Pending { plan, staged })
+        }
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
-    let plan = r.plan.clone();
-    *state.0.lock().unwrap() = Some(r);
-    Ok(plan)
+    .map_err(join_err)?;
+    match result {
+        Ok(p) => {
+            log.line("PLAN", &p.plan.game_dir.display().to_string(), &format!("{} steps, release={}", p.plan.entries.len(), p.plan.release));
+            let plan = p.plan.clone();
+            // A second prepare may have finished meanwhile; its unpacked files must not leak.
+            if let Some(old) = state.pending.lock().unwrap().replace(p) {
+                discard(old);
+            }
+            Ok(plan)
+        }
+        Err(e) => {
+            log.line("REFUSED", &zip_path, &e.to_string());
+            Err(e.into())
+        }
+    }
 }
 
 #[tauri::command]
-async fn apply_prepared(state: tauri::State<'_, State>) -> std::result::Result<Manifest, String> {
-    let pending = state.0.lock().unwrap().take().ok_or("There is no change list to apply. Start again.")?;
+async fn apply_prepared(state: tauri::State<'_, State>) -> Res<Manifest> {
+    let pending = state
+        .pending
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| UiError { code: "error".into(), message: "There is no change list to apply. Start again.".into(), manifest_path: None })?;
     let app = dirs()?;
-    let log = Logger::to_app_dir(&app);
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        let r = apply(&pending.plan, &pending.staged, &app, &log);
-        let _ = std::fs::remove_dir_all(&pending.staged.root);
-        r
+    let log = &state.log;
+    let root = pending.staged.root.clone();
+    let res = tauri::async_runtime::spawn_blocking({
+        let log_path = log.path().map(|p| p.to_path_buf());
+        move || {
+            // The command's own Logger handle cannot cross the thread boundary; open the same session file.
+            let l = Logger::at(log_path);
+            apply(&pending.plan, &pending.staged, &app, &l)
+        }
     })
     .await
-    .map_err(|e| e.to_string())?;
-    res.map_err(|e| e.to_string())
+    .map_err(join_err)?;
+    let _ = std::fs::remove_dir_all(&root);
+    res.map_err(UiError::from)
 }
 
 #[tauri::command]
@@ -91,42 +144,48 @@ fn cancel_prepared(state: tauri::State<'_, State>) {
 }
 
 #[tauri::command]
-fn list_installs() -> std::result::Result<Vec<InstallRecord>, String> {
-    registry::list(&dirs()?).map_err(|e| e.to_string())
+fn list_installs() -> Res<Vec<InstallRecord>> {
+    registry::list(&dirs()?).map_err(UiError::from)
 }
 
 #[tauri::command]
-fn remove_check(manifest_path: String) -> std::result::Result<RemovePreview, String> {
-    remove_preview(&PathBuf::from(manifest_path)).map_err(|e| e.to_string())
+fn remove_check(manifest_path: String) -> Res<RemovePreview> {
+    remove_preview(&PathBuf::from(manifest_path)).map_err(UiError::from)
 }
 
 #[tauri::command]
-async fn remove_install(manifest_path: String, decisions: HashMap<String, Decision>) -> std::result::Result<RemoveReport, String> {
+async fn remove_install(state: tauri::State<'_, State>, manifest_path: String, decisions: HashMap<String, Decision>) -> Res<RemoveReport> {
     let app = dirs()?;
-    let log = Logger::to_app_dir(&app);
-    tauri::async_runtime::spawn_blocking(move || remove(&PathBuf::from(manifest_path), &app, &log, &decisions))
+    let log_path = state.log.path().map(|p| p.to_path_buf());
+    tauri::async_runtime::spawn_blocking(move || remove(&PathBuf::from(manifest_path), &app, &Logger::at(log_path), &decisions))
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+        .map_err(join_err)?
+        .map_err(UiError::from)
 }
 
-/// Open today's log in the player's default viewer.
+/// Open this session's log in the player's default viewer.
 #[tauri::command]
-fn open_log() -> std::result::Result<String, String> {
-    let app = dirs()?;
-    let log = Logger::to_app_dir(&app);
-    let path = log.path().ok_or("no log")?.to_path_buf();
+fn open_log(state: tauri::State<'_, State>) -> Res<String> {
+    let path = state.log.path().ok_or_else(|| UiError { code: "error".into(), message: "no log".into(), manifest_path: None })?.to_path_buf();
     if !path.exists() {
-        log.line("LOG", &path.display().to_string(), "opened by the player");
+        state.log.line("LOG", &path.display().to_string(), "opened by the player");
     }
-    std::process::Command::new("explorer.exe").arg(&path).spawn().map_err(|e| e.to_string())?;
+    std::process::Command::new("explorer.exe")
+        .arg(&path)
+        .spawn()
+        .map_err(|e| UiError { code: "error".into(), message: e.to_string(), manifest_path: None })?;
     Ok(path.display().to_string())
 }
 
 fn main() {
+    let app = AppDirs::from_env().expect("no app data folder");
+    // Unpacked releases of changes that were never applied (a closed window, a crash) are not kept.
+    app.clear_staging();
+    let log = Logger::to_app_dir(&app);
+    log.line("APP_START", env!("CARGO_PKG_VERSION"), "");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(State::default())
+        .manage(State { pending: Mutex::new(None), log })
         .invoke_handler(tauri::generate_handler![
             proxy_names, prepare, apply_prepared, cancel_prepared, list_installs, remove_check, remove_install, open_log
         ])
