@@ -6662,6 +6662,8 @@ static void RenderSkinCards(Config* config, float menuResScale)
     if (NrCard card("Tone and structure per region", menuResScale, false); card.IsOpen())
     {
         const bool tapOn = ModelTap::Enabled();
+        const unsigned int passLimit =
+            config->DlssNrUnlockPasses.value_or_default() ? MaxPassCount : DefaultMaxPassCount;
         const unsigned int regionPasses = config->DlssNrUseProxy.value_or_default()
                                               ? 1u
                                               : std::clamp(config->DlssNrPasses.value_or_default(), 1u, passLimit);
