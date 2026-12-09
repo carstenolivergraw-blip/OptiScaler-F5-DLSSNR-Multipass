@@ -57,6 +57,43 @@ pub fn utc_now() -> (i64, u32, u32, u32, u32, u32) {
     (y, m, d, (rem / 3600) as u32, ((rem % 3600) / 60) as u32, (rem % 60) as u32)
 }
 
+/// (year, month, day, hour, minute, second) on the player's clock, for names the player sees.
+#[cfg(windows)]
+pub fn local_now() -> (i64, u32, u32, u32, u32, u32) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        millis: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(t: *mut SystemTime);
+    }
+    let mut t = SystemTime::default();
+    // SAFETY: `t` is a valid SYSTEMTIME-shaped struct the API fills in.
+    unsafe { GetLocalTime(&mut t) };
+    if t.year == 0 {
+        return utc_now();
+    }
+    (t.year as i64, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32)
+}
+
+#[cfg(not(windows))]
+pub fn local_now() -> (i64, u32, u32, u32, u32, u32) {
+    utc_now()
+}
+
+/// `YYYY-MM-DD_HHMMSS`, the name of a backup stamp folder.
+pub fn stamp_name(t: (i64, u32, u32, u32, u32, u32)) -> String {
+    format!("{:04}-{:02}-{:02}_{:02}{:02}{:02}", t.0, t.1, t.2, t.3, t.4, t.5)
+}
+
 pub fn now_iso() -> String {
     let (y, mo, d, h, mi, s) = utc_now();
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, mo, d, h, mi, s)

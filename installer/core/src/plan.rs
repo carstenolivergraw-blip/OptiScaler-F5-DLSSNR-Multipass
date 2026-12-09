@@ -1,7 +1,7 @@
 //! Build the list of changes (the Plan) from a game folder and a staged package. Nothing on disk is changed here.
 use crate::error::{Error, Result};
 use crate::hashing::{hash_file, sha256_bytes};
-use crate::log::utc_now;
+use crate::log::{local_now, stamp_name};
 use crate::manifest::{Entry, BACKUP_DIR, MANIFEST_NAME};
 use crate::mapping::{check_proxy, map_entry, Mapped};
 use crate::package::StagedPackage;
@@ -286,9 +286,13 @@ pub fn strip_verbatim(p: PathBuf) -> PathBuf {
     p
 }
 
-/// `OptiScaler-F5 Backup/<YYYY-MM-DD_HHMMSS>` (UTC, like the log) that does not exist yet; `_2`, `_3` ... if taken.
-/// Refuses a backup folder that is a link or a file.
+/// `OptiScaler-F5 Backup/<YYYY-MM-DD_HHMMSS>` (the player's local time; the log stays UTC) that does not exist
+/// yet; `_2`, `_3` ... if taken. Refuses a backup folder that is a link or a file.
 fn free_stamp(game_dir: &Path) -> Result<String> {
+    free_stamp_at(game_dir, local_now())
+}
+
+fn free_stamp_at(game_dir: &Path, now: (i64, u32, u32, u32, u32, u32)) -> Result<String> {
     let root = game_dir.join(BACKUP_DIR);
     match fs::symlink_metadata(&root) {
         Ok(m) if paths::is_reparse(&m) || !m.is_dir() => {
@@ -298,8 +302,7 @@ fn free_stamp(game_dir: &Path) -> Result<String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(Error::io("look at", &root, e)),
     }
-    let (y, mo, d, h, mi, s) = utc_now();
-    let base = format!("{:04}-{:02}-{:02}_{:02}{:02}{:02}", y, mo, d, h, mi, s);
+    let base = stamp_name(now);
     let mut stamp = base.clone();
     for n in 2..1000 {
         if fs::symlink_metadata(root.join(&stamp)).is_err() {
@@ -308,4 +311,21 @@ fn free_stamp(game_dir: &Path) -> Result<String> {
         stamp = format!("{}_{}", base, n);
     }
     Err(Error::Plan("could not find a free backup folder name".into()))
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+    #[test]
+    fn stamp_uses_the_given_time_and_avoids_taken_names() {
+        let t = (2026, 12, 9, 7, 5, 3);
+        assert_eq!(stamp_name(t), "2026-12-09_070503");
+        assert!(crate::manifest::backup_stamp_ok(&stamp_name(t)));
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(free_stamp_at(dir.path(), t).unwrap(), "2026-12-09_070503");
+        fs::create_dir_all(dir.path().join(BACKUP_DIR).join("2026-12-09_070503")).unwrap();
+        assert_eq!(free_stamp_at(dir.path(), t).unwrap(), "2026-12-09_070503_2");
+        fs::create_dir_all(dir.path().join(BACKUP_DIR).join("2026-12-09_070503_2")).unwrap();
+        assert_eq!(free_stamp_at(dir.path(), t).unwrap(), "2026-12-09_070503_3");
+    }
 }
