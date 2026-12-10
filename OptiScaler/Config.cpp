@@ -1461,6 +1461,19 @@ void Config::ReadDlssNr()
     DlssNrLeafLightStrength.set_from_config(readFloat("DlssNr", "LeafLightStrength"));
     DlssNrLocalAdapt.set_from_config(readBool("DlssNr", "LocalAdapt"));
     DlssNrLocalAdaptStrength.set_from_config(readFloat("DlssNr", "LocalAdaptStrength"));
+    DlssNrAutoScenes.set_from_config(readBool("DlssNr", "AutoScenes"));
+    DlssNrAutoSceneIndoor.set_from_config(readFloat("DlssNr", "AutoSceneIndoor"));
+    DlssNrAutoSceneForest.set_from_config(readFloat("DlssNr", "AutoSceneForest"));
+    DlssNrAutoSceneDesert.set_from_config(readFloat("DlssNr", "AutoSceneDesert"));
+    DlssNrAutoSceneRain.set_from_config(readFloat("DlssNr", "AutoSceneRain"));
+    DlssNrAutoSceneNight.set_from_config(readFloat("DlssNr", "AutoSceneNight"));
+    DlssNrAutoSceneFade.set_from_config(readFloat("DlssNr", "AutoSceneFade"));
+    DlssNrAutoCombat.set_from_config(readBool("DlssNr", "AutoCombat"));
+    DlssNrAutoCombatSensitivity.set_from_config(readFloat("DlssNr", "AutoCombatSensitivity"));
+    DlssNrAutoCombatBlur.set_from_config(readFloat("DlssNr", "AutoCombatBlur"));
+    DlssNrAutoCombatClarity.set_from_config(readFloat("DlssNr", "AutoCombatClarity"));
+    DlssNrAutoCombatNoDof.set_from_config(readBool("DlssNr", "AutoCombatNoDof"));
+    DlssNrAutoCombatHold.set_from_config(readFloat("DlssNr", "AutoCombatHold"));
     DlssNrProfileWithLook.set_from_config(readBool("DlssNr", "ProfileWithLook"));
     DlssNrLookFadeSeconds.set_from_config(readFloat("DlssNr", "LookFadeSeconds"));
     DlssNrLookSplit.set_from_config(readBool("DlssNr", "LookSplit"));
@@ -1926,6 +1939,19 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "LeafLightStrength", GetFloatValue(c.DlssNrLeafLightStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "LocalAdapt", GetBoolValue(c.DlssNrLocalAdapt.value_for_config()).c_str());
         out.SetValue("DlssNr", "LocalAdaptStrength", GetFloatValue(c.DlssNrLocalAdaptStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoScenes", GetBoolValue(c.DlssNrAutoScenes.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoSceneIndoor", GetFloatValue(c.DlssNrAutoSceneIndoor.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoSceneForest", GetFloatValue(c.DlssNrAutoSceneForest.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoSceneDesert", GetFloatValue(c.DlssNrAutoSceneDesert.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoSceneRain", GetFloatValue(c.DlssNrAutoSceneRain.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoSceneNight", GetFloatValue(c.DlssNrAutoSceneNight.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoSceneFade", GetFloatValue(c.DlssNrAutoSceneFade.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoCombat", GetBoolValue(c.DlssNrAutoCombat.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoCombatSensitivity", GetFloatValue(c.DlssNrAutoCombatSensitivity.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoCombatBlur", GetFloatValue(c.DlssNrAutoCombatBlur.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoCombatClarity", GetFloatValue(c.DlssNrAutoCombatClarity.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoCombatNoDof", GetBoolValue(c.DlssNrAutoCombatNoDof.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoCombatHold", GetFloatValue(c.DlssNrAutoCombatHold.value_for_config()).c_str());
         out.SetValue("DlssNr", "ProfileWithLook", GetBoolValue(c.DlssNrProfileWithLook.value_for_config()).c_str());
         out.SetValue("DlssNr", "LookFadeSeconds", GetFloatValue(c.DlssNrLookFadeSeconds.value_for_config()).c_str());
         out.SetValue("DlssNr", "LookSplit", GetBoolValue(c.DlssNrLookSplit.value_for_config()).c_str());
@@ -2918,6 +2944,19 @@ static const std::vector<LookField>& LookFields()
         LOOK_FIELD("LeafLightStrength", "", DlssNrLeafLightStrength),
         LOOK_FIELD("LocalAdapt", "LocalAdaptStrength", DlssNrLocalAdapt),
         LOOK_FIELD("LocalAdaptStrength", "", DlssNrLocalAdaptStrength),
+        LOOK_FIELD("AutoScenes", "", DlssNrAutoScenes),
+        LOOK_FIELD("AutoSceneIndoor", "", DlssNrAutoSceneIndoor),
+        LOOK_FIELD("AutoSceneForest", "", DlssNrAutoSceneForest),
+        LOOK_FIELD("AutoSceneDesert", "", DlssNrAutoSceneDesert),
+        LOOK_FIELD("AutoSceneRain", "", DlssNrAutoSceneRain),
+        LOOK_FIELD("AutoSceneNight", "", DlssNrAutoSceneNight),
+        LOOK_FIELD("AutoSceneFade", "", DlssNrAutoSceneFade),
+        LOOK_FIELD("AutoCombat", "", DlssNrAutoCombat),
+        LOOK_FIELD("AutoCombatSensitivity", "", DlssNrAutoCombatSensitivity),
+        LOOK_FIELD("AutoCombatBlur", "", DlssNrAutoCombatBlur),
+        LOOK_FIELD("AutoCombatClarity", "", DlssNrAutoCombatClarity),
+        LOOK_FIELD("AutoCombatNoDof", "", DlssNrAutoCombatNoDof),
+        LOOK_FIELD("AutoCombatHold", "", DlssNrAutoCombatHold),
         LOOK_FIELD("FakeHdrEnabled", "", FakeHdrEnabled),
         LOOK_FIELD("FakeHdrAfterNr", "", FakeHdrAfterNr),
         LOOK_FIELD("FakeHdrPower", "", FakeHdrPower),

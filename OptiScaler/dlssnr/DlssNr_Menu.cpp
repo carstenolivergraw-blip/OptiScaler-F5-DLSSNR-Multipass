@@ -8404,11 +8404,13 @@ static const LookBool kLookBools[] = {
     LOOK_B(Clarity), LOOK_B(ClarityFiguresOnly), LOOK_B(Deband), LOOK_B(Shimmer), LOOK_B(SpecularCalm),
     LOOK_B(SharpByDistance), LOOK_B(SharpByMotion), LOOK_B(SharpenSkinOnly), LOOK_B(HudProtect), LOOK_B(IndoorMode),
     LOOK_B(LightHalfRes), LOOK_B(MergePasses), LOOK_B(ContactShadows), LOOK_B(Wetness), LOOK_B(WetnessAlways),
-    LOOK_B(DistanceColour), LOOK_B(DayLight), LOOK_B(EyeSparkle), LOOK_B(LeafLight), LOOK_B(LocalAdapt) };
+    LOOK_B(DistanceColour), LOOK_B(DayLight), LOOK_B(EyeSparkle), LOOK_B(LeafLight), LOOK_B(LocalAdapt),
+    LOOK_B(AutoScenes), LOOK_B(AutoCombat), LOOK_B(AutoCombatNoDof) };
 static const LookFloat kLookFloats[] = {
     LOOK_B(ContactShadowsStrength), LOOK_B(ContactShadowsLength), LOOK_B(WetnessStrength),
     LOOK_B(DistanceColourStrength), LOOK_B(DayLightStrength), LOOK_B(EyeSparkleStrength),
     LOOK_B(LeafLightStrength), LOOK_B(LocalAdaptStrength),
+    LOOK_B(AutoSceneIndoor), LOOK_B(AutoSceneForest), LOOK_B(AutoSceneDesert), LOOK_B(AutoSceneRain), LOOK_B(AutoSceneNight), LOOK_B(AutoSceneFade), LOOK_B(AutoCombatSensitivity), LOOK_B(AutoCombatBlur), LOOK_B(AutoCombatClarity), LOOK_B(AutoCombatHold),
     LOOK_B(AoStrength), LOOK_B(AoRadius), LOOK_B(IndirectStrength), LOOK_B(GodRaysStrength), LOOK_B(GodRaysLength),
     LOOK_B(EyeAdaptStrength), LOOK_B(EyeAdaptSpeed), LOOK_B(SkyGlareStrength), LOOK_B(SkinLightStrength),
     LOOK_B(AutoContrastStrength), LOOK_B(PerceptionStrength), LOOK_B(ColourAdaptStrength), LOOK_B(HazeStrength),
@@ -8797,6 +8799,92 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             ImGui::BeginDisabled(!config->DlssNrVignette.value_or_default());
             DeferredSlider("Vignette strength##extras", &config->DlssNrVignetteStrength, 0.0f, 1.0f, 0.15f);
             ImGui::EndDisabled();
+        }
+
+        if (NrCard card("Automatic: scenes and fights##myauto", menuResScale); card.IsOpen())
+        {
+            const DlssNr::AutoReading seen = DlssNr::AutoSceneReading();
+            if (!config->DlssNrAutoLook.value_or_default())
+                ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.3f, 1.0f), "Needs Auto look (on the first page of My look).");
+
+            {
+                bool on = config->DlssNrAutoScenes.value_or_default();
+                if (ImGui::Checkbox("Scene automatic##myauto", &on))
+                    config->DlssNrAutoScenes = on;
+                HelpMarker("The picture is measured all the time: indoors or a cave (no sky, dim light), forest (green "
+                           "light, little sky), desert (warm, bright, open sky), rain (streaks falling) and night. Each "
+                           "kind of scene nudges the effects that are on, fading over the seconds below:\n"
+                           "Indoors / cave: little haze, more bounce light, occlusion and local adaptation.\n"
+                           "Forest: more light through leaves and god rays.\n"
+                           "Desert: less haze, more sky glare and colour with distance.\n"
+                           "Rain: more haze and glow, fewer god rays, less sky glare.\n"
+                           "Night: more glow around lights and vignette, fewer god rays.\n"
+                           "Each slider: 0 = that scene changes nothing, 1 = as designed, 2 = twice that. It only "
+                           "changes strengths of effects you have on; it never turns one on.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrAutoScenes.value_or_default());
+            DeferredSlider("Indoors / cave##myauto", &config->DlssNrAutoSceneIndoor, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Forest##myauto", &config->DlssNrAutoSceneForest, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Desert##myauto", &config->DlssNrAutoSceneDesert, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Rain##myauto", &config->DlssNrAutoSceneRain, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Night##myauto", &config->DlssNrAutoSceneNight, 0.0f, 2.0f, 1.0f);
+            DeferredSlider("Fade (seconds)##myauto", &config->DlssNrAutoSceneFade, 0.5f, 10.0f, 3.0f);
+            ImGui::EndDisabled();
+            ImGui::Separator();
+
+            {
+                bool on = config->DlssNrAutoCombat.value_or_default();
+                if (ImGui::Checkbox("Fight automatic##myauto", &on))
+                    config->DlssNrAutoCombat = on;
+                HelpMarker("A fight is seen when much of the picture changes fast from frame to frame and hits flash "
+                           "bright. Then the play look comes in quickly: less motion blur, more clarity, and no depth "
+                           "of field in play. It stays for the hold time after the action stops and then fades back. "
+                           "Riding fast or turning the camera hard can count as a fight too: lower the sensitivity if "
+                           "it comes too often, raise it if it misses fights.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrAutoCombat.value_or_default());
+            DeferredSlider("Sensitivity##myautofight", &config->DlssNrAutoCombatSensitivity, 0.0f, 1.0f, 0.5f);
+            DeferredSlider("Motion blur kept##myautofight", &config->DlssNrAutoCombatBlur, 0.0f, 1.0f, 0.3f);
+            HelpMarker("The share of your motion blur that stays in a fight: 0 = none, 1 = all of it.");
+            DeferredSlider("Extra clarity##myautofight", &config->DlssNrAutoCombatClarity, 0.0f, 0.5f, 0.15f);
+            HelpMarker("Added to Clarity in a fight (only with Clarity on, Light page).");
+            {
+                bool noDof = config->DlssNrAutoCombatNoDof.value_or_default();
+                if (ImGui::Checkbox("No depth of field in a fight##myautofight", &noDof))
+                    config->DlssNrAutoCombatNoDof = noDof;
+            }
+            DeferredSlider("Hold (seconds)##myautofight", &config->DlssNrAutoCombatHold, 0.0f, 15.0f, 4.0f);
+            ImGui::EndDisabled();
+
+            // What is seen now
+            ImGui::Separator();
+            if (!seen.valid)
+            {
+                ImGui::TextDisabled("Seen now: nothing yet (turn one on; it needs a moment of play).");
+            }
+            else
+            {
+                ImGui::TextUnformatted("Seen now:");
+                auto bar = [&](const char* name, float v) {
+                    char text[64];
+                    std::snprintf(text, sizeof(text), "%s %d %%", name, (int) std::lround(std::clamp(v, 0.0f, 1.0f) * 100.0f));
+                    ImGui::ProgressBar(std::clamp(v, 0.0f, 1.0f), ImVec2(-FLT_MIN, 0.0f), text);
+                };
+                if (config->DlssNrAutoScenes.value_or_default())
+                {
+                    bar("Indoors / cave", seen.indoor);
+                    bar("Forest", seen.forest);
+                    bar("Desert", seen.desert);
+                    bar("Rain", seen.rain);
+                    bar("Night", seen.night);
+                }
+                if (config->DlssNrAutoCombat.value_or_default())
+                {
+                    bar("Fight", seen.fight);
+                    ImGui::TextDisabled("Change %.3f, flashes %.3f, measure %.2f", seen.change, seen.flashes,
+                                        seen.fightRaw);
+                }
+            }
         }
     }
 

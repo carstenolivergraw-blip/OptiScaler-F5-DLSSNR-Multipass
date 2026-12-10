@@ -39,6 +39,7 @@
 #include <dlssnr/DlssNr_Capture.h>
 #include <dlssnr/DlssNr_Proxy.h>
 #include <dlssnr/DlssNr_ExposureScan.h>
+#include <dlssnr/DlssNr_AutoReading.h>
 
 #include "DlssNr_Dx12.h"
 #include <shaders/rcas/RCAS_Dx12.h>

@@ -524,6 +524,22 @@ class Config
     CustomOptional<float> DlssNrLeafLightStrength { 0.5f };
     CustomOptional<bool> DlssNrLocalAdapt { false };
     CustomOptional<float> DlssNrLocalAdaptStrength { 0.4f };
+    // Scene automatic: the measured kind of scene (indoors or a cave, forest, desert, rain, night) nudges the strengths of
+    // the effects that are on. Per scene 0 = changes nothing, 1 = as designed, 2 = twice that. Fade in seconds.
+    CustomOptional<bool> DlssNrAutoScenes { false };
+    CustomOptional<float> DlssNrAutoSceneIndoor { 1.0f };
+    CustomOptional<float> DlssNrAutoSceneForest { 1.0f };
+    CustomOptional<float> DlssNrAutoSceneDesert { 1.0f };
+    CustomOptional<float> DlssNrAutoSceneRain { 1.0f };
+    CustomOptional<float> DlssNrAutoSceneNight { 1.0f };
+    CustomOptional<float> DlssNrAutoSceneFade { 3.0f };
+    // Combat automatic: a fight (fast changes across the picture, hit flashes) gives the play values for a while
+    CustomOptional<bool> DlssNrAutoCombat { false };
+    CustomOptional<float> DlssNrAutoCombatSensitivity { 0.5f };
+    CustomOptional<float> DlssNrAutoCombatBlur { 0.3f };    // the share of motion blur kept in a fight
+    CustomOptional<float> DlssNrAutoCombatClarity { 0.15f }; // added to Clarity in a fight
+    CustomOptional<bool> DlssNrAutoCombatNoDof { true };     // no depth of field in play during a fight
+    CustomOptional<float> DlssNrAutoCombatHold { 4.0f };     // seconds the fight look stays after the action stops
     CustomOptional<bool> DlssNrProfileWithLook { true };
     CustomOptional<float> DlssNrLookFadeSeconds { 2.0f };
     CustomOptional<bool> DlssNrLookSplit { false };

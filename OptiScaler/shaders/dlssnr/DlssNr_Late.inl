@@ -922,6 +922,153 @@ bool LookBypassed() { return g_lookBypass; }
 static Late::ComPtr<ID3D12Resource> g_eyeAdapt;
 static bool g_eyeValid = false;
 
+// The scene and fight automatics ([DlssNr] AutoScenes, AutoCombat): the measure's first row comes back to the CPU through
+// a small ring of readbacks (a few frames late, which is plenty for changes that fade over seconds)
+static constexpr unsigned kAutoTexels = 8;
+static constexpr unsigned kAutoRing = 3;
+static Late::ComPtr<ID3D12Resource> g_autoReadback[kAutoRing];
+static unsigned g_autoFrame = 0;
+static float g_autoRaw[kAutoTexels][4] {};
+static bool g_autoRawValid = false;
+// Eased weights 0..1, as the effects use them
+static AutoReading g_auto {};
+static std::chrono::steady_clock::time_point g_autoLast {};
+static std::chrono::steady_clock::time_point g_fightSeen {};
+
+static bool AutoScenesOn() { return Config::Instance()->DlssNrAutoScenes.value_or_default(); }
+static bool AutoCombatOn() { return Config::Instance()->DlssNrAutoCombat.value_or_default(); }
+
+AutoReading AutoSceneReading() { return g_auto; }
+
+// After the measure ran (UNORDERED_ACCESS before and after): copy its first row out, and read the one from a few frames ago
+static void AutoCopyMeasure(ID3D12GraphicsCommandList* cmd)
+{
+    if (!g_eyeAdapt || !Late::device)
+        return;
+    const unsigned slot = g_autoFrame % kAutoRing;
+    for (auto& rb : g_autoReadback)
+    {
+        if (rb)
+            continue;
+        D3D12_HEAP_PROPERTIES heap {};
+        heap.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC buffer {};
+        buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        buffer.Width = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+        buffer.Height = 1;
+        buffer.DepthOrArraySize = 1;
+        buffer.MipLevels = 1;
+        buffer.Format = DXGI_FORMAT_UNKNOWN;
+        buffer.SampleDesc.Count = 1;
+        buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(Late::device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
+                                                         D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb))))
+            return;
+    }
+
+    // The slot about to be written was written kAutoRing frames ago: read it first
+    if (g_autoFrame >= kAutoRing)
+    {
+        void* data = nullptr;
+        const D3D12_RANGE range { 0, sizeof(g_autoRaw) };
+        if (SUCCEEDED(g_autoReadback[slot]->Map(0, &range, &data)) && data != nullptr)
+        {
+            std::memcpy(g_autoRaw, data, sizeof(g_autoRaw));
+            const D3D12_RANGE none { 0, 0 };
+            g_autoReadback[slot]->Unmap(0, &none);
+            g_autoRawValid = true;
+            for (const auto& t : g_autoRaw)
+                for (float v : t)
+                    g_autoRawValid = g_autoRawValid && std::isfinite(v);
+        }
+    }
+
+    Barrier(cmd, g_eyeAdapt.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_TEXTURE_COPY_LOCATION dst {};
+    dst.pResource = g_autoReadback[slot].Get();
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint.Offset = 0;
+    dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    dst.PlacedFootprint.Footprint.Width = kAutoTexels;
+    dst.PlacedFootprint.Footprint.Height = 1;
+    dst.PlacedFootprint.Footprint.Depth = 1;
+    dst.PlacedFootprint.Footprint.RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+    D3D12_TEXTURE_COPY_LOCATION src {};
+    src.pResource = g_eyeAdapt.Get();
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    src.SubresourceIndex = 0;
+    const D3D12_BOX box { 0, 0, 0, kAutoTexels, 1, 1 };
+    cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+    Barrier(cmd, g_eyeAdapt.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    ++g_autoFrame;
+}
+
+// Once per frame: the eased scene weights and the fight, from the last reading
+static void AutoTick()
+{
+    const auto now = std::chrono::steady_clock::now();
+    float dt = g_autoLast.time_since_epoch().count() == 0
+                   ? 0.0f
+                   : std::chrono::duration<float>(now - g_autoLast).count();
+    g_autoLast = now;
+    dt = std::clamp(dt, 0.0f, 0.5f);
+    const auto* cfg = Config::Instance();
+    const bool on = (AutoScenesOn() || AutoCombatOn()) && AutoOn() && g_eyeValid && g_autoRawValid;
+    g_auto.valid = on;
+
+    auto ease = [&](float& v, float target, float seconds) {
+        const float k = seconds > 0.01f ? 1.0f - std::exp(-dt / seconds) : 1.0f;
+        v += (std::clamp(target, 0.0f, 1.0f) - v) * k;
+    };
+    auto smooth = [](float e0, float e1, float x) {
+        const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+
+    const float fade = std::clamp(cfg->DlssNrAutoSceneFade.value_or_default(), 0.2f, 20.0f);
+    const bool scenes = on && AutoScenesOn();
+    const float adapted = g_autoRaw[0][0];
+    const float indoor = g_autoRaw[3][3] > 0.5f ? g_autoRaw[3][2] : 0.0f;
+    const float night = (1.0f - smooth(-4.5f, -3.0f, adapted)) * (1.0f - indoor);
+    ease(g_auto.indoor, scenes ? indoor : 0.0f, fade);
+    ease(g_auto.forest, scenes ? g_autoRaw[4][0] * (1.0f - indoor) : 0.0f, fade);
+    ease(g_auto.desert, scenes ? g_autoRaw[4][1] : 0.0f, fade);
+    ease(g_auto.rain, scenes && g_autoRaw[5][3] > 0.5f ? g_autoRaw[5][0] : 0.0f, fade);
+    ease(g_auto.night, scenes ? night : 0.0f, fade);
+
+    // A fight: on at once, held for a while after the action stops, then faded out
+    const bool combat = on && AutoCombatOn() && g_autoRaw[6][3] > 0.5f;
+    g_auto.fightRaw = combat ? g_autoRaw[6][0] : 0.0f;
+    g_auto.change = g_autoRaw[6][1];
+    g_auto.flashes = g_autoRaw[6][2];
+    if (combat && g_auto.fightRaw > 0.5f)
+        g_fightSeen = now;
+    const float hold = std::clamp(cfg->DlssNrAutoCombatHold.value_or_default(), 0.0f, 30.0f);
+    const bool fighting = combat && g_fightSeen.time_since_epoch().count() != 0 &&
+                          std::chrono::duration<float>(now - g_fightSeen).count() < hold;
+    ease(g_auto.fight, fighting ? 1.0f : 0.0f, fighting ? 0.4f : 1.5f);
+}
+
+// What one kind of scene does to an effect: 1 = nothing, the target at full weight and a scene slider of 1
+static float SceneMul(float weight, float slider, float target)
+{
+    const float k = std::clamp(weight * std::clamp(slider, 0.0f, 2.0f), 0.0f, 2.0f);
+    return std::max(0.0f, 1.0f + (target - 1.0f) * k);
+}
+// The product over the kinds of scene for one effect (targets in the order indoor, forest, desert, rain, night)
+static float SceneFactor(float indoorT, float forestT, float desertT, float rainT, float nightT)
+{
+    if (!AutoScenesOn() || !g_auto.valid)
+        return 1.0f;
+    const auto* c = Config::Instance();
+    return SceneMul(g_auto.indoor, c->DlssNrAutoSceneIndoor.value_or_default(), indoorT) *
+           SceneMul(g_auto.forest, c->DlssNrAutoSceneForest.value_or_default(), forestT) *
+           SceneMul(g_auto.desert, c->DlssNrAutoSceneDesert.value_or_default(), desertT) *
+           SceneMul(g_auto.rain, c->DlssNrAutoSceneRain.value_or_default(), rainT) *
+           SceneMul(g_auto.night, c->DlssNrAutoSceneNight.value_or_default(), nightT);
+}
+static float Fight() { return AutoCombatOn() && g_auto.valid ? g_auto.fight : 0.0f; }
+
 // Sharpening, Fake HDR and film grain on NR's finished picture, in that order, each one that is wanted. The picture
 // is read through a copy (the RCAS buffer) and the steps go back and forth between that buffer and a scratch; the
 // last result is copied back into the picture. Both stay in UNORDERED_ACCESS / NON_PIXEL_SHADER_RESOURCE (buffer)
@@ -972,13 +1119,17 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
                                            Config::Instance()->DlssNrColourAdapt.value_or_default() ||
                                            Config::Instance()->DlssNrSkyGlare.value_or_default() ||
                                            Config::Instance()->DlssNrIndoorMode.value_or_default() ||
-                                           Config::Instance()->DlssNrSceneAuto.value_or_default());
+                                           Config::Instance()->DlssNrSceneAuto.value_or_default() ||
+                                           AutoScenesOn() || AutoCombatOn());
     if (!finishFx || !sceneMeasure)
         g_eyeValid = false;
     if (cmd == nullptr || picture == nullptr ||
         (!sharpen && !fakeHdr && !cloud && !dof && !colour && !realism && !light && !deband && !(grain > 0.0f) &&
          !stable && !finishFx && !sharpAdapt))
         return;
+
+    // The scene and fight automatics: their eased weights for this frame's effects
+    AutoTick();
 
     if (!g_finishedRcas)
         g_finishedRcas = std::make_unique<RCAS_Dx12>("RCAS finished picture", Late::device.Get());
@@ -1273,16 +1424,16 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             const auto* cfg = Config::Instance();
             FinishedFx_Dx12::LightSettings ls;
             ls.ao = cfg->DlssNrAmbientOcclusion.value_or_default();
-            ls.aoStrength = cfg->DlssNrAoStrength.value_or_default();
+            ls.aoStrength = std::clamp(cfg->DlssNrAoStrength.value_or_default() * SceneFactor(1.2f, 1.15f, 1.0f, 1.0f, 1.0f), 0.0f, 1.0f);
             ls.aoRadius = cfg->DlssNrAoRadius.value_or_default();
             ls.clarity = cfg->DlssNrClarity.value_or_default();
-            ls.clarityStrength = cfg->DlssNrClarityStrength.value_or_default();
+            ls.clarityStrength = std::clamp(cfg->DlssNrClarityStrength.value_or_default() + std::clamp(cfg->DlssNrAutoCombatClarity.value_or_default(), 0.0f, 0.5f) * Fight(), 0.0f, 1.0f);
             ls.clarityFiguresOnly = cfg->DlssNrClarityFiguresOnly.value_or_default();
             ls.godRays = cfg->DlssNrGodRays.value_or_default() && g_sunSpot;
-            ls.godRaysStrength = cfg->DlssNrGodRaysStrength.value_or_default();
+            ls.godRaysStrength = std::clamp(cfg->DlssNrGodRaysStrength.value_or_default() * SceneFactor(1.3f, 1.4f, 1.0f, 0.5f, 0.5f), 0.0f, 1.0f);
             ls.godRaysLength = cfg->DlssNrGodRaysLength.value_or_default();
             ls.indirect = cfg->DlssNrIndirectLight.value_or_default();
-            ls.indirectStrength = cfg->DlssNrIndirectStrength.value_or_default();
+            ls.indirectStrength = std::clamp(cfg->DlssNrIndirectStrength.value_or_default() * SceneFactor(1.4f, 1.1f, 1.0f, 1.0f, 1.0f), 0.0f, 1.0f);
             ls.contact = cfg->DlssNrContactShadows.value_or_default();
             ls.contactStrength = cfg->DlssNrContactShadowsStrength.value_or_default();
             ls.contactLength = cfg->DlssNrContactShadowsLength.value_or_default();
@@ -1455,6 +1606,9 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             RCAS_Dx12::DofSettings s;
             s.cinemaStrength = cfg->DlssNrDofStrength.value_or_default();
             s.gameplayStrength = cfg->DlssNrDofMode.value_or_default() >= 2u ? cfg->DlssNrDofGameplayStrength.value_or_default() : 0.0f;
+            // In a fight: no depth of field in play (cutscenes keep theirs)
+            if (cfg->DlssNrAutoCombatNoDof.value_or_default())
+                s.gameplayStrength *= 1.0f - Fight();
             s.start = cfg->DlssNrDofStart.value_or_default();
             s.range = cfg->DlssNrDofRange.value_or_default();
             s.edgeProtect = cfg->DlssNrDofEdgeProtect.value_or_default();
@@ -1562,21 +1716,21 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             const auto* cfg = Config::Instance();
             FinishedFx_Dx12::RealismSettings rs;
             rs.haze = cfg->DlssNrHaze.value_or_default();
-            rs.hazeStrength = cfg->DlssNrHazeStrength.value_or_default();
+            rs.hazeStrength = std::clamp(cfg->DlssNrHazeStrength.value_or_default() * SceneFactor(0.3f, 0.85f, 0.6f, 1.4f, 1.0f), 0.0f, 1.0f);
             rs.hazeDistance = cfg->DlssNrHazeDistance.value_or_default();
             rs.night = cfg->DlssNrNightVision.value_or_default();
             rs.nightStrength = cfg->DlssNrNightStrength.value_or_default();
             rs.nightLevel = cfg->DlssNrNightLevel.value_or_default();
             rs.halation = cfg->DlssNrHalation.value_or_default();
-            rs.halationStrength = cfg->DlssNrHalationStrength.value_or_default();
+            rs.halationStrength = std::clamp(cfg->DlssNrHalationStrength.value_or_default() * SceneFactor(1.0f, 1.0f, 1.2f, 1.2f, 1.4f), 0.0f, 1.0f);
             rs.halationThreshold = cfg->DlssNrHalationThreshold.value_or_default();
             rs.vignette = cfg->DlssNrVignette.value_or_default();
-            rs.vignetteStrength = cfg->DlssNrVignetteStrength.value_or_default();
+            rs.vignetteStrength = cfg->DlssNrVignetteStrength.value_or_default() * SceneFactor(1.0f, 1.0f, 1.0f, 1.0f, 1.3f) * (1.0f - Fight());
             rs.wet = cfg->DlssNrWetness.value_or_default();
             rs.wetStrength = cfg->DlssNrWetnessStrength.value_or_default();
             rs.wetAlways = cfg->DlssNrWetnessAlways.value_or_default();
             rs.distanceColour = cfg->DlssNrDistanceColour.value_or_default();
-            rs.distanceColourStrength = cfg->DlssNrDistanceColourStrength.value_or_default();
+            rs.distanceColourStrength = std::clamp(cfg->DlssNrDistanceColourStrength.value_or_default() * SceneFactor(0.5f, 1.0f, 1.3f, 1.2f, 1.0f), 0.0f, 1.0f);
             rs.depthInverted = frame.DepthInverted;
             rs.isHdr = hdr;
             rs.haveMask = hudMaskReadable;
@@ -1607,18 +1761,21 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             g_finishedFx = std::make_unique<FinishedFx_Dx12>("Finished picture realism", Late::device.Get());
         const auto* cfg = Config::Instance();
         const bool eye = cfg->DlssNrEyeAdapt.value_or_default() && AutoOn();
-        if (g_eyeAdapt && g_eyeAdapt->GetDesc().Width < 6)
+        // 32x19: the first row the measures, the rows below the brightness grid the fight automatic compares with
+        if (g_eyeAdapt && (g_eyeAdapt->GetDesc().Width < 32 || g_eyeAdapt->GetDesc().Height < 19))
             g_eyeAdapt.Reset();
         if (sceneMeasure && !g_eyeAdapt)
         {
-            g_eyeAdapt.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 6, 1));
+            g_eyeAdapt.Attach(CreateScratch(Late::device.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, 32, 19));
             g_eyeValid = false;
         }
         if (g_finishedFx && g_finishedFx->IsInit())
         {
             FinishedFx_Dx12::FinishSettings fs;
             fs.motionBlur = cfg->DlssNrMotionBlur.value_or_default() && motion != nullptr;
-            fs.motionBlurStrength = cfg->DlssNrMotionBlurStrength.value_or_default();
+            // In a fight: only part of the motion blur stays
+            fs.motionBlurStrength = cfg->DlssNrMotionBlurStrength.value_or_default() *
+                                    (1.0f + (std::clamp(cfg->DlssNrAutoCombatBlur.value_or_default(), 0.0f, 1.0f) - 1.0f) * Fight());
             fs.eye = eye && g_eyeAdapt;
             const bool autoOn = AutoOn() && g_eyeAdapt;
             fs.autoContrast = cfg->DlssNrAutoContrast.value_or_default() && autoOn;
@@ -1649,13 +1806,22 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.leafLightStrength = cfg->DlssNrLeafLightStrength.value_or_default();
             fs.localAdapt = cfg->DlssNrLocalAdapt.value_or_default();
             fs.localAdaptStrength = cfg->DlssNrLocalAdaptStrength.value_or_default();
+            // The scene automatic on these strengths (indoor, forest, desert, rain, night)
+            fs.skyGlareStrength = std::clamp(fs.skyGlareStrength * SceneFactor(1.0f, 1.0f, 1.3f, 0.6f, 1.0f), 0.0f, 1.0f);
+            fs.autoContrastStrength = std::clamp(fs.autoContrastStrength * SceneFactor(1.0f, 1.0f, 1.0f, 0.8f, 1.0f), 0.0f, 1.0f);
+            fs.leafLightStrength = std::clamp(fs.leafLightStrength * SceneFactor(1.0f, 1.5f, 0.5f, 0.8f, 0.6f), 0.0f, 1.0f);
+            fs.localAdaptStrength = std::clamp(fs.localAdaptStrength * SceneFactor(1.5f, 1.1f, 1.0f, 1.0f, 1.2f), 0.0f, 1.0f);
+            fs.autoMeasure = AutoScenesOn() || AutoCombatOn();
+            fs.fightSensitivity = cfg->DlssNrAutoCombatSensitivity.value_or_default();
             ID3D12Resource* const skinMask = (fs.skinLight || fs.eyeSparkle) ? FinishedSkinMaskAny() : nullptr;
             fs.depthInverted = frame.DepthInverted;
             fs.depthX = frame.DepthSubrectBaseX;
             fs.depthY = frame.DepthSubrectBaseY;
             fs.depthW = frame.RenderSubrectWidth;
             fs.depthH = frame.RenderSubrectHeight;
-            fs.eyeStrength = AutoScaled(cfg->DlssNrEyeAdaptStrength.value_or_default());
+            fs.eyeStrength = std::clamp(AutoScaled(cfg->DlssNrEyeAdaptStrength.value_or_default()) *
+                                            SceneFactor(1.2f, 1.0f, 1.0f, 1.0f, 1.1f),
+                                        0.0f, 1.0f);
             fs.eyeNatural = cfg->DlssNrAutoEyeSpeed.value_or_default();
             fs.eyeSpeed = cfg->DlssNrEyeAdaptSpeed.value_or_default();
             fs.eyeReset = !g_eyeValid;
@@ -1669,14 +1835,16 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.haveMask = hudMaskReadable;
             if (fs.motionBlur || fs.eye || fs.autoContrast || fs.perception || fs.colourAdapt || fs.skyGlare ||
                 fs.softEdges || fs.skinLight || fs.indoor || fs.scene || fs.dayLight || (fs.eyeSparkle && skinMask) ||
-                fs.leafLight || fs.localAdapt)
+                fs.leafLight || fs.localAdapt || (fs.autoMeasure && g_eyeAdapt))
             {
                 const auto [in, out] = prepare();
                 const bool ran = g_finishedFx->Finish(cmd, in, motion, hudMaskReadable ? g_hudMask.Get() : nullptr,
                                                       g_eyeAdapt.Get(), out, fs, depth, skinMask);
                 finish(ran);
                 g_eyeValid = ran && (fs.eye || fs.autoContrast || fs.perception || fs.colourAdapt || fs.skyGlare ||
-                                     fs.indoor || fs.scene || fs.dayLight);
+                                     fs.indoor || fs.scene || fs.dayLight || fs.autoMeasure);
+                if (ran && fs.autoMeasure && g_eyeAdapt)
+                    AutoCopyMeasure(cmd);
                 FxTiming::Mark(cmd, FinishedStep::Finish);
                 static bool said = false;
                 if (ran && !std::exchange(said, true))
@@ -2409,7 +2577,8 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
                                   c->DlssNrSoftEdges.value_or_default() || c->DlssNrSkinLight.value_or_default() ||
                                   c->DlssNrIndoorMode.value_or_default() || c->DlssNrDayLight.value_or_default() ||
                                   c->DlssNrEyeSparkle.value_or_default() || c->DlssNrLeafLight.value_or_default() ||
-                                  c->DlssNrLocalAdapt.value_or_default();
+                                  c->DlssNrLocalAdapt.value_or_default() || c->DlssNrAutoScenes.value_or_default() ||
+                                  c->DlssNrAutoCombat.value_or_default();
             const bool sharpAdapt = c->DlssNrSharpByDistance.value_or_default() || c->DlssNrSharpByMotion.value_or_default();
             const bool deband = c->DlssNrDeband.value_or_default();
             if (!g_lookBypass && (sharpen || fakeHdr || cloud || dof || colour || realism || light || deband ||

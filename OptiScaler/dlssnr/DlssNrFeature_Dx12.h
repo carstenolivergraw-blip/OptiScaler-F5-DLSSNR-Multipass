@@ -28,6 +28,8 @@
 // per rendered frame. Here it is a lookup on the feature handle.
 class Config;
 
+#include "DlssNr_AutoReading.h"
+
 namespace DlssNr
 {
 inline constexpr unsigned int MaxPassCount = 30;
@@ -156,6 +158,8 @@ std::string LoadNextProfile(::Config* config, bool& ok, int step = 1);
 std::string LoadProfileByName(::Config* config, const std::string& name);
 // The scene's exposure the day and night switch goes by (DlssNr_Dx12.cpp); 0 while there is none.
 float DayNightExposure();
+// The scene and fight automatics: what the scene measure saw (DlssNr_AutoReading.h)
+AutoReading AutoSceneReading();
 // Once per frame, with [DlssNr] DayNightAuto on: loads the day or the night profile when the scene turned day or
 // night and stayed so for DayNightHoldSeconds. Empty when nothing was switched; else what to show in a toast.
 std::string DayNightTick(::Config* config);

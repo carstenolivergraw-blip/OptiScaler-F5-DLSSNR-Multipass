@@ -639,8 +639,11 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 // The scene, measured: T0 colour, T1 depth (Flags 128; Reg its region, Flags 2 inverted); U0 (4x1). Texel 0, the eye:
 // adapted log2 brightness, the gain now, the brightness now, valid. Texel 1, the tones: the 2% darkest, the 2%
 // brightest and the middle (luma), valid; eased over a second or two. Texel 2: the scene's average colour (linear),
-// eased over a few seconds. Texel 3: sky share, sky brightness, indoors (0..1, eased), valid.
-// A0 eye strength, A1 eye speed; Flags 4 starts over.
+// eased over a few seconds. Texel 3: sky share, sky brightness, indoors (0..1, eased), valid. Texel 4: forest, desert,
+// fog, dusk. Texel 5: rain, wet level, streak share, valid. Texel 6, a fight: eased 0..1, the change across the
+// picture this frame, the share of hit flashes, valid. Rows 1 to 18 keep this frame's 32x18 brightness grid for the
+// next frame's comparison (the texture is 32x19).
+// A0 eye strength, A1 eye speed, A2 fight sensitivity; Flags 4 starts over.
 const char* kEyeMeasure = R"(
 RWTexture2D<float4> Adapt : register(u0);
 float DepthNear(float2 uv)
@@ -659,6 +662,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float3 colour = 0.0;
     float skyN = 0.0, skyL = 0.0;
     float streakN = 0.0, farN = 0.0;
+    float change = 0.0, flashN = 0.0, gridN = 0.0;
     const bool haveDepth = (Flags & 128u) != 0;
     [loop] for (int y = 0; y < 18; ++y)
     {
@@ -673,6 +677,16 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             colour += pow(c, 2.2) * w;
             n += w;
             hist[min(int(saturate(l) * 32.0), 31)] += 1.0;
+            // A fight: much of the picture changes from frame to frame, and hits flash bright
+            const float4 was = Adapt[uint2(x, y + 1)];
+            if (was.w > 0.5 && isfinite(was.x))
+            {
+                const float dl = l - was.x;
+                change += abs(dl);
+                flashN += (dl > 0.18 && l > 0.45) ? 1.0 : 0.0;
+                gridN += 1.0;
+            }
+            Adapt[uint2(x, y + 1)] = float4(l, 0.0, 0.0, 1.0);
             if (haveDepth && DepthNear(uv) < 1e-6)
             {
                 skyN += 1.0;
@@ -759,6 +773,17 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const float wetPrev = rok ? pr.y : 0.0;
     const float wetLevel = rain > 0.3 ? min(1.0, wetPrev + 0.004 * rain) : max(0.0, wetPrev - 0.0004);
     Adapt[uint2(5, 0)] = float4(rain, wetLevel, streaks, 1.0);
+
+    // A fight: the change across the picture against a threshold set by the sensitivity, hit flashes counting extra;
+    // quick to come, slow to go (the hold on top is the CPU's)
+    const float changeNow = gridN > 100.0 ? change / gridN : 0.0;
+    const float flashes = gridN > 100.0 ? flashN / gridN : 0.0;
+    const float fightLo = lerp(0.09, 0.025, saturate(A2));
+    const float fightNow = saturate(smoothstep(fightLo, fightLo * 2.0, changeNow) + flashes * 12.0);
+    const float4 pf = Adapt[uint2(6, 0)];
+    const bool fok = pf.w > 0.5 && all(isfinite(pf)) && !start;
+    const float fight = fok ? lerp(pf.x, fightNow, fightNow > pf.x ? 0.08 : 0.02) : 0.0;
+    Adapt[uint2(6, 0)] = float4(fight, changeNow, flashes, 1.0);
 }
 )";
 
@@ -1548,7 +1573,8 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
     const bool sparkle = s.eyeSparkle && skinMask;
     const bool leaves = s.leafLight;
     const bool localAdapt = s.localAdapt;
-    const bool measure = eye || autoContrast || perception || colourAdapt || glare || indoor || scene || dayLight;
+    const bool measure = eye || autoContrast || perception || colourAdapt || glare || indoor || scene || dayLight ||
+                         (s.autoMeasure && adapt);
     const bool softEdges = s.softEdges;
     const bool skinLight = s.skinLight;
     if (!blur && !measure && !softEdges && !skinLight && !sparkle && !leaves && !localAdapt)
@@ -1594,6 +1620,7 @@ bool FinishedFx_Dx12::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in,
         }
         e.A[0] = clamp01(s.eyeStrength);
         e.A[1] = clamp01(s.eyeSpeed);
+        e.A[2] = clamp01(s.fightSensitivity);
         FrameDescriptorHeap& heap = NextHeap();
         CreateShaderResourceView(_device, in, heap.GetSrvCPU(0));
         CreateShaderResourceView(_device, depth ? depth : in, heap.GetSrvCPU(1));

@@ -320,6 +320,7 @@ inline constexpr std::string_view kLeftOutKeys[] = {
     "EyeSparkle",
     "EyeSparkleStrength",
     "LeafLight", "LeafLightStrength", "LocalAdapt", "LocalAdaptStrength",
+    "AutoScenes", "AutoSceneIndoor", "AutoSceneForest", "AutoSceneDesert", "AutoSceneRain", "AutoSceneNight", "AutoSceneFade", "AutoCombat", "AutoCombatSensitivity", "AutoCombatBlur", "AutoCombatClarity", "AutoCombatNoDof", "AutoCombatHold",
     "ProfileWithLook",
     "LookFadeSeconds",
     "LookSplit",
@@ -467,6 +468,7 @@ inline constexpr std::string_view kLookKeys[] = {
     "IndoorStrength", "AutoLook", "AutoLookLevel", "SceneAuto", "SceneStrength", "AutoDisplay", "AutoEyeSpeed",
     "ContactShadows", "ContactShadowsStrength", "ContactShadowsLength", "Wetness", "WetnessStrength", "WetnessAlways", "DistanceColour", "DistanceColourStrength", "DayLight", "DayLightStrength", "EyeSparkle", "EyeSparkleStrength",
     "LeafLight", "LeafLightStrength", "LocalAdapt", "LocalAdaptStrength",
+    "AutoScenes", "AutoSceneIndoor", "AutoSceneForest", "AutoSceneDesert", "AutoSceneRain", "AutoSceneNight", "AutoSceneFade", "AutoCombat", "AutoCombatSensitivity", "AutoCombatBlur", "AutoCombatClarity", "AutoCombatNoDof", "AutoCombatHold",
     // other sections of the ini: [FakeHDR], [Sharpness], [CAS]
     "FakeHdrEnabled", "FakeHdrAfterNr", "FakeHdrPower", "FakeHdrRadius1", "FakeHdrRadius2", "SharpenAfterNr",
     "OverrideSharpness", "Sharpness", "RcasEnabled", "ContrastEnabled", "Contrast",

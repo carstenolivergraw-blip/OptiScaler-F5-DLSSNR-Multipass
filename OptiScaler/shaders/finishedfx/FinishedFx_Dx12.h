@@ -161,6 +161,8 @@ class FinishedFx_Dx12 : public Shader_Dx12
         float leafLightStrength = 0.5f;
         bool localAdapt = false; // local eye adaptation
         float localAdaptStrength = 0.4f;
+        bool autoMeasure = false;      // measure the scene for the scene and fight automatics alone
+        float fightSensitivity = 0.5f; // the fight automatic's sensitivity
         bool depthInverted = true;
         unsigned depthX = 0, depthY = 0, depthW = 0, depthH = 0;
         bool eyeReset = false; // the scene measure starts over
