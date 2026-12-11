@@ -12,5 +12,8 @@ struct AutoReading
     float fightRaw = 0.0f; // the measure's own fight value
     float change = 0.0f;   // the change across the picture this frame
     float flashes = 0.0f;  // the share of hit flashes
+    float cutscene = 0.0f; // letterbox bars, eased
+    float ride = 0.0f;     // riding, eased
+    bool cutsceneEnded = false; // set once when the bars went away (read by CameraViewTick)
 };
 } // namespace DlssNr

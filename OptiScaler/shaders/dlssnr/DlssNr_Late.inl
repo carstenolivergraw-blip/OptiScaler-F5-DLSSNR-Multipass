@@ -937,8 +937,24 @@ static std::chrono::steady_clock::time_point g_fightSeen {};
 
 static bool AutoScenesOn() { return Config::Instance()->DlssNrAutoScenes.value_or_default(); }
 static bool AutoCombatOn() { return Config::Instance()->DlssNrAutoCombat.value_or_default(); }
+static bool AutoCutsceneOn() { return Config::Instance()->DlssNrAutoCutscene.value_or_default(); }
+static bool AutoRideOn() { return Config::Instance()->DlssNrAutoRide.value_or_default(); }
+// Anything that needs the scene measure read back (the status line shows it too)
+static bool AnyAutoOn()
+{
+    const auto* c = Config::Instance();
+    return AutoScenesOn() || AutoCombatOn() || AutoCutsceneOn() || AutoRideOn() || c->DlssNrStatusLine.value_or_default();
+}
+static bool g_cutsceneWas = false;
 
 AutoReading AutoSceneReading() { return g_auto; }
+
+bool AutoCutsceneEnded()
+{
+    const bool ended = g_auto.cutsceneEnded;
+    g_auto.cutsceneEnded = false; // reported once
+    return ended;
+}
 
 // After the measure ran (UNORDERED_ACCESS before and after): copy its first row out, and read the one from a few frames ago
 static void AutoCopyMeasure(ID3D12GraphicsCommandList* cmd)
@@ -1013,7 +1029,7 @@ static void AutoTick()
     g_autoLast = now;
     dt = std::clamp(dt, 0.0f, 0.5f);
     const auto* cfg = Config::Instance();
-    const bool on = (AutoScenesOn() || AutoCombatOn()) && AutoOn() && g_eyeValid && g_autoRawValid;
+    const bool on = AnyAutoOn() && AutoOn() && g_eyeValid && g_autoRawValid;
     g_auto.valid = on;
 
     auto ease = [&](float& v, float target, float seconds) {
@@ -1036,8 +1052,25 @@ static void AutoTick()
     ease(g_auto.rain, scenes && g_autoRaw[5][3] > 0.5f ? g_autoRaw[5][0] : 0.0f, fade);
     ease(g_auto.night, scenes ? night : 0.0f, fade);
 
-    // A fight: on at once, held for a while after the action stops, then faded out
-    const bool combat = on && AutoCombatOn() && g_autoRaw[6][3] > 0.5f;
+    // A cutscene: letterbox bars; when they go, the camera view may be set back (CameraViewTick reads it once)
+    const bool bars = on && g_autoRaw[7][3] > 0.5f && g_autoRaw[7][0] > 0.6f;
+    ease(g_auto.cutscene, AutoCutsceneOn() && bars ? 1.0f : 0.0f, 0.5f);
+    if (g_cutsceneWas && !bars)
+        g_auto.cutsceneEnded = true;
+    g_cutsceneWas = bars;
+
+    // Riding: steady, fast change across the picture without hit flashes, for a while
+    {
+        const float sens = std::clamp(cfg->DlssNrAutoRideSensitivity.value_or_default(), 0.0f, 1.0f);
+        const float lo = 0.03f - 0.02f * sens;
+        const float moving = smooth(lo, lo * 2.0f, g_autoRaw[6][1]) * (1.0f - smooth(0.0f, 0.01f, g_autoRaw[6][2]));
+        const bool riding = on && AutoRideOn() && !bars && g_autoRaw[6][3] > 0.5f;
+        ease(g_auto.ride, riding ? moving : 0.0f, riding && moving > g_auto.ride ? 2.0f : 3.0f);
+    }
+
+    // A fight: on at once, held for a while after the action stops, then faded out (not while riding without flashes)
+    const bool rideNoFlash = g_auto.ride > 0.5f && g_autoRaw[6][2] < 0.01f;
+    const bool combat = on && AutoCombatOn() && g_autoRaw[6][3] > 0.5f && !bars && !rideNoFlash;
     g_auto.fightRaw = combat ? g_autoRaw[6][0] : 0.0f;
     g_auto.change = g_autoRaw[6][1];
     g_auto.flashes = g_autoRaw[6][2];
@@ -1068,6 +1101,13 @@ static float SceneFactor(float indoorT, float forestT, float desertT, float rain
            SceneMul(g_auto.night, c->DlssNrAutoSceneNight.value_or_default(), nightT);
 }
 static float Fight() { return AutoCombatOn() && g_auto.valid ? g_auto.fight : 0.0f; }
+static float Cutscene()
+{
+    return AutoCutsceneOn() && g_auto.valid
+               ? g_auto.cutscene * std::clamp(Config::Instance()->DlssNrAutoCutsceneStrength.value_or_default(), 0.0f, 2.0f)
+               : 0.0f;
+}
+static float Ride() { return AutoRideOn() && g_auto.valid ? g_auto.ride : 0.0f; }
 
 // Sharpening, Fake HDR and film grain on NR's finished picture, in that order, each one that is wanted. The picture
 // is read through a copy (the RCAS buffer) and the steps go back and forth between that buffer and a scratch; the
@@ -1120,7 +1160,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
                                            Config::Instance()->DlssNrSkyGlare.value_or_default() ||
                                            Config::Instance()->DlssNrIndoorMode.value_or_default() ||
                                            Config::Instance()->DlssNrSceneAuto.value_or_default() ||
-                                           AutoScenesOn() || AutoCombatOn());
+                                           AnyAutoOn());
     if (!finishFx || !sceneMeasure)
         g_eyeValid = false;
     if (cmd == nullptr || picture == nullptr ||
@@ -1609,6 +1649,8 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             // In a fight: no depth of field in play (cutscenes keep theirs)
             if (cfg->DlssNrAutoCombatNoDof.value_or_default())
                 s.gameplayStrength *= 1.0f - Fight();
+            if (cfg->DlssNrAutoRideNoDof.value_or_default())
+                s.gameplayStrength *= 1.0f - Ride();
             s.start = cfg->DlssNrDofStart.value_or_default();
             s.range = cfg->DlssNrDofRange.value_or_default();
             s.edgeProtect = cfg->DlssNrDofEdgeProtect.value_or_default();
@@ -1722,10 +1764,10 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             rs.nightStrength = cfg->DlssNrNightStrength.value_or_default();
             rs.nightLevel = cfg->DlssNrNightLevel.value_or_default();
             rs.halation = cfg->DlssNrHalation.value_or_default();
-            rs.halationStrength = std::clamp(cfg->DlssNrHalationStrength.value_or_default() * SceneFactor(1.0f, 1.0f, 1.2f, 1.2f, 1.4f), 0.0f, 1.0f);
+            rs.halationStrength = std::clamp(cfg->DlssNrHalationStrength.value_or_default() * SceneFactor(1.0f, 1.0f, 1.2f, 1.2f, 1.4f) * (1.0f + 0.3f * Cutscene()), 0.0f, 1.0f);
             rs.halationThreshold = cfg->DlssNrHalationThreshold.value_or_default();
             rs.vignette = cfg->DlssNrVignette.value_or_default();
-            rs.vignetteStrength = cfg->DlssNrVignetteStrength.value_or_default() * SceneFactor(1.0f, 1.0f, 1.0f, 1.0f, 1.3f) * (1.0f - Fight());
+            rs.vignetteStrength = std::clamp(cfg->DlssNrVignetteStrength.value_or_default() * SceneFactor(1.0f, 1.0f, 1.0f, 1.0f, 1.3f) * (1.0f - Fight()) * (1.0f + 0.6f * Cutscene()), 0.0f, 1.0f);
             rs.wet = cfg->DlssNrWetness.value_or_default();
             rs.wetStrength = cfg->DlssNrWetnessStrength.value_or_default();
             rs.wetAlways = cfg->DlssNrWetnessAlways.value_or_default();
@@ -1776,6 +1818,11 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             // In a fight: only part of the motion blur stays
             fs.motionBlurStrength = cfg->DlssNrMotionBlurStrength.value_or_default() *
                                     (1.0f + (std::clamp(cfg->DlssNrAutoCombatBlur.value_or_default(), 0.0f, 1.0f) - 1.0f) * Fight());
+            // Riding: motion blur scaled for the feel of speed
+            fs.motionBlurStrength = std::clamp(
+                fs.motionBlurStrength *
+                    (1.0f + (std::clamp(cfg->DlssNrAutoRideBlur.value_or_default(), 0.0f, 2.0f) - 1.0f) * Ride()),
+                0.0f, 1.0f);
             fs.eye = eye && g_eyeAdapt;
             const bool autoOn = AutoOn() && g_eyeAdapt;
             fs.autoContrast = cfg->DlssNrAutoContrast.value_or_default() && autoOn;
@@ -1811,7 +1858,7 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             fs.autoContrastStrength = std::clamp(fs.autoContrastStrength * SceneFactor(1.0f, 1.0f, 1.0f, 0.8f, 1.0f), 0.0f, 1.0f);
             fs.leafLightStrength = std::clamp(fs.leafLightStrength * SceneFactor(1.0f, 1.5f, 0.5f, 0.8f, 0.6f), 0.0f, 1.0f);
             fs.localAdaptStrength = std::clamp(fs.localAdaptStrength * SceneFactor(1.5f, 1.1f, 1.0f, 1.0f, 1.2f), 0.0f, 1.0f);
-            fs.autoMeasure = AutoScenesOn() || AutoCombatOn();
+            fs.autoMeasure = AnyAutoOn();
             fs.fightSensitivity = cfg->DlssNrAutoCombatSensitivity.value_or_default();
             ID3D12Resource* const skinMask = (fs.skinLight || fs.eyeSparkle) ? FinishedSkinMaskAny() : nullptr;
             fs.depthInverted = frame.DepthInverted;
@@ -2578,7 +2625,8 @@ static void ApplyFinishedColor(ID3D12Resource* picture, ID3D12CommandQueue* queu
                                   c->DlssNrIndoorMode.value_or_default() || c->DlssNrDayLight.value_or_default() ||
                                   c->DlssNrEyeSparkle.value_or_default() || c->DlssNrLeafLight.value_or_default() ||
                                   c->DlssNrLocalAdapt.value_or_default() || c->DlssNrAutoScenes.value_or_default() ||
-                                  c->DlssNrAutoCombat.value_or_default();
+                                  c->DlssNrAutoCombat.value_or_default() || c->DlssNrAutoCutscene.value_or_default() ||
+                                  c->DlssNrAutoRide.value_or_default() || c->DlssNrStatusLine.value_or_default();
             const bool sharpAdapt = c->DlssNrSharpByDistance.value_or_default() || c->DlssNrSharpByMotion.value_or_default();
             const bool deband = c->DlssNrDeband.value_or_default();
             if (!g_lookBypass && (sharpen || fakeHdr || cloud || dof || colour || realism || light || deband ||

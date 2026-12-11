@@ -162,6 +162,14 @@ std::string LoadProfileByName(::Config* config, const std::string& name);
 std::string CameraViewTick(::Config* config, bool padInMenu);
 std::string CameraViewToggle(::Config* config);
 bool CameraViewIsThird();
+// The cutscene automatic: true once after letterbox bars went away
+bool AutoCutsceneEnded();
+// Photo mode (PhotoModeKey): model at 100 %, motion blur, the fight and ride automatics and the cloud mode off; again
+// puts everything back. Returns the message to show.
+std::string PhotoModeToggle(::Config* config);
+bool PhotoModeOn();
+// The status line's text (StatusLine)
+std::string StatusLineText(::Config* config, float fps);
 // The scene's exposure the day and night switch goes by (DlssNr_Dx12.cpp); 0 while there is none.
 float DayNightExposure();
 // The scene and fight automatics: what the scene measure saw (DlssNr_AutoReading.h)

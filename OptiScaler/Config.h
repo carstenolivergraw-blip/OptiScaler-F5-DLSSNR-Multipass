@@ -540,6 +540,23 @@ class Config
     CustomOptional<float> DlssNrAutoCombatClarity { 0.15f }; // added to Clarity in a fight
     CustomOptional<bool> DlssNrAutoCombatNoDof { true };     // no depth of field in play during a fight
     CustomOptional<float> DlssNrAutoCombatHold { 4.0f };     // seconds the fight look stays after the action stops
+    // Cutscene automatic: letterbox bars give a film look (more glow and vignette, for effects that are on) and, with
+    // the camera switch, set the camera view back to the start view when the bars go
+    CustomOptional<bool> DlssNrAutoCutscene { false };
+    CustomOptional<float> DlssNrAutoCutsceneStrength { 1.0f };
+    CustomOptional<bool> DlssNrAutoCutsceneCamera { true };
+    // Ride automatic: fast, steady movement without hit flashes is riding: the fight look stays away, motion blur is
+    // scaled by RideBlur, and depth of field in play is off
+    CustomOptional<bool> DlssNrAutoRide { false };
+    CustomOptional<float> DlssNrAutoRideSensitivity { 0.5f };
+    CustomOptional<float> DlssNrAutoRideBlur { 1.2f };
+    CustomOptional<bool> DlssNrAutoRideNoDof { true };
+    // A small status line at the bottom of the screen: view, day/night, scene, fight, ride, cutscene, FPS
+    CustomOptional<bool> DlssNrStatusLine { false };
+    CustomOptional<int> DlssNrStatusLineKey { UnboundKey };
+    // Photo mode: one key sets the model to 100 % and motion blur and the cloud mode off for screenshots; again brings
+    // everything back
+    CustomOptional<int> DlssNrPhotoModeKey { UnboundKey };
     CustomOptional<bool> DlssNrProfileWithLook { true };
     CustomOptional<float> DlssNrLookFadeSeconds { 2.0f };
     CustomOptional<bool> DlssNrLookSplit { false };
@@ -1921,6 +1938,8 @@ class Config
     std::mutex _customIndexMutex;
 
     bool Reload(std::filesystem::path iniPath);
+    // The ini this config reads and saves
+    std::filesystem::path IniPath() const { return absoluteFileName; }
     void ReadDlssNr();
     void ReadDlssNrWeightsSets();
     size_t ApplyDlssNrSection(const DlssNrProfiles::Section& section);

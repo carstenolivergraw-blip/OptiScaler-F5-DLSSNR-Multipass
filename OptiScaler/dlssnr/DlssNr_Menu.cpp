@@ -78,6 +78,7 @@
 #include <vector>
 #include <unordered_map>
 #include <algorithm>
+#include <ctime>
 #include <cmath>
 #include <chrono>
 #include <cstdio>
@@ -8111,6 +8112,18 @@ std::string CameraViewTick(::Config* config, bool padInMenu)
     const bool pressed = down && !CameraView::wasDown && !padInMenu;
     CameraView::wasDown = down;
 
+    // A cutscene ended (letterbox bars gone): the game is back in its start view
+    if (config->DlssNrAutoCutscene.value_or_default() && config->DlssNrAutoCutsceneCamera.value_or_default() &&
+        DlssNr::AutoCutsceneEnded())
+    {
+        const bool startThird = config->DlssNrCameraStartThird.value_or_default();
+        if (CameraView::third != startThird)
+        {
+            CameraView::third = startThird;
+            return "After the cutscene: " + CameraView::Apply(config);
+        }
+    }
+
     if (pressed)
     {
         CameraView::third = !CameraView::third;
@@ -8128,6 +8141,75 @@ std::string CameraViewToggle(::Config* config)
 }
 
 bool CameraViewIsThird() { return CameraView::third; }
+
+namespace PhotoMode
+{
+static bool on = false;
+static DlssNrProfiles::Section saved;
+} // namespace PhotoMode
+
+std::string PhotoModeToggle(::Config* config)
+{
+    if (!PhotoMode::on)
+    {
+        PhotoMode::saved = config->FullSnapshot();
+        config->DlssNrModelResolutionAuto = false;
+        config->DlssNrWorkingScale = 1.0f;
+        config->DlssNrMotionBlur = false;
+        config->DlssNrCloudMode = false;
+        config->DlssNrAutoCombat = false;
+        config->DlssNrAutoRide = false;
+        PhotoMode::on = true;
+        return "Photo mode on: model 100 %, no motion blur";
+    }
+    config->ApplyAll(PhotoMode::saved);
+    PhotoMode::on = false;
+    return "Photo mode off: back to your settings";
+}
+
+bool PhotoModeOn() { return PhotoMode::on; }
+
+std::string StatusLineText(::Config* config, float fps)
+{
+    std::string text;
+    auto add = [&](const std::string& part) {
+        if (part.empty())
+            return;
+        if (!text.empty())
+            text += "  |  ";
+        text += part;
+    };
+    if (PhotoMode::on)
+        add("PHOTO");
+    if (config->DlssNrCameraSwitch.value_or_default())
+        add(CameraView::third ? "Third person" : "First person");
+    if (config->DlssNrDayNightAuto.value_or_default())
+        add(g_dayNightState == 1 ? "Night" : (g_dayNightState == 0 ? "Day" : "Day/night ?"));
+    add(g_lastProfileByKey);
+
+    const AutoReading seen = DlssNr::AutoSceneReading();
+    if (seen.valid)
+    {
+        const std::pair<const char*, float> scenes[] = { { "Indoors", seen.indoor }, { "Forest", seen.forest },
+                                                         { "Desert", seen.desert }, { "Rain", seen.rain },
+                                                         { "Night", seen.night } };
+        const auto* top = &scenes[0];
+        for (const auto& scene : scenes)
+            if (scene.second > top->second)
+                top = &scene;
+        if (config->DlssNrAutoScenes.value_or_default() && top->second > 0.2f)
+            add(std::string(top->first) + " " + std::to_string((int) std::lround(top->second * 100.0f)) + "%");
+        if (config->DlssNrAutoCombat.value_or_default() && seen.fight > 0.2f)
+            add("Fight");
+        if (config->DlssNrAutoRide.value_or_default() && seen.ride > 0.5f)
+            add("Riding");
+        if (seen.cutscene > 0.5f)
+            add("Cutscene");
+    }
+    if (fps > 0.0f)
+        add(std::to_string((int) std::lround(fps)) + " FPS");
+    return text;
+}
 
 std::string LoadProfileByName(::Config* config, const std::string& name)
 {
@@ -8557,12 +8639,14 @@ static const LookBool kLookBools[] = {
     LOOK_B(SharpByDistance), LOOK_B(SharpByMotion), LOOK_B(SharpenSkinOnly), LOOK_B(HudProtect), LOOK_B(IndoorMode),
     LOOK_B(LightHalfRes), LOOK_B(MergePasses), LOOK_B(ContactShadows), LOOK_B(Wetness), LOOK_B(WetnessAlways),
     LOOK_B(DistanceColour), LOOK_B(DayLight), LOOK_B(EyeSparkle), LOOK_B(LeafLight), LOOK_B(LocalAdapt),
-    LOOK_B(AutoScenes), LOOK_B(AutoCombat), LOOK_B(AutoCombatNoDof) };
+    LOOK_B(AutoScenes), LOOK_B(AutoCombat), LOOK_B(AutoCombatNoDof),
+    LOOK_B(AutoCutscene), LOOK_B(AutoCutsceneCamera), LOOK_B(AutoRide), LOOK_B(AutoRideNoDof) };
 static const LookFloat kLookFloats[] = {
     LOOK_B(ContactShadowsStrength), LOOK_B(ContactShadowsLength), LOOK_B(WetnessStrength),
     LOOK_B(DistanceColourStrength), LOOK_B(DayLightStrength), LOOK_B(EyeSparkleStrength),
     LOOK_B(LeafLightStrength), LOOK_B(LocalAdaptStrength),
     LOOK_B(AutoSceneIndoor), LOOK_B(AutoSceneForest), LOOK_B(AutoSceneDesert), LOOK_B(AutoSceneRain), LOOK_B(AutoSceneNight), LOOK_B(AutoSceneFade), LOOK_B(AutoCombatSensitivity), LOOK_B(AutoCombatBlur), LOOK_B(AutoCombatClarity), LOOK_B(AutoCombatHold),
+    LOOK_B(AutoCutsceneStrength), LOOK_B(AutoRideSensitivity), LOOK_B(AutoRideBlur),
     LOOK_B(AoStrength), LOOK_B(AoRadius), LOOK_B(IndirectStrength), LOOK_B(GodRaysStrength), LOOK_B(GodRaysLength),
     LOOK_B(EyeAdaptStrength), LOOK_B(EyeAdaptSpeed), LOOK_B(SkyGlareStrength), LOOK_B(SkinLightStrength),
     LOOK_B(AutoContrastStrength), LOOK_B(PerceptionStrength), LOOK_B(ColourAdaptStrength), LOOK_B(HazeStrength),
@@ -8958,6 +9042,13 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             const DlssNr::AutoReading seen = DlssNr::AutoSceneReading();
             if (!config->DlssNrAutoLook.value_or_default())
                 ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.3f, 1.0f), "Needs Auto look (on the first page of My look).");
+            {
+                bool status = config->DlssNrStatusLine.value_or_default();
+                if (ImGui::Checkbox("Status line at the bottom of the screen##myauto", &status))
+                    config->DlssNrStatusLine = status;
+                HelpMarker("A small line shows what is in force now: camera view, day or night, the profile, the scene, "
+                           "fight, riding, cutscene and FPS. Its key is in Keybinds.");
+            }
 
             {
                 bool on = config->DlssNrAutoScenes.value_or_default();
@@ -9007,6 +9098,45 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             }
             DeferredSlider("Hold (seconds)##myautofight", &config->DlssNrAutoCombatHold, 0.0f, 15.0f, 4.0f);
             ImGui::EndDisabled();
+            ImGui::Separator();
+
+            {
+                bool on = config->DlssNrAutoCutscene.value_or_default();
+                if (ImGui::Checkbox("Cutscene automatic##myautocut", &on))
+                    config->DlssNrAutoCutscene = on;
+                HelpMarker("Cutscenes show black bars at the top and bottom. While they are there: a film look (more "
+                           "glow around lights and vignette, for the effects you have on). With the camera switch on, "
+                           "the camera view is set back to the start view when the bars go, because the game is then "
+                           "back in that view.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrAutoCutscene.value_or_default());
+            DeferredSlider("Film look##myautocut", &config->DlssNrAutoCutsceneStrength, 0.0f, 2.0f, 1.0f);
+            {
+                bool camera = config->DlssNrAutoCutsceneCamera.value_or_default();
+                if (ImGui::Checkbox("Camera view back to the start view after a cutscene##myautocut", &camera))
+                    config->DlssNrAutoCutsceneCamera = camera;
+            }
+            ImGui::EndDisabled();
+            ImGui::Separator();
+
+            {
+                bool on = config->DlssNrAutoRide.value_or_default();
+                if (ImGui::Checkbox("Ride automatic##myautoride", &on))
+                    config->DlssNrAutoRide = on;
+                HelpMarker("Fast, steady movement across the picture without hit flashes counts as riding. Then the "
+                           "fight look stays away, motion blur is scaled for the feel of speed, and depth of field in "
+                           "play is off so the way ahead stays clear.");
+            }
+            ImGui::BeginDisabled(!config->DlssNrAutoRide.value_or_default());
+            DeferredSlider("Sensitivity##myautoride", &config->DlssNrAutoRideSensitivity, 0.0f, 1.0f, 0.5f);
+            DeferredSlider("Motion blur while riding##myautoride", &config->DlssNrAutoRideBlur, 0.0f, 2.0f, 1.2f);
+            HelpMarker("Your motion blur times this while riding: 1 = unchanged, 1.2 = a fifth more.");
+            {
+                bool noDof = config->DlssNrAutoRideNoDof.value_or_default();
+                if (ImGui::Checkbox("No depth of field while riding##myautoride", &noDof))
+                    config->DlssNrAutoRideNoDof = noDof;
+            }
+            ImGui::EndDisabled();
 
             // What is seen now
             ImGui::Separator();
@@ -9030,6 +9160,10 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
                     bar("Rain", seen.rain);
                     bar("Night", seen.night);
                 }
+                if (config->DlssNrAutoCutscene.value_or_default())
+                    bar("Cutscene", seen.cutscene);
+                if (config->DlssNrAutoRide.value_or_default())
+                    bar("Riding", seen.ride);
                 if (config->DlssNrAutoCombat.value_or_default())
                 {
                     bar("Fight", seen.fight);
@@ -9254,6 +9388,97 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
 
         if (NrCard card("Undo##myundo", menuResScale); card.IsOpen())
             RenderUndoLine(config, "card");
+
+        if (NrCard card("Backup of your setup##mybackup", menuResScale); card.IsOpen())
+        {
+            const std::filesystem::path backups = ProfileFolder().parent_path() / L"NRBackups";
+            static std::string backupMessage;
+            if (ImGui::Button("Back up the setup now##mybackup"))
+            {
+                std::error_code ec;
+                const auto now = std::chrono::system_clock::now();
+                const std::time_t t = std::chrono::system_clock::to_time_t(now);
+                std::tm local {};
+                localtime_s(&local, &t);
+                char stamp[32];
+                std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", &local);
+                const std::filesystem::path target = backups / stamp;
+                std::filesystem::create_directories(target / DlssNrProfiles::kFolderName, ec);
+                int copied = 0;
+                const std::filesystem::path ini = config->IniPath();
+                if (!ec && std::filesystem::exists(ini, ec) &&
+                    std::filesystem::copy_file(ini, target / ini.filename(),
+                                               std::filesystem::copy_options::overwrite_existing, ec))
+                    ++copied;
+                for (std::filesystem::directory_iterator it(ProfileFolder(), ec), end; !ec && it != end; it.increment(ec))
+                {
+                    std::error_code fileEc;
+                    if (it->is_regular_file(fileEc) &&
+                        std::filesystem::copy_file(it->path(), target / DlssNrProfiles::kFolderName / it->path().filename(),
+                                                   std::filesystem::copy_options::overwrite_existing, fileEc))
+                        ++copied;
+                }
+                backupMessage = std::string("Saved ") + std::to_string(copied) + " files to NRBackups\\" + stamp;
+            }
+            HelpMarker("Copies OptiScaler.ini and every NR profile into OptiScaler\\NRBackups\\<date and time>. "
+                       "Restore copies them back; restart the game afterwards so the ini is read again.");
+
+            // The backups, newest first
+            std::vector<std::filesystem::path> found;
+            {
+                std::error_code ec;
+                for (std::filesystem::directory_iterator it(backups, ec), end; !ec && it != end; it.increment(ec))
+                {
+                    std::error_code dirEc;
+                    if (it->is_directory(dirEc))
+                        found.push_back(it->path());
+                }
+                std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a > b; });
+            }
+            static int chosen = 0;
+            if (!found.empty())
+            {
+                chosen = std::clamp(chosen, 0, (int) found.size() - 1);
+                const std::string current = found[chosen].filename().string();
+                if (ImGui::BeginCombo("Backup##mybackup", current.c_str()))
+                {
+                    for (int i = 0; i < (int) found.size(); ++i)
+                    {
+                        if (ImGui::Selectable(found[i].filename().string().c_str(), i == chosen))
+                            chosen = i;
+                    }
+                    ImGui::EndCombo();
+                }
+                if (ImGui::Button("Restore this backup##mybackup"))
+                {
+                    std::error_code ec;
+                    int copied = 0;
+                    const std::filesystem::path source = found[chosen];
+                    const std::filesystem::path ini = config->IniPath();
+                    if (std::filesystem::exists(source / ini.filename(), ec) &&
+                        std::filesystem::copy_file(source / ini.filename(), ini,
+                                                   std::filesystem::copy_options::overwrite_existing, ec))
+                        ++copied;
+                    for (std::filesystem::directory_iterator it(source / DlssNrProfiles::kFolderName, ec), end;
+                         !ec && it != end; it.increment(ec))
+                    {
+                        std::error_code fileEc;
+                        if (it->is_regular_file(fileEc) &&
+                            std::filesystem::copy_file(it->path(), ProfileFolder() / it->path().filename(),
+                                                       std::filesystem::copy_options::overwrite_existing, fileEc))
+                            ++copied;
+                    }
+                    backupMessage = "Restored " + std::to_string(copied) + " files. Restart the game now, and do not "
+                                    "press Save before that.";
+                }
+            }
+            else
+            {
+                ImGui::TextDisabled("No backups yet.");
+            }
+            if (!backupMessage.empty())
+                ImGui::TextWrapped("%s", backupMessage.c_str());
+        }
 
         if (NrCard card("Camera: first and third person##mycam", menuResScale); card.IsOpen())
         {

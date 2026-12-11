@@ -321,6 +321,7 @@ inline constexpr std::string_view kLeftOutKeys[] = {
     "EyeSparkleStrength",
     "LeafLight", "LeafLightStrength", "LocalAdapt", "LocalAdaptStrength",
     "AutoScenes", "AutoSceneIndoor", "AutoSceneForest", "AutoSceneDesert", "AutoSceneRain", "AutoSceneNight", "AutoSceneFade", "AutoCombat", "AutoCombatSensitivity", "AutoCombatBlur", "AutoCombatClarity", "AutoCombatNoDof", "AutoCombatHold",
+    "AutoCutscene", "AutoCutsceneStrength", "AutoCutsceneCamera", "AutoRide", "AutoRideSensitivity", "AutoRideBlur", "AutoRideNoDof", "StatusLine", "StatusLineKey", "PhotoModeKey",
     "ProfileWithLook",
     "LookFadeSeconds",
     "LookSplit",
@@ -475,6 +476,7 @@ inline constexpr std::string_view kLookKeys[] = {
     "ContactShadows", "ContactShadowsStrength", "ContactShadowsLength", "Wetness", "WetnessStrength", "WetnessAlways", "DistanceColour", "DistanceColourStrength", "DayLight", "DayLightStrength", "EyeSparkle", "EyeSparkleStrength",
     "LeafLight", "LeafLightStrength", "LocalAdapt", "LocalAdaptStrength",
     "AutoScenes", "AutoSceneIndoor", "AutoSceneForest", "AutoSceneDesert", "AutoSceneRain", "AutoSceneNight", "AutoSceneFade", "AutoCombat", "AutoCombatSensitivity", "AutoCombatBlur", "AutoCombatClarity", "AutoCombatNoDof", "AutoCombatHold",
+    "AutoCutscene", "AutoCutsceneStrength", "AutoCutsceneCamera", "AutoRide", "AutoRideSensitivity", "AutoRideBlur", "AutoRideNoDof",
     // other sections of the ini: [FakeHDR], [Sharpness], [CAS]
     "FakeHdrEnabled", "FakeHdrAfterNr", "FakeHdrPower", "FakeHdrRadius1", "FakeHdrRadius2", "SharpenAfterNr",
     "OverrideSharpness", "Sharpness", "RcasEnabled", "ContrastEnabled", "Contrast",

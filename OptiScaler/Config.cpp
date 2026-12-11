@@ -1474,6 +1474,16 @@ void Config::ReadDlssNr()
     DlssNrAutoCombatClarity.set_from_config(readFloat("DlssNr", "AutoCombatClarity"));
     DlssNrAutoCombatNoDof.set_from_config(readBool("DlssNr", "AutoCombatNoDof"));
     DlssNrAutoCombatHold.set_from_config(readFloat("DlssNr", "AutoCombatHold"));
+    DlssNrAutoCutscene.set_from_config(readBool("DlssNr", "AutoCutscene"));
+    DlssNrAutoCutsceneStrength.set_from_config(readFloat("DlssNr", "AutoCutsceneStrength"));
+    DlssNrAutoCutsceneCamera.set_from_config(readBool("DlssNr", "AutoCutsceneCamera"));
+    DlssNrAutoRide.set_from_config(readBool("DlssNr", "AutoRide"));
+    DlssNrAutoRideSensitivity.set_from_config(readFloat("DlssNr", "AutoRideSensitivity"));
+    DlssNrAutoRideBlur.set_from_config(readFloat("DlssNr", "AutoRideBlur"));
+    DlssNrAutoRideNoDof.set_from_config(readBool("DlssNr", "AutoRideNoDof"));
+    DlssNrStatusLine.set_from_config(readBool("DlssNr", "StatusLine"));
+    DlssNrStatusLineKey.set_from_config(readInt("DlssNr", "StatusLineKey"));
+    DlssNrPhotoModeKey.set_from_config(readInt("DlssNr", "PhotoModeKey"));
     DlssNrProfileWithLook.set_from_config(readBool("DlssNr", "ProfileWithLook"));
     DlssNrLookFadeSeconds.set_from_config(readFloat("DlssNr", "LookFadeSeconds"));
     DlssNrLookSplit.set_from_config(readBool("DlssNr", "LookSplit"));
@@ -1958,6 +1968,22 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "AutoCombatClarity", GetFloatValue(c.DlssNrAutoCombatClarity.value_for_config()).c_str());
         out.SetValue("DlssNr", "AutoCombatNoDof", GetBoolValue(c.DlssNrAutoCombatNoDof.value_for_config()).c_str());
         out.SetValue("DlssNr", "AutoCombatHold", GetFloatValue(c.DlssNrAutoCombatHold.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoCutscene", GetBoolValue(c.DlssNrAutoCutscene.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoCutsceneStrength", GetFloatValue(c.DlssNrAutoCutsceneStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoCutsceneCamera", GetBoolValue(c.DlssNrAutoCutsceneCamera.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoRide", GetBoolValue(c.DlssNrAutoRide.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoRideSensitivity", GetFloatValue(c.DlssNrAutoRideSensitivity.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoRideBlur", GetFloatValue(c.DlssNrAutoRideBlur.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AutoRideNoDof", GetBoolValue(c.DlssNrAutoRideNoDof.value_for_config()).c_str());
+        out.SetValue("DlssNr", "StatusLine", GetBoolValue(c.DlssNrStatusLine.value_for_config()).c_str());
+        {
+            auto key = c.DlssNrStatusLineKey.value_for_config();
+            out.SetValue("DlssNr", "StatusLineKey", GetIntValue(key, key > 0).c_str());
+        }
+        {
+            auto key = c.DlssNrPhotoModeKey.value_for_config();
+            out.SetValue("DlssNr", "PhotoModeKey", GetIntValue(key, key > 0).c_str());
+        }
         out.SetValue("DlssNr", "ProfileWithLook", GetBoolValue(c.DlssNrProfileWithLook.value_for_config()).c_str());
         out.SetValue("DlssNr", "LookFadeSeconds", GetFloatValue(c.DlssNrLookFadeSeconds.value_for_config()).c_str());
         out.SetValue("DlssNr", "LookSplit", GetBoolValue(c.DlssNrLookSplit.value_for_config()).c_str());
@@ -2972,6 +2998,13 @@ static const std::vector<LookField>& LookFields()
         LOOK_FIELD("AutoCombatClarity", "", DlssNrAutoCombatClarity),
         LOOK_FIELD("AutoCombatNoDof", "", DlssNrAutoCombatNoDof),
         LOOK_FIELD("AutoCombatHold", "", DlssNrAutoCombatHold),
+        LOOK_FIELD("AutoCutscene", "", DlssNrAutoCutscene),
+        LOOK_FIELD("AutoCutsceneStrength", "", DlssNrAutoCutsceneStrength),
+        LOOK_FIELD("AutoCutsceneCamera", "", DlssNrAutoCutsceneCamera),
+        LOOK_FIELD("AutoRide", "", DlssNrAutoRide),
+        LOOK_FIELD("AutoRideSensitivity", "", DlssNrAutoRideSensitivity),
+        LOOK_FIELD("AutoRideBlur", "", DlssNrAutoRideBlur),
+        LOOK_FIELD("AutoRideNoDof", "", DlssNrAutoRideNoDof),
         LOOK_FIELD("FakeHdrEnabled", "", FakeHdrEnabled),
         LOOK_FIELD("FakeHdrAfterNr", "", FakeHdrAfterNr),
         LOOK_FIELD("FakeHdrPower", "", FakeHdrPower),

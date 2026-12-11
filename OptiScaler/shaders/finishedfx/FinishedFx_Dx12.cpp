@@ -641,7 +641,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 // brightest and the middle (luma), valid; eased over a second or two. Texel 2: the scene's average colour (linear),
 // eased over a few seconds. Texel 3: sky share, sky brightness, indoors (0..1, eased), valid. Texel 4: forest, desert,
 // fog, dusk. Texel 5: rain, wet level, streak share, valid. Texel 6, a fight: eased 0..1, the change across the
-// picture this frame, the share of hit flashes, valid. Rows 1 to 18 keep this frame's 32x18 brightness grid for the
+// picture this frame, the share of hit flashes, valid. Texel 7: letterbox bars 0..1 (eased), -, -, valid. Rows 1 to 18 keep this frame's 32x18 brightness grid for the
 // next frame's comparison (the texture is 32x19).
 // A0 eye strength, A1 eye speed, A2 fight sensitivity; Flags 4 starts over.
 const char* kEyeMeasure = R"(
@@ -663,6 +663,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float skyN = 0.0, skyL = 0.0;
     float streakN = 0.0, farN = 0.0;
     float change = 0.0, flashN = 0.0, gridN = 0.0;
+    float topDark = 0.0, bottomDark = 0.0, middleLit = 0.0;
     const bool haveDepth = (Flags & 128u) != 0;
     [loop] for (int y = 0; y < 18; ++y)
     {
@@ -687,6 +688,13 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                 gridN += 1.0;
             }
             Adapt[uint2(x, y + 1)] = float4(l, 0.0, 0.0, 1.0);
+            // Letterbox (cutscenes): the top and bottom rows black across the width while the middle is lit
+            if (y == 0)
+                topDark += l < 0.02 ? 1.0 : 0.0;
+            if (y == 17)
+                bottomDark += l < 0.02 ? 1.0 : 0.0;
+            if (y == 9)
+                middleLit += l > 0.04 ? 1.0 : 0.0;
             if (haveDepth && DepthNear(uv) < 1e-6)
             {
                 skyN += 1.0;
@@ -784,6 +792,12 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     const bool fok = pf.w > 0.5 && all(isfinite(pf)) && !start;
     const float fight = fok ? lerp(pf.x, fightNow, fightNow > pf.x ? 0.08 : 0.02) : 0.0;
     Adapt[uint2(6, 0)] = float4(fight, changeNow, flashes, 1.0);
+
+    // A cutscene: letterbox bars (subtitles may light part of the bottom one), eased over a few frames
+    const float barsNow = (topDark >= 31.0 && bottomDark >= 24.0 && middleLit >= 4.0) ? 1.0 : 0.0;
+    const float4 pc = Adapt[uint2(7, 0)];
+    const bool cok = pc.w > 0.5 && all(isfinite(pc)) && !start;
+    Adapt[uint2(7, 0)] = float4(cok ? lerp(pc.x, barsNow, 0.1) : barsNow, 0.0, 0.0, 1.0);
 }
 )";
 
