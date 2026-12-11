@@ -156,6 +156,12 @@ void UpdateF5LowHint(::Config* config);
 std::string LoadNextProfile(::Config* config, bool& ok, int step = 1);
 // Loads the NR profile with this name (the automatic day and night switch). Empty: loaded; else the reason it was not.
 std::string LoadProfileByName(::Config* config, const std::string& name);
+// Camera view ([DlssNr] CameraSwitch): a look for first and one for third person, switched with the game's camera
+// button. Once a frame: polls the controller (not while it works the open menu) and loads the view's look on a press;
+// returns a message when it switched. CameraViewToggle flips it (the CameraKey, the menu).
+std::string CameraViewTick(::Config* config, bool padInMenu);
+std::string CameraViewToggle(::Config* config);
+bool CameraViewIsThird();
 // The scene's exposure the day and night switch goes by (DlssNr_Dx12.cpp); 0 while there is none.
 float DayNightExposure();
 // The scene and fight automatics: what the scene measure saw (DlssNr_AutoReading.h)

@@ -17,6 +17,7 @@
 #include <shaders/dlssnr/DlssNr_RegionLook.h>
 #include <shaders/dlssnr/DlssNr_SkinScatter.h>
 #include <chrono>
+#include <Xinput.h>
 #include "DlssNr_KernelSet.h"
 #include "DlssNr_KernelRegs.h"
 #include "DlssNr_Engine.h"
@@ -7977,6 +7978,157 @@ std::string LoadNextProfile(::Config* config, bool& ok, int step)
     return lutNote.empty() ? shown : shown + " (" + lutNote + ")";
 }
 
+// Loads one look by its profile name, with its day/night partner: at night with the day/night switch on, the night half
+static std::string LoadLookNamed(::Config* config, const std::string& name, bool& ok)
+{
+    ok = false;
+    const std::vector<ProfileEntry> all = ScanProfileFolder();
+    const ProfileEntry* pick = nullptr;
+    for (const ProfileEntry& entry : all)
+    {
+        if (DlssNrProfiles::EqualNoCase(entry.name, name))
+        {
+            pick = &entry;
+            break;
+        }
+    }
+    if (!pick)
+        return "no profile named " + name;
+
+    PairDayNight(config, all, pick->name);
+    if (config->DlssNrDayNightAuto.value_or_default() && g_dayNightState == 1 &&
+        config->DlssNrProfileWithLook.value_or_default())
+    {
+        if (const ProfileEntry* partner = PartnerOf(all, pick->name))
+        {
+            if (DlssNrProfiles::TimeOfName(partner->name) == 1)
+                pick = partner;
+        }
+    }
+
+    const bool finishedBefore = config->DlssNrFinishedPicture.value_or_default();
+    std::string error;
+    std::string lutNote;
+    if (!config->LoadDlssNrProfile(pick->path, error, lutNote))
+        return "could not load " + pick->name + ": " + error;
+    if (finishedBefore && !config->DlssNrFinishedPicture.value_or_default())
+        RetryNr();
+    DlssNr::ExposureScan::LoadAnchors(config->DlssNrScanAnchors.value_or_default());
+    g_lastProfileByKey = pick->name;
+    ok = true;
+    return pick->name;
+}
+
+namespace CameraView
+{
+static bool third = true;
+static bool started = false;
+static bool applied = false;
+static bool wasDown = false;
+using GetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+static GetStateFn getState = nullptr;
+static bool looked = false;
+
+// The game's own XInput; our calls pass the hooks untouched (they come from this module)
+static GetStateFn GetState()
+{
+    if (!looked)
+    {
+        looked = true;
+        for (const wchar_t* dll : { L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll" })
+        {
+            HMODULE module = GetModuleHandleW(dll);
+            if (!module && wcscmp(dll, L"xinput1_4.dll") == 0)
+                module = LoadLibraryW(dll);
+            if (module)
+            {
+                getState = reinterpret_cast<GetStateFn>(GetProcAddress(module, "XInputGetState"));
+                if (getState)
+                    break;
+            }
+        }
+    }
+    return getState;
+}
+
+static WORD ButtonMask(int button)
+{
+    switch (button)
+    {
+    case 1:
+        return XINPUT_GAMEPAD_RIGHT_THUMB;
+    case 2:
+        return XINPUT_GAMEPAD_LEFT_THUMB;
+    case 3:
+        return XINPUT_GAMEPAD_DPAD_DOWN;
+    default:
+        return XINPUT_GAMEPAD_BACK;
+    }
+}
+
+static std::string Apply(::Config* config)
+{
+    const std::string name = third ? config->DlssNrCameraThirdProfile.value_or_default()
+                                   : config->DlssNrCameraFirstProfile.value_or_default();
+    applied = true;
+    if (name.empty() || name == "auto")
+        return std::string(third ? "Third person" : "First person") + " (no profile chosen)";
+    bool ok = false;
+    const std::string loaded = LoadLookNamed(config, name, ok);
+    return std::string(third ? "Third person: " : "First person: ") + loaded;
+}
+} // namespace CameraView
+
+std::string CameraViewTick(::Config* config, bool padInMenu)
+{
+    if (!config->DlssNrCameraSwitch.value_or_default())
+    {
+        CameraView::started = false;
+        return {};
+    }
+    if (!CameraView::started)
+    {
+        CameraView::started = true;
+        CameraView::third = config->DlssNrCameraStartThird.value_or_default();
+        CameraView::applied = false;
+        CameraView::wasDown = true; // a button held while it turns on is not a press
+    }
+
+    bool down = false;
+    if (auto getState = CameraView::GetState())
+    {
+        const WORD mask = CameraView::ButtonMask(config->DlssNrCameraButton.value_or_default());
+        for (DWORD pad = 0; pad < 4; ++pad)
+        {
+            XINPUT_STATE state {};
+            if (getState(pad, &state) == ERROR_SUCCESS && (state.Gamepad.wButtons & mask) != 0)
+            {
+                down = true;
+                break;
+            }
+        }
+    }
+    const bool pressed = down && !CameraView::wasDown && !padInMenu;
+    CameraView::wasDown = down;
+
+    if (pressed)
+    {
+        CameraView::third = !CameraView::third;
+        return CameraView::Apply(config);
+    }
+    if (!CameraView::applied)
+        return CameraView::Apply(config);
+    return {};
+}
+
+std::string CameraViewToggle(::Config* config)
+{
+    CameraView::third = !CameraView::third;
+    return CameraView::Apply(config);
+}
+
+bool CameraViewIsThird() { return CameraView::third; }
+
 std::string LoadProfileByName(::Config* config, const std::string& name)
 {
     const std::vector<ProfileEntry> profiles = ScanProfileFolder();
@@ -9102,6 +9254,69 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
 
         if (NrCard card("Undo##myundo", menuResScale); card.IsOpen())
             RenderUndoLine(config, "card");
+
+        if (NrCard card("Camera: first and third person##mycam", menuResScale); card.IsOpen())
+        {
+            bool on = config->DlssNrCameraSwitch.value_or_default();
+            if (ImGui::Checkbox("Switch the look with the camera##mycam", &on))
+                config->DlssNrCameraSwitch = on;
+            HelpMarker("Press the game's camera button and the look follows: one profile for first person (the human "
+                       "eye: glare, glow, eye adaptation) and one for third person (the game view). Each brings its "
+                       "own day and night half. If the look ever shows the wrong view (a cutscene changed the camera), "
+                       "press \"Switch now\" or the Camera view key once.");
+            ImGui::BeginDisabled(!config->DlssNrCameraSwitch.value_or_default());
+
+            // The looks to choose from: one entry per look (its day half)
+            static std::vector<std::string> looks;
+            static auto lastScan = std::chrono::steady_clock::time_point {};
+            const auto now = std::chrono::steady_clock::now();
+            if (looks.empty() || now - lastScan > std::chrono::seconds(3))
+            {
+                lastScan = now;
+                looks.clear();
+                const std::vector<ProfileEntry> all = ScanProfileFolder();
+                for (const ProfileEntry& entry : all)
+                {
+                    if (DlssNrProfiles::TimeOfName(entry.name) == 1 && PartnerOf(all, entry.name))
+                        continue;
+                    looks.push_back(entry.name);
+                }
+            }
+            auto pickLook = [&](const char* label, CustomOptional<std::string>& value) {
+                std::string current = value.value_or_default();
+                if (current == "auto")
+                    current.clear();
+                if (ImGui::BeginCombo(label, current.empty() ? "(none)" : current.c_str()))
+                {
+                    for (const std::string& look : looks)
+                    {
+                        if (ImGui::Selectable(look.c_str(), DlssNrProfiles::EqualNoCase(look, current)))
+                            value = look;
+                    }
+                    ImGui::EndCombo();
+                }
+            };
+            pickLook("First person look##mycam", config->DlssNrCameraFirstProfile);
+            pickLook("Third person look##mycam", config->DlssNrCameraThirdProfile);
+
+            const char* buttons[] = { "View / Back / Share / Select", "Right stick click", "Left stick click",
+                                      "D-pad down" };
+            int button = std::clamp(config->DlssNrCameraButton.value_or_default(), 0, 3);
+            if (ImGui::Combo("Camera button##mycam", &button, buttons, IM_ARRAYSIZE(buttons)))
+                config->DlssNrCameraButton = button;
+            bool startThird = config->DlssNrCameraStartThird.value_or_default();
+            if (ImGui::Checkbox("The game starts in third person##mycam", &startThird))
+                config->DlssNrCameraStartThird = startThird;
+
+            ImGui::Text("Now: %s", CameraViewIsThird() ? "third person" : "first person");
+            ImGui::SameLine();
+            if (ImGui::Button("Switch now##mycam"))
+            {
+                const std::string message = CameraViewToggle(config);
+                LOG_INFO("Camera view: {}", message);
+            }
+            ImGui::EndDisabled();
+        }
 
         if (NrCard card("Controller with the menu open##mypad", menuResScale); card.IsOpen())
         {

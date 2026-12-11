@@ -1495,6 +1495,12 @@ void Config::ReadDlssNr()
     DlssNrTvMinWidth.set_from_config(readUInt("DlssNr", "TvMinWidth"));
     DlssNrDayNightAuto.set_from_config(readBool("DlssNr", "DayNightAuto"));
     DlssNrDayNightDayProfile.set_from_config(readString("DlssNr", "DayNightDayProfile"));
+    DlssNrCameraSwitch.set_from_config(readBool("DlssNr", "CameraSwitch"));
+    DlssNrCameraFirstProfile.set_from_config(readString("DlssNr", "CameraFirstProfile"));
+    DlssNrCameraThirdProfile.set_from_config(readString("DlssNr", "CameraThirdProfile"));
+    DlssNrCameraButton.set_from_config(readInt("DlssNr", "CameraButton"));
+    DlssNrCameraStartThird.set_from_config(readBool("DlssNr", "CameraStartThird"));
+    DlssNrCameraKey.set_from_config(readInt("DlssNr", "CameraKey"));
     DlssNrDayNightNightProfile.set_from_config(readString("DlssNr", "DayNightNightProfile"));
     DlssNrDayNightThreshold.set_from_config(readFloat("DlssNr", "DayNightThreshold"));
     DlssNrDayNightHoldSeconds.set_from_config(readFloat("DlssNr", "DayNightHoldSeconds"));
@@ -1976,6 +1982,15 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "TvMinWidth", GetIntValue(c.DlssNrTvMinWidth.value_for_config()).c_str());
         out.SetValue("DlssNr", "DayNightAuto", GetBoolValue(c.DlssNrDayNightAuto.value_for_config()).c_str());
         out.SetValue("DlssNr", "DayNightDayProfile", c.DlssNrDayNightDayProfile.value_for_config_or("auto").c_str());
+        out.SetValue("DlssNr", "CameraSwitch", GetBoolValue(c.DlssNrCameraSwitch.value_for_config()).c_str());
+        out.SetValue("DlssNr", "CameraFirstProfile", c.DlssNrCameraFirstProfile.value_for_config_or("auto").c_str());
+        out.SetValue("DlssNr", "CameraThirdProfile", c.DlssNrCameraThirdProfile.value_for_config_or("auto").c_str());
+        out.SetValue("DlssNr", "CameraButton", GetIntValue(c.DlssNrCameraButton.value_for_config()).c_str());
+        out.SetValue("DlssNr", "CameraStartThird", GetBoolValue(c.DlssNrCameraStartThird.value_for_config()).c_str());
+        {
+            auto cameraKey = c.DlssNrCameraKey.value_for_config();
+            out.SetValue("DlssNr", "CameraKey", GetIntValue(cameraKey, cameraKey > 0).c_str());
+        }
         out.SetValue("DlssNr", "DayNightNightProfile",
                      c.DlssNrDayNightNightProfile.value_for_config_or("auto").c_str());
         out.SetValue("DlssNr", "DayNightThreshold", GetFloatValue(c.DlssNrDayNightThreshold.value_for_config()).c_str());

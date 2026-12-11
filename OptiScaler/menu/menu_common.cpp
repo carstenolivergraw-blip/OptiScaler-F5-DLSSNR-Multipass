@@ -263,6 +263,7 @@ static bool inputNrProfileBack = false;
 static bool inputNrCompareShot = false;
 static bool inputLookToggle = false;
 static bool inputLookSplit = false;
+static bool inputCameraView = false;
 static bool inputHdrCompare = false;
 static bool capturingKey = false;
 
@@ -413,6 +414,8 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
                       "My look key pressed, will be turning the look off or on");
         CheckShortcut(config->DlssNrLookSplitKey.value_or_default(), inputLookSplit,
                       "Look split view key pressed, will be turning the split view off or on");
+        CheckShortcut(config->DlssNrCameraKey.value_or_default(), inputCameraView,
+                      "Camera view key pressed, will be switching first / third person look");
         CheckShortcut(config->HdrCompareKey.value_or_default(), inputHdrCompare,
                       "HDR compare key pressed, will be flipping Convert");
     }
@@ -2052,6 +2055,24 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
         // A change of look fades on; undo keeps the last changes made in the menu
         config->LookFadeTick();
         DlssNr::UndoTick(config, _isVisible);
+        // Camera view: the game's camera button (or the Camera view key) switches the first / third person look
+        {
+            std::string camera = DlssNr::CameraViewTick(config, _isVisible && !padToGameNow);
+            if (inputCameraView)
+            {
+                inputCameraView = false;
+                if (config->DlssNrCameraSwitch.value_or_default())
+                    camera = DlssNr::CameraViewToggle(config);
+            }
+            if (!camera.empty())
+            {
+                LOG_INFO("Camera view: {}", camera);
+                ImGuiToast toast { ImGuiToastType::Info, 1500 };
+                toast.setTitle("Camera");
+                toast.setContent("%s", camera.c_str());
+                ImGui::InsertNotification(toast);
+            }
+        }
         if (inputLookSplit)
         {
             inputLookSplit = false;
@@ -10095,6 +10116,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         static auto nrCompareShot = Keybind("NR comparison screenshot", 18);
         static auto lookToggle = Keybind("My look on / off", 19);
         static auto lookSplit = Keybind("Split view (look | original)", 20);
+        static auto cameraView = Keybind("Camera view (first / third person)", 21);
 
         menu.Render(config->ShortcutKey);
         fpsOverlay.Render(config->FpsShortcutKey);
@@ -10107,6 +10129,7 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         nrCompareShot.Render(config->DlssNrCompareShotKey);
         lookToggle.Render(config->DlssNrLookToggleKey);
         lookSplit.Render(config->DlssNrLookSplitKey);
+        cameraView.Render(config->DlssNrCameraKey);
 
         ImGui::Spacing();
         bool padToGame = config->MenuPadToGame.value_or_default();

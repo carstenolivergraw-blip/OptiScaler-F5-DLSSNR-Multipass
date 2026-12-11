@@ -570,6 +570,15 @@ class Config
     CustomOptional<std::string> DlssNrDayNightNightProfile { "2 Nacht" };
     CustomOptional<float> DlssNrDayNightThreshold { 0.0f };
     CustomOptional<float> DlssNrDayNightHoldSeconds { 20.0f };
+    // Camera view: a look for first person and one for third person, switched with the game's camera button on the
+    // controller (CameraButton: 0 View/Back/Share/Select, 1 right stick click, 2 left stick click, 3 D-pad down) or the
+    // CameraKey. Each view's profile brings its own day/night half. CameraStartThird: the view when the game starts.
+    CustomOptional<bool> DlssNrCameraSwitch { false };
+    CustomOptional<std::string> DlssNrCameraFirstProfile { "" };
+    CustomOptional<std::string> DlssNrCameraThirdProfile { "" };
+    CustomOptional<int> DlssNrCameraButton { 0 };
+    CustomOptional<bool> DlssNrCameraStartThird { true };
+    CustomOptional<int> DlssNrCameraKey { UnboundKey };
     // HDR output: flips [HDR] Convert live (the A/B against how Windows shows the game). Unbound by default.
     CustomOptional<int> HdrCompareKey { UnboundKey };
     // The model's render preset hint: 1 Preset A (the main model), 2 Preset B (the small model, 310.9 DLLs only); 0 and
