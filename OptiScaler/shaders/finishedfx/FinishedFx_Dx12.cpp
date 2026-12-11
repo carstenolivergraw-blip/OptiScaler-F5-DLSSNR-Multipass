@@ -746,7 +746,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
     const float3 avg = colour / n;
     const float4 pc = Adapt[uint2(2, 0)];
-    const bool cok = pBars.w > 0.5 && all(isfinite(pBars)) && !start;
+    const bool cok = pc.w > 0.5 && all(isfinite(pc)) && !start;
     Adapt[uint2(2, 0)] = cok ? float4(lerp(pc.rgb, avg, 0.01), 1.0) : float4(avg, 1.0);
 
     // Indoors: no sky in view and dimmer light (a cave, a house); without depth: never
@@ -796,8 +796,8 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     // A cutscene: letterbox bars (subtitles may light part of the bottom one), eased over a few frames
     const float barsNow = (topDark >= 31.0 && bottomDark >= 24.0 && middleLit >= 4.0) ? 1.0 : 0.0;
     const float4 pBars = Adapt[uint2(7, 0)];
-    const bool cok = pBars.w > 0.5 && all(isfinite(pBars)) && !start;
-    Adapt[uint2(7, 0)] = float4(cok ? lerp(pBars.x, barsNow, 0.1) : barsNow, 0.0, 0.0, 1.0);
+    const bool barsOk = pBars.w > 0.5 && all(isfinite(pBars)) && !start;
+    Adapt[uint2(7, 0)] = float4(barsOk ? lerp(pBars.x, barsNow, 0.1) : barsNow, 0.0, 0.0, 1.0);
 }
 )";
 
