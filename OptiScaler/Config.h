@@ -1895,6 +1895,8 @@ class Config
     bool LookFading() const;
     // Everything a profile can hold (kept keys and the look), for undo; ApplyAll sets both at once
     DlssNrProfiles::Section FullSnapshot();
+    // The ini this config reads and saves
+    std::filesystem::path IniPath() const { return absoluteFileName; }
     void ApplyAll(const DlssNrProfiles::Section& all);
     void RevertDlssNrToSaved();
     DlssNrProfiles::Section DlssNrSnapshot();
@@ -1938,8 +1940,6 @@ class Config
     std::mutex _customIndexMutex;
 
     bool Reload(std::filesystem::path iniPath);
-    // The ini this config reads and saves
-    std::filesystem::path IniPath() const { return absoluteFileName; }
     void ReadDlssNr();
     void ReadDlssNrWeightsSets();
     size_t ApplyDlssNrSection(const DlssNrProfiles::Section& section);
