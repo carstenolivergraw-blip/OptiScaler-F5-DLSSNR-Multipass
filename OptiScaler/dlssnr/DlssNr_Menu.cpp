@@ -8023,6 +8023,7 @@ static std::string LoadLookNamed(::Config* config, const std::string& name, bool
 namespace CameraView
 {
 static bool third = true;
+static int stage = 1; // place in the game's circle of views, from 1
 static bool started = false;
 static bool applied = false;
 static bool wasDown = false;
@@ -8067,16 +8068,54 @@ static WORD ButtonMask(int button)
     }
 }
 
+static int Stages(::Config* config) { return std::clamp(config->DlssNrCameraStages.value_or_default(), 2, 8); }
+static int FirstStage(::Config* config)
+{
+    return std::clamp(config->DlssNrCameraFirstStage.value_or_default(), 1, Stages(config));
+}
+static int StartStage(::Config* config)
+{
+    if (!config->DlssNrCameraStartThird.value_or_default())
+        return FirstStage(config);
+    return std::clamp(config->DlssNrCameraStartStage.value_or_default(), 1, Stages(config));
+}
+// A third person view other than first person, for the plain switch: the start view, or the one after first person
+static int ThirdStage(::Config* config)
+{
+    const int start = StartStage(config);
+    if (start != FirstStage(config))
+        return start;
+    return FirstStage(config) % Stages(config) + 1;
+}
+static void SetStage(::Config* config, int value)
+{
+    stage = std::clamp(value, 1, Stages(config));
+    third = stage != FirstStage(config);
+}
+
 static std::string Apply(::Config* config)
 {
     const std::string name = third ? config->DlssNrCameraThirdProfile.value_or_default()
                                    : config->DlssNrCameraFirstProfile.value_or_default();
     applied = true;
+    const std::string view = std::string(third ? "Third person " : "First person ") + std::to_string(stage) + "/" +
+                             std::to_string(Stages(config));
     if (name.empty() || name == "auto")
-        return std::string(third ? "Third person" : "First person") + " (no profile chosen)";
+        return view + " (no profile chosen)";
     bool ok = false;
     const std::string loaded = LoadLookNamed(config, name, ok);
-    return std::string(third ? "Third person: " : "First person: ") + loaded;
+    return view + ": " + loaded;
+}
+
+// The next press: one step on in the circle. The look loads only when the view changes between first and third.
+static std::string Step(::Config* config)
+{
+    const bool wasThird = third;
+    SetStage(config, stage % Stages(config) + 1);
+    if (third == wasThird && applied)
+        return std::string(third ? "Third person " : "First person ") + std::to_string(stage) + "/" +
+               std::to_string(Stages(config));
+    return Apply(config);
 }
 } // namespace CameraView
 
@@ -8090,7 +8129,7 @@ std::string CameraViewTick(::Config* config, bool padInMenu)
     if (!CameraView::started)
     {
         CameraView::started = true;
-        CameraView::third = config->DlssNrCameraStartThird.value_or_default();
+        CameraView::SetStage(config, CameraView::StartStage(config));
         CameraView::applied = false;
         CameraView::wasDown = true; // a button held while it turns on is not a press
     }
@@ -8116,31 +8155,55 @@ std::string CameraViewTick(::Config* config, bool padInMenu)
     if (config->DlssNrAutoCutscene.value_or_default() && config->DlssNrAutoCutsceneCamera.value_or_default() &&
         DlssNr::AutoCutsceneEnded())
     {
-        const bool startThird = config->DlssNrCameraStartThird.value_or_default();
-        if (CameraView::third != startThird)
+        const int start = CameraView::StartStage(config);
+        if (CameraView::stage != start)
         {
-            CameraView::third = startThird;
-            return "After the cutscene: " + CameraView::Apply(config);
+            const bool wasThird = CameraView::third;
+            CameraView::SetStage(config, start);
+            if (CameraView::third != wasThird)
+                return "After the cutscene: " + CameraView::Apply(config);
         }
     }
 
-    if (pressed)
+    // The circle got shorter in the menu
+    if (CameraView::stage > CameraView::Stages(config) ||
+        CameraView::third != (CameraView::stage != CameraView::FirstStage(config)))
     {
-        CameraView::third = !CameraView::third;
-        return CameraView::Apply(config);
+        const bool wasThird = CameraView::third;
+        CameraView::SetStage(config, CameraView::stage);
+        if (CameraView::third != wasThird)
+            return CameraView::Apply(config);
     }
+
+    if (pressed)
+        return CameraView::Step(config);
     if (!CameraView::applied)
         return CameraView::Apply(config);
     return {};
 }
 
+// The key and the menu: between first person and the start view (a resync when the look shows the wrong view)
 std::string CameraViewToggle(::Config* config)
 {
-    CameraView::third = !CameraView::third;
+    CameraView::SetStage(config, CameraView::third ? CameraView::FirstStage(config) : CameraView::ThirdStage(config));
+    return CameraView::Apply(config);
+}
+
+std::string CameraViewSetFirst(::Config* config)
+{
+    CameraView::SetStage(config, CameraView::FirstStage(config));
+    return CameraView::Apply(config);
+}
+
+std::string CameraViewSetStart(::Config* config)
+{
+    CameraView::SetStage(config, CameraView::ThirdStage(config));
     return CameraView::Apply(config);
 }
 
 bool CameraViewIsThird() { return CameraView::third; }
+int CameraViewStage() { return CameraView::stage; }
+int CameraViewStages(::Config* config) { return CameraView::Stages(config); }
 
 namespace PhotoMode
 {
@@ -8182,7 +8245,8 @@ std::string StatusLineText(::Config* config, float fps)
     if (PhotoMode::on)
         add("PHOTO");
     if (config->DlssNrCameraSwitch.value_or_default())
-        add(CameraView::third ? "Third person" : "First person");
+        add(std::string(CameraView::third ? "Third " : "First ") + std::to_string(CameraView::stage) + "/" +
+            std::to_string(CameraView::Stages(config)));
     if (config->DlssNrDayNightAuto.value_or_default())
         add(g_dayNightState == 1 ? "Night" : (g_dayNightState == 0 ? "Day" : "Day/night ?"));
     add(g_lastProfileByKey);
@@ -9533,13 +9597,32 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             if (ImGui::Checkbox("The game starts in third person##mycam", &startThird))
                 config->DlssNrCameraStartThird = startThird;
 
-            ImGui::Text("Now: %s", CameraViewIsThird() ? "third person" : "first person");
+            int stages = CameraViewStages(config);
+            if (ImGui::SliderInt("Views in the camera circle##mycam", &stages, 2, 8))
+                config->DlssNrCameraStages = stages;
+            HelpMarker("How many views the camera button goes through before it is back at the start. Crimson "
+                       "Desert: 5 (four third person distances, then first person). 2 is a plain switch.");
+            int firstStage = std::clamp(config->DlssNrCameraFirstStage.value_or_default(), 1, stages);
+            if (ImGui::SliderInt("First person is view number##mycam", &firstStage, 1, stages))
+                config->DlssNrCameraFirstStage = firstStage;
+            ImGui::BeginDisabled(!startThird);
+            int startStage = std::clamp(config->DlssNrCameraStartStage.value_or_default(), 1, stages);
+            if (ImGui::SliderInt("The game starts at view number##mycam", &startStage, 1, stages))
+                config->DlssNrCameraStartStage = startStage;
+            ImGui::EndDisabled();
+            HelpMarker("Count the views in the order the button reaches them, starting with the view the game "
+                       "starts in as 1.");
+
+            ImGui::Text("Now: %s, view %d of %d", CameraViewIsThird() ? "third person" : "first person",
+                        CameraViewStage(), stages);
+            if (ImGui::Button("I am in first person now##mycam"))
+                LOG_INFO("Camera view: {}", CameraViewSetFirst(config));
             ImGui::SameLine();
-            if (ImGui::Button("Switch now##mycam"))
-            {
-                const std::string message = CameraViewToggle(config);
-                LOG_INFO("Camera view: {}", message);
-            }
+            if (ImGui::Button("I am at the start view now##mycam"))
+                LOG_INFO("Camera view: {}", CameraViewSetStart(config));
+            HelpMarker("If the look ever shows the wrong view, tell it where the game's camera is now. The Camera "
+                       "view key does the same: from third person to first person, from first person to the start "
+                       "view.");
             ImGui::EndDisabled();
         }
 

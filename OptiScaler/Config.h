@@ -595,6 +595,12 @@ class Config
     CustomOptional<std::string> DlssNrCameraThirdProfile { "" };
     CustomOptional<int> DlssNrCameraButton { 0 };
     CustomOptional<bool> DlssNrCameraStartThird { true };
+    // The game's camera button walks through several views in a circle (Crimson Desert: four third person distances,
+    // then first person). CameraStages: how many views the circle has; CameraFirstStage: which of them is first person;
+    // CameraStartStage: the view the game starts in. Counted in the order the button reaches them, from 1.
+    CustomOptional<int> DlssNrCameraStages { 5 };
+    CustomOptional<int> DlssNrCameraFirstStage { 5 };
+    CustomOptional<int> DlssNrCameraStartStage { 1 };
     CustomOptional<int> DlssNrCameraKey { UnboundKey };
     // HDR output: flips [HDR] Convert live (the A/B against how Windows shows the game). Unbound by default.
     CustomOptional<int> HdrCompareKey { UnboundKey };

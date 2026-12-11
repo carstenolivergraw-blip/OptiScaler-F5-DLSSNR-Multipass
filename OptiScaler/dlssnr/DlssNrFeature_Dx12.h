@@ -162,6 +162,12 @@ std::string LoadProfileByName(::Config* config, const std::string& name);
 std::string CameraViewTick(::Config* config, bool padInMenu);
 std::string CameraViewToggle(::Config* config);
 bool CameraViewIsThird();
+// The view's place in the game's circle, from 1, and the circle's length
+int CameraViewStage();
+int CameraViewStages(::Config* config);
+// Resync by hand: the game shows first person now / the start view now
+std::string CameraViewSetFirst(::Config* config);
+std::string CameraViewSetStart(::Config* config);
 // The cutscene automatic: true once after letterbox bars went away
 bool AutoCutsceneEnded();
 // Photo mode (PhotoModeKey): model at 100 %, motion blur, the fight and ride automatics and the cloud mode off; again
