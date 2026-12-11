@@ -7,6 +7,11 @@ name: Build Oracle + Fake HDR
 
 on:
   workflow_dispatch:
+    inputs:
+      test_number:
+        description: 'Test number for the artifact name (empty: from the run number)'
+        required: false
+        default: ''
   push:
     branches: [ "oracle-fakehdr" ]
 #  push:
@@ -77,6 +82,8 @@ jobs:
         
         # Construct the output filename with version and date
         $testNumber = [int]$env:GITHUB_RUN_NUMBER - 4
+        $override = '${{ github.event.inputs.test_number }}'
+        if ($override -match '^\d+$') { $testNumber = [int]$override }
         $outputFileName = "OptiScaler_Test_${testNumber}"
         
         # Output the generated filename
