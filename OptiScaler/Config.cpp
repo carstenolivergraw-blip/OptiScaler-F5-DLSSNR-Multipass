@@ -2567,10 +2567,32 @@ bool Config::LoadDlssNrProfile(const std::filesystem::path& path, std::string& e
     if (!DlssNrProfiles::SameGame(profile->savedFrom, State::Instance().gameExe))
         profile->settings = DlssNrProfiles::KeepNative(profile->settings, DlssNrSnapshot());
 
+    // A style recipe in force: the profile's values of its keys become the base, the recipe's go in their place
+    DlssNrProfiles::Section styleLookAfter;
+    const bool profileLook = DlssNrProfileWithLook.value_or_default() && !profile->look.empty();
+    for (const auto& [key, value] : styleRecipe)
+    {
+        DlssNrProfiles::Section& from = DlssNrProfiles::IsLookKey(key) ? profile->look : profile->settings;
+        if (const auto it = from.find(key); it != from.end())
+            styleBase[key] = it->second;
+        const std::string scaled = StyleScaled(key, value);
+        if (DlssNrProfiles::IsLookKey(key))
+        {
+            if (profileLook)
+                profile->look[key] = scaled;
+            else
+                styleLookAfter[key] = scaled;
+        }
+        else if (DlssNrProfiles::IsKept(key))
+            profile->settings[key] = scaled;
+    }
+
     const size_t defaulted = ApplyDlssNrSection(profile->settings);
-    const bool withLook = DlssNrProfileWithLook.value_or_default() && !profile->look.empty();
+    const bool withLook = profileLook;
     if (withLook)
         ApplyLook(profile->look, DlssNrLookFadeSeconds.value_or_default());
+    else if (!styleLookAfter.empty())
+        ApplyLook(styleLookAfter, DlssNrLookFadeSeconds.value_or_default());
     LOG_INFO("NR profile loaded: {} (saved in {}; {} settings, {} at their default{})", wstring_to_string(path.wstring()),
              profile->savedFrom.empty() ? "?" : profile->savedFrom, profile->settings.size(), defaulted,
              withLook ? ", with its look" : "");
@@ -3211,6 +3233,83 @@ void Config::ApplyAll(const DlssNrProfiles::Section& all)
     }
     ApplyDlssNrSection(kept);
     ApplyLook(look, 0.0f);
+}
+
+std::string Config::StyleScaled(const std::string& key, const std::string& value) const
+{
+    const auto it = styleBase.find(key);
+    if (it == styleBase.end() || styleStrength >= 0.999f)
+        return value;
+    const std::string& base = it->second;
+    const auto to = LookParse<float>(value);
+    const auto from = LookParse<float>(base);
+    if (to && from)
+    {
+        const float v = *from + (*to - *from) * std::clamp(styleStrength, 0.0f, 1.0f);
+        // whole numbers (modes) stay whole
+        if (value.find('.') == std::string::npos && base.find('.') == std::string::npos)
+            return std::to_string((int) std::lround(v));
+        return std::to_string(v);
+    }
+    return styleStrength >= 0.5f ? value : base;
+}
+
+void Config::ApplyPartial(const DlssNrProfiles::Section& values, float fadeSeconds)
+{
+    DlssNrProfiles::Section look, kept;
+    for (const auto& [key, value] : values)
+    {
+        if (DlssNrProfiles::IsLookKey(key))
+            look[key] = value;
+        else if (DlssNrProfiles::IsKept(key))
+            kept[key] = value;
+    }
+    if (!kept.empty())
+    {
+        // the kept settings are set all at once: the rest as they are now
+        DlssNrProfiles::Section all = DlssNrSnapshot();
+        for (const auto& [key, value] : kept)
+            all[key] = value;
+        ApplyDlssNrSection(all);
+    }
+    if (!look.empty())
+        ApplyLook(look, fadeSeconds);
+}
+
+void Config::SetStyleRecipe(const DlssNrProfiles::Section& recipe, float strength, float fadeSeconds)
+{
+    const DlssNrProfiles::Section now = FullSnapshot();
+    // Keys this recipe touches for the first time: their value now is the profile's
+    for (const auto& [key, value] : recipe)
+    {
+        if (styleBase.find(key) == styleBase.end())
+            if (const auto it = now.find(key); it != now.end())
+                styleBase[key] = it->second;
+    }
+    DlssNrProfiles::Section target;
+    // Keys the last recipe had and this one has not: back to the base
+    for (const auto& [key, value] : styleRecipe)
+    {
+        if (recipe.find(key) == recipe.end())
+            if (const auto it = styleBase.find(key); it != styleBase.end())
+                target[key] = it->second;
+    }
+    styleRecipe = recipe;
+    styleStrength = std::clamp(strength, 0.0f, 1.0f);
+    for (const auto& [key, value] : recipe)
+        target[key] = StyleScaled(key, value);
+    ApplyPartial(target, fadeSeconds);
+}
+
+void Config::ClearStyleRecipe(float fadeSeconds)
+{
+    DlssNrProfiles::Section target;
+    for (const auto& [key, value] : styleRecipe)
+        if (const auto it = styleBase.find(key); it != styleBase.end())
+            target[key] = it->second;
+    styleRecipe.clear();
+    styleBase.clear();
+    ApplyPartial(target, fadeSeconds);
 }
 
 bool Config::SetDlssNrProfileNote(const std::filesystem::path& path, const std::string& note)

@@ -17,6 +17,7 @@
 #include <shaders/dlssnr/DlssNr_RegionLook.h>
 #include <shaders/dlssnr/DlssNr_SkinScatter.h>
 #include <chrono>
+#include <fstream>
 #include <Xinput.h>
 #include "DlssNr_KernelSet.h"
 #include "DlssNr_KernelRegs.h"
@@ -8259,6 +8260,75 @@ static const std::vector<std::filesystem::path>& Files()
     return files;
 }
 
+// The recipe beside a style's colour table: "Stil <name>.ini", key = value lines ([sections] and ; comments skipped)
+static DlssNrProfiles::Section ReadRecipe(const std::filesystem::path& path)
+{
+    DlssNrProfiles::Section recipe;
+    std::ifstream in(path);
+    std::string line;
+    auto trim = [](std::string s) {
+        const auto a = s.find_first_not_of(" \t\r");
+        const auto b = s.find_last_not_of(" \t\r");
+        return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+    };
+    while (std::getline(in, line))
+    {
+        line = trim(line);
+        if (line.empty() || line[0] == ';' || line[0] == '#' || line[0] == '[')
+            continue;
+        const auto eq = line.find('=');
+        if (eq == std::string::npos)
+            continue;
+        const std::string key = trim(line.substr(0, eq));
+        const std::string value = trim(line.substr(eq + 1));
+        if (!key.empty() && !value.empty() && (DlssNrProfiles::IsLookKey(key) || DlssNrProfiles::IsKept(key)))
+            recipe[key] = value;
+    }
+    return recipe;
+}
+
+static std::string appliedRecipe;   // the recipe file in force ("" none)
+static float appliedStrength = -1.0f;
+static DlssNrProfiles::Section recipe;
+
+// Once a frame: the recipe follows the chosen style and its strength
+static void SyncRecipe(::Config* config)
+{
+    std::string want;
+    const std::string file = config->DlssNrStyleFile.value_or_default();
+    if (config->DlssNrStyleOn.value_or_default() && !file.empty() && file != "auto")
+    {
+        std::filesystem::path ini(file);
+        ini.replace_extension(".ini");
+        std::error_code ec;
+        if (std::filesystem::exists(ini, ec))
+            want = ini.string();
+    }
+    const float strength = std::clamp(config->DlssNrStyleStrength.value_or_default(), 0.0f, 1.0f);
+    if (want != appliedRecipe)
+    {
+        appliedRecipe = want;
+        appliedStrength = strength;
+        if (want.empty())
+        {
+            recipe.clear();
+            if (config->HasStyleRecipe())
+                config->ClearStyleRecipe(1.5f);
+            return;
+        }
+        recipe = ReadRecipe(want);
+        config->SetStyleRecipe(recipe, strength, 1.5f);
+        LOG_INFO("Style recipe: {} ({} settings)", want, recipe.size());
+        return;
+    }
+    // The strength slider: once it is let go
+    if (!want.empty() && std::fabs(strength - appliedStrength) > 0.001f && !ImGui::IsAnyItemActive())
+    {
+        appliedStrength = strength;
+        config->SetStyleRecipe(recipe, strength, 0.0f);
+    }
+}
+
 static std::string NameOf(const std::filesystem::path& path)
 {
     std::string name = path.stem().string();
@@ -8313,6 +8383,7 @@ std::string LookStyleTick(::Config* config, bool padInMenu)
             name += ".cube";
         config->DlssNrStyleFile = (LutFolder() / name).string();
     }
+    Style::SyncRecipe(config);
 
     const int pad = config->DlssNrStylePad.value_or_default();
     if (pad != 1 && pad != 2)
@@ -9748,8 +9819,10 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             bool on = config->DlssNrStyleOn.value_or_default();
             if (ImGui::Checkbox("Style on##mystyle", &on))
                 config->DlssNrStyleOn = on;
-            HelpMarker("Lays the colour look of another game over your picture: the colours in the shadows, mid tones "
-                       "and lights, how colourful and how bright, worked out from that game's own pictures. It sits "
+            HelpMarker("Lays the look of another game over your picture: the colours in the shadows, mid tones and "
+                       "lights, how colourful and how bright, worked out from that game's own pictures, and its "
+                       "effects (haze, sun rays, wetness, shadows, glow, depth of field, motion blur, grain) from the "
+                       "\"Stil <name>.ini\" beside it. The eye effects stay with your profile. It sits "
                        "on top of whatever profile is in force, so first / third person and day / night keep "
                        "switching under it. Styles are the files \"Stil <name>.cube\" in OptiScaler\\LUTs. It "
                        "takes the place of post LUT layer 4.");
@@ -9795,6 +9868,14 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
                 ImGui::TextDisabled("No styles found in OptiScaler\\LUTs");
             else
                 ImGui::TextDisabled("%d styles found", (int) list.size());
+            if (config->DlssNrStyleOn.value_or_default())
+            {
+                if (Style::recipe.empty())
+                    ImGui::TextDisabled("Colours only (no \"Stil <name>.ini\" with effects beside it)");
+                else
+                    ImGui::TextDisabled("Colours and %d effect settings (haze, light, shadows, camera)",
+                                        (int) Style::recipe.size());
+            }
         }
 
         if (NrCard card("Controller with the menu open##mypad", menuResScale); card.IsOpen())

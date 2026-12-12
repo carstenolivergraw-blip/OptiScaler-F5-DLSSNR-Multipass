@@ -1914,6 +1914,12 @@ class Config
     // The ini this config reads and saves
     std::filesystem::path IniPath() const { return absoluteFileName; }
     void ApplyAll(const DlssNrProfiles::Section& all);
+    // Style recipe: the effects of another game's look (look keys and kept keys such as FilmGrain), laid over every
+    // profile that loads while it is set. Strength 0..1 moves each number from the profile's own value (the base) to the
+    // recipe's; a switch takes the recipe's state from 0.5 on. ClearStyleRecipe puts the base back.
+    void SetStyleRecipe(const DlssNrProfiles::Section& recipe, float strength, float fadeSeconds);
+    void ClearStyleRecipe(float fadeSeconds);
+    bool HasStyleRecipe() const { return !styleRecipe.empty(); }
     void RevertDlssNrToSaved();
     DlssNrProfiles::Section DlssNrSnapshot();
     DlssNrProfiles::Section SavedDlssNrSection();
@@ -1959,6 +1965,11 @@ class Config
     void ReadDlssNr();
     void ReadDlssNrWeightsSets();
     size_t ApplyDlssNrSection(const DlssNrProfiles::Section& section);
+    DlssNrProfiles::Section styleRecipe; // the recipe as written
+    DlssNrProfiles::Section styleBase;   // the profile's own values of the recipe's keys
+    float styleStrength = 1.0f;
+    std::string StyleScaled(const std::string& key, const std::string& value) const;
+    void ApplyPartial(const DlssNrProfiles::Section& values, float fadeSeconds);
     DlssNrProfiles::Section savedDlssNr; // the kept [DlssNr] settings at the last load or Save Settings
 
     std::optional<std::string> readString(std::string section, std::string key, bool lowercase = false);
