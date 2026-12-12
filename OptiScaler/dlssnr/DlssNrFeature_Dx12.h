@@ -176,12 +176,12 @@ std::string PhotoModeToggle(::Config* config);
 bool PhotoModeOn();
 // The status line's text (StatusLine)
 std::string StatusLineText(::Config* config, float fps);
-// Style ([DlssNr] StyleOn / StyleFile): another game's colour look over the profile. StyleStep goes to the next (+1) or
+// Style ([DlssNr] StyleOn / StyleFile): another game's colour look over the profile. LookStyleStep goes to the next (+1) or
 // previous (-1) "Stil *.cube" in OptiScaler\LUTs, with "off" between the last and the first; returns its name.
-// StyleTick, once a frame: a bare StyleFile name is looked up in LUTs, and the StylePad buttons are polled.
-std::string StyleStep(::Config* config, int step);
-std::string StyleName(::Config* config);
-std::string StyleTick(::Config* config, bool padInMenu);
+// LookStyleTick, once a frame: a bare StyleFile name is looked up in LUTs, and the StylePad buttons are polled.
+std::string LookStyleStep(::Config* config, int step);
+std::string LookStyleName(::Config* config);
+std::string LookStyleTick(::Config* config, bool padInMenu);
 // The scene's exposure the day and night switch goes by (DlssNr_Dx12.cpp); 0 while there is none.
 float DayNightExposure();
 // The scene and fight automatics: what the scene measure saw (DlssNr_AutoReading.h)

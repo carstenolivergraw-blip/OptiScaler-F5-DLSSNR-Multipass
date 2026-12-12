@@ -2093,16 +2093,16 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
             }
             // Style: the keys and the controller pair go through the styles
             {
-                std::string style = DlssNr::StyleTick(config, _isVisible && !padToGameNow);
+                std::string style = DlssNr::LookStyleTick(config, _isVisible && !padToGameNow);
                 if (inputStyleNext)
                 {
                     inputStyleNext = false;
-                    style = DlssNr::StyleStep(config, 1);
+                    style = DlssNr::LookStyleStep(config, 1);
                 }
                 if (inputStyleBack)
                 {
                     inputStyleBack = false;
-                    style = DlssNr::StyleStep(config, -1);
+                    style = DlssNr::LookStyleStep(config, -1);
                 }
                 if (!style.empty())
                 {

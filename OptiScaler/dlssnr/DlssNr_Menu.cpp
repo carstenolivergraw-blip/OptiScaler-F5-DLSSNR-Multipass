@@ -8268,7 +8268,7 @@ static std::string NameOf(const std::filesystem::path& path)
 }
 } // namespace Style
 
-std::string StyleName(::Config* config)
+std::string LookStyleName(::Config* config)
 {
     const std::string file = config->DlssNrStyleFile.value_or_default();
     if (!config->DlssNrStyleOn.value_or_default() || file.empty() || file == "auto")
@@ -8276,7 +8276,7 @@ std::string StyleName(::Config* config)
     return Style::NameOf(std::filesystem::path(file));
 }
 
-std::string StyleStep(::Config* config, int step)
+std::string LookStyleStep(::Config* config, int step)
 {
     const auto& list = Style::Files();
     if (list.empty())
@@ -8299,10 +8299,10 @@ std::string StyleStep(::Config* config, int step)
         config->DlssNrStyleOn = true;
         config->DlssNrStyleFile = list[at - 1].string();
     }
-    return StyleName(config);
+    return LookStyleName(config);
 }
 
-std::string StyleTick(::Config* config, bool padInMenu)
+std::string LookStyleTick(::Config* config, bool padInMenu)
 {
     // A bare file name (an ini written by hand): look it up in LUTs once
     const std::string file = config->DlssNrStyleFile.value_or_default();
@@ -8340,9 +8340,9 @@ std::string StyleTick(::Config* config, bool padInMenu)
     Style::wasLeft = left;
     Style::wasRight = right;
     if (goRight)
-        return StyleStep(config, 1);
+        return LookStyleStep(config, 1);
     if (goLeft)
-        return StyleStep(config, -1);
+        return LookStyleStep(config, -1);
     return {};
 }
 
@@ -8359,7 +8359,7 @@ std::string StatusLineText(::Config* config, float fps)
     if (PhotoMode::on)
         add("PHOTO");
     if (config->DlssNrStyleOn.value_or_default())
-        add("Style " + StyleName(config) + " " +
+        add("Style " + LookStyleName(config) + " " +
             std::to_string((int) std::lround(config->DlssNrStyleStrength.value_or_default() * 100.0f)) + "%");
     if (config->DlssNrCameraSwitch.value_or_default())
         add(std::string(CameraView::third ? "Third " : "First ") + std::to_string(CameraView::stage) + "/" +
@@ -9755,7 +9755,7 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
                        "takes the place of post LUT layer 4.");
 
             const auto& list = Style::Files();
-            const std::string current = StyleName(config);
+            const std::string current = LookStyleName(config);
             if (ImGui::BeginCombo("Style##mystyle", current.c_str()))
             {
                 if (ImGui::Selectable("off", !config->DlssNrStyleOn.value_or_default()))
@@ -9774,10 +9774,10 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             }
             ImGui::SameLine();
             if (ImGui::ArrowButton("##stylePrev", ImGuiDir_Left))
-                StyleStep(config, -1);
+                LookStyleStep(config, -1);
             ImGui::SameLine();
             if (ImGui::ArrowButton("##styleNext", ImGuiDir_Right))
-                StyleStep(config, 1);
+                LookStyleStep(config, 1);
 
             ImGui::BeginDisabled(!config->DlssNrStyleOn.value_or_default());
             float strength = config->DlssNrStyleStrength.value_or_default() * 100.0f;
