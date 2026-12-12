@@ -88,6 +88,7 @@ class FinishedFx_Dx12 : public Shader_Dx12
     {
         bool ao = false;
         float aoStrength = 0.5f, aoRadius = 0.5f;
+        float aoFadeDistance = 1.0f, aoDarkFade = 0.0f;
         bool clarity = false;
         float clarityStrength = 0.3f;
         bool clarityFiguresOnly = false;
@@ -97,6 +98,7 @@ class FinishedFx_Dx12 : public Shader_Dx12
         float indirectStrength = 0.3f;
         bool contact = false; // contact shadows
         float contactStrength = 0.5f, contactLength = 0.5f;
+        float contactFadeDistance = 1.0f, contactDarkFade = 0.0f;
         bool depthInverted = true;
         bool isHdr = false;
         bool haveMask = false;

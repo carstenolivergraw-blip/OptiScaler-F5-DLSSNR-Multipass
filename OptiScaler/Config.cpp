@@ -1402,6 +1402,8 @@ void Config::ReadDlssNr()
     DlssNrAmbientOcclusion.set_from_config(readBool("DlssNr", "AmbientOcclusion"));
     DlssNrAoStrength.set_from_config(readFloat("DlssNr", "AoStrength"));
     DlssNrAoRadius.set_from_config(readFloat("DlssNr", "AoRadius"));
+    DlssNrAoFadeDistance.set_from_config(readFloat("DlssNr", "AoFadeDistance"));
+    DlssNrAoDarkFade.set_from_config(readFloat("DlssNr", "AoDarkFade"));
     DlssNrClarity.set_from_config(readBool("DlssNr", "Clarity"));
     DlssNrClarityStrength.set_from_config(readFloat("DlssNr", "ClarityStrength"));
     DlssNrClarityFiguresOnly.set_from_config(readBool("DlssNr", "ClarityFiguresOnly"));
@@ -1448,6 +1450,8 @@ void Config::ReadDlssNr()
     DlssNrContactShadows.set_from_config(readBool("DlssNr", "ContactShadows"));
     DlssNrContactShadowsStrength.set_from_config(readFloat("DlssNr", "ContactShadowsStrength"));
     DlssNrContactShadowsLength.set_from_config(readFloat("DlssNr", "ContactShadowsLength"));
+    DlssNrContactFadeDistance.set_from_config(readFloat("DlssNr", "ContactFadeDistance"));
+    DlssNrContactDarkFade.set_from_config(readFloat("DlssNr", "ContactDarkFade"));
     DlssNrWetness.set_from_config(readBool("DlssNr", "Wetness"));
     DlssNrWetnessStrength.set_from_config(readFloat("DlssNr", "WetnessStrength"));
     DlssNrWetnessAlways.set_from_config(readBool("DlssNr", "WetnessAlways"));
@@ -1902,6 +1906,8 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "AmbientOcclusion", GetBoolValue(c.DlssNrAmbientOcclusion.value_for_config()).c_str());
         out.SetValue("DlssNr", "AoStrength", GetFloatValue(c.DlssNrAoStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "AoRadius", GetFloatValue(c.DlssNrAoRadius.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AoFadeDistance", GetFloatValue(c.DlssNrAoFadeDistance.value_for_config()).c_str());
+        out.SetValue("DlssNr", "AoDarkFade", GetFloatValue(c.DlssNrAoDarkFade.value_for_config()).c_str());
         out.SetValue("DlssNr", "Clarity", GetBoolValue(c.DlssNrClarity.value_for_config()).c_str());
         out.SetValue("DlssNr", "ClarityStrength", GetFloatValue(c.DlssNrClarityStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "ClarityFiguresOnly", GetBoolValue(c.DlssNrClarityFiguresOnly.value_for_config()).c_str());
@@ -1951,6 +1957,8 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         out.SetValue("DlssNr", "ContactShadows", GetBoolValue(c.DlssNrContactShadows.value_for_config()).c_str());
         out.SetValue("DlssNr", "ContactShadowsStrength", GetFloatValue(c.DlssNrContactShadowsStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "ContactShadowsLength", GetFloatValue(c.DlssNrContactShadowsLength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "ContactFadeDistance", GetFloatValue(c.DlssNrContactFadeDistance.value_for_config()).c_str());
+        out.SetValue("DlssNr", "ContactDarkFade", GetFloatValue(c.DlssNrContactDarkFade.value_for_config()).c_str());
         out.SetValue("DlssNr", "Wetness", GetBoolValue(c.DlssNrWetness.value_for_config()).c_str());
         out.SetValue("DlssNr", "WetnessStrength", GetFloatValue(c.DlssNrWetnessStrength.value_for_config()).c_str());
         out.SetValue("DlssNr", "WetnessAlways", GetBoolValue(c.DlssNrWetnessAlways.value_for_config()).c_str());
@@ -2971,6 +2979,8 @@ static const std::vector<LookField>& LookFields()
         LOOK_FIELD("AmbientOcclusion", "AoStrength", DlssNrAmbientOcclusion),
         LOOK_FIELD("AoStrength", "", DlssNrAoStrength),
         LOOK_FIELD("AoRadius", "", DlssNrAoRadius),
+        LOOK_FIELD("AoFadeDistance", "", DlssNrAoFadeDistance),
+        LOOK_FIELD("AoDarkFade", "", DlssNrAoDarkFade),
         LOOK_FIELD("Clarity", "ClarityStrength", DlssNrClarity),
         LOOK_FIELD("ClarityStrength", "", DlssNrClarityStrength),
         LOOK_FIELD("ClarityFiguresOnly", "", DlssNrClarityFiguresOnly),
@@ -3018,6 +3028,8 @@ static const std::vector<LookField>& LookFields()
         LOOK_FIELD("ContactShadows", "ContactShadowsStrength", DlssNrContactShadows),
         LOOK_FIELD("ContactShadowsStrength", "", DlssNrContactShadowsStrength),
         LOOK_FIELD("ContactShadowsLength", "", DlssNrContactShadowsLength),
+        LOOK_FIELD("ContactFadeDistance", "", DlssNrContactFadeDistance),
+        LOOK_FIELD("ContactDarkFade", "", DlssNrContactDarkFade),
         LOOK_FIELD("Wetness", "WetnessStrength", DlssNrWetness),
         LOOK_FIELD("WetnessStrength", "", DlssNrWetnessStrength),
         LOOK_FIELD("WetnessAlways", "", DlssNrWetnessAlways),

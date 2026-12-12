@@ -8894,12 +8894,13 @@ static const LookBool kLookBools[] = {
     LOOK_B(AutoScenes), LOOK_B(AutoCombat), LOOK_B(AutoCombatNoDof),
     LOOK_B(AutoCutscene), LOOK_B(AutoCutsceneCamera), LOOK_B(AutoRide), LOOK_B(AutoRideNoDof) };
 static const LookFloat kLookFloats[] = {
-    LOOK_B(ContactShadowsStrength), LOOK_B(ContactShadowsLength), LOOK_B(WetnessStrength),
+    LOOK_B(ContactShadowsStrength), LOOK_B(ContactShadowsLength), LOOK_B(ContactFadeDistance),
+    LOOK_B(ContactDarkFade), LOOK_B(WetnessStrength),
     LOOK_B(DistanceColourStrength), LOOK_B(DayLightStrength), LOOK_B(EyeSparkleStrength),
     LOOK_B(LeafLightStrength), LOOK_B(LocalAdaptStrength),
     LOOK_B(AutoSceneIndoor), LOOK_B(AutoSceneForest), LOOK_B(AutoSceneDesert), LOOK_B(AutoSceneRain), LOOK_B(AutoSceneNight), LOOK_B(AutoSceneFade), LOOK_B(AutoCombatSensitivity), LOOK_B(AutoCombatBlur), LOOK_B(AutoCombatClarity), LOOK_B(AutoCombatHold),
     LOOK_B(AutoCutsceneStrength), LOOK_B(AutoRideSensitivity), LOOK_B(AutoRideBlur),
-    LOOK_B(AoStrength), LOOK_B(AoRadius), LOOK_B(IndirectStrength), LOOK_B(GodRaysStrength), LOOK_B(GodRaysLength),
+    LOOK_B(AoStrength), LOOK_B(AoRadius), LOOK_B(AoFadeDistance), LOOK_B(AoDarkFade), LOOK_B(IndirectStrength), LOOK_B(GodRaysStrength), LOOK_B(GodRaysLength),
     LOOK_B(EyeAdaptStrength), LOOK_B(EyeAdaptSpeed), LOOK_B(SkyGlareStrength), LOOK_B(SkinLightStrength),
     LOOK_B(AutoContrastStrength), LOOK_B(PerceptionStrength), LOOK_B(ColourAdaptStrength), LOOK_B(HazeStrength),
     LOOK_B(HazeDistance), LOOK_B(NightStrength), LOOK_B(NightLevel), LOOK_B(HalationStrength),
@@ -9016,6 +9017,12 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             ImGui::BeginDisabled(!config->DlssNrAmbientOcclusion.value_or_default());
             DeferredSlider("Occlusion strength##extras", &config->DlssNrAoStrength, 0.0f, 1.0f, 0.5f);
             DeferredSlider("Occlusion radius##extras", &config->DlssNrAoRadius, 0.0f, 1.0f, 0.5f);
+            DeferredSlider("Occlusion reaches how far##extras", &config->DlssNrAoFadeDistance, 0.0f, 1.0f, 0.35f);
+            HelpMarker("From how far away occlusion fades out. Far off the depth is too coarse for it and it crawls. "
+                       "Lower: it stops nearer. 1: it never fades.");
+            DeferredSlider("Occlusion fades in the dark##extras", &config->DlssNrAoDarkFade, 0.0f, 1.0f, 0.5f);
+            HelpMarker("How much occlusion lets go in the darkest parts of the picture, where its grain shows most. "
+                       "0: it stays everywhere.");
             ImGui::EndDisabled();
             ImGui::Separator();
             {
@@ -9051,6 +9058,10 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             DeferredSlider("Contact strength##my", &config->DlssNrContactShadowsStrength, 0.0f, 1.0f, 0.5f);
             DeferredSlider("Contact length##my", &config->DlssNrContactShadowsLength, 0.0f, 1.0f, 0.5f);
             HelpMarker("Higher: the shade reaches a little further from where things touch.");
+            DeferredSlider("Contact shadows reach how far##my", &config->DlssNrContactFadeDistance, 0.0f, 1.0f, 0.25f);
+            HelpMarker("From how far away contact shadows fade out. Lower: they stop nearer. 1: they never fade.");
+            DeferredSlider("Contact shadows fade in the dark##my", &config->DlssNrContactDarkFade, 0.0f, 1.0f, 0.5f);
+            HelpMarker("How much contact shadows let go in the darkest parts, where their grain shows most.");
             ImGui::EndDisabled();
             ImGui::Separator();
             {

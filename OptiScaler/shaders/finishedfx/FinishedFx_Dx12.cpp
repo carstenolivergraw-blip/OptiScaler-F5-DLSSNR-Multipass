@@ -471,6 +471,20 @@ float2 FromHalf(uint2 px, float wc)
         }
     return wsum > 1e-5 ? sum / wsum : nearest;
 }
+// How much of occlusion / contact shade stays: gone with distance (k from the reach slider, 1 - exp(-k / nearness)
+// the same curve as the haze) and, by `dark`, in the darkest parts where its grain shows most
+float FxFade(float2 uv, float k, float dark, float3 orig)
+{
+    float f = 1.0;
+    if (k > 0.0)
+    {
+        const float w = DepthNear(uv);
+        f *= w > 1e-7 ? exp(-k / w) : 0.0;
+    }
+    if (dark > 0.0)
+        f *= lerp(1.0, smoothstep(0.015, 0.12, Luma(orig)), saturate(dark));
+    return f;
+}
 float SkinWeight(float3 d)
 {
     const float y = dot(d, float3(0.299, 0.587, 0.114));
@@ -503,7 +517,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             parts = float2(A0 > 0.5 ? Occlusion(uv, noise) : 0.0, C0 > 0.5 ? Rays(uv, noise) : 0.0);
     }
     if (A0 > 0.5)
-        d *= 1.0 - saturate(A1) * parts.x * 0.85;
+        d *= 1.0 - saturate(A1) * parts.x * 0.85 * FxFade(uv, E0, E1, original);
 
     // Contact shadows (D0 strength, D1 length): where something stands close above a surface, a thin shade beneath
     // it -- feet on the ground, stones in the grass, a cup on a table. A fan of samples opening up the screen: what
@@ -523,7 +537,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                 const float n = ws > 1e-7 ? 1.0 - wc / ws : -1.0;
                 shade += smoothstep(0.003, 0.015, n) * (1.0 - smoothstep(0.05, 0.12, n));
             }
-            d *= 1.0 - saturate(D0) * (shade / 8.0) * 0.7;
+            d *= 1.0 - saturate(D0) * (shade / 8.0) * 0.7 * FxFade(uv, E2, E3, original);
         }
     }
 
@@ -1412,6 +1426,12 @@ bool FinishedFx_Dx12::Light(ID3D12GraphicsCommandList* cmd, ID3D12Resource* in, 
     c.A[3] = (s.indirect && depth) ? clamp01(s.indirectStrength) : 0.0f;
     c.D[0] = (s.contact && depth) ? clamp01(s.contactStrength) : 0.0f;
     c.D[1] = clamp01(s.contactLength);
+    // How far occlusion and contact shadows reach (E0, E2: 0 never fades) and how much they let go in the dark (E1, E3)
+    auto fadeK = [&](float reach) { return reach >= 0.999f ? 0.0f : std::exp2(-7.0f - 10.0f * clamp01(reach)); };
+    c.E[0] = fadeK(s.aoFadeDistance);
+    c.E[1] = clamp01(s.aoDarkFade);
+    c.E[2] = fadeK(s.contactFadeDistance);
+    c.E[3] = clamp01(s.contactDarkFade);
 
     // Half resolution for occlusion and rays: the half texture must be (W+1)/2 x (H+1)/2, in UNORDERED_ACCESS
     bool useHalf = half != nullptr && depth != nullptr && (c.A[0] > 0.5f || c.C[0] > 0.5f);

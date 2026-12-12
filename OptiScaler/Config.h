@@ -453,6 +453,10 @@ class Config
     CustomOptional<bool> DlssNrAmbientOcclusion { false };
     CustomOptional<float> DlssNrAoStrength { 0.5f };
     CustomOptional<float> DlssNrAoRadius { 0.5f };
+    // Where occlusion lets go, so far off and in the dark it does not crawl: FadeDistance 0 near .. 1 never (far
+    // depth is too coarse for it), DarkFade 0 off .. 1 gone in the darkest parts
+    CustomOptional<float> DlssNrAoFadeDistance { 0.35f };
+    CustomOptional<float> DlssNrAoDarkFade { 0.5f };
     CustomOptional<bool> DlssNrClarity { false };
     CustomOptional<float> DlssNrClarityStrength { 0.3f };
     CustomOptional<bool> DlssNrClarityFiguresOnly { false };
@@ -510,6 +514,8 @@ class Config
     CustomOptional<bool> DlssNrContactShadows { false };
     CustomOptional<float> DlssNrContactShadowsStrength { 0.5f };
     CustomOptional<float> DlssNrContactShadowsLength { 0.5f };
+    CustomOptional<float> DlssNrContactFadeDistance { 0.25f }; // as AoFadeDistance
+    CustomOptional<float> DlssNrContactDarkFade { 0.5f };
     CustomOptional<bool> DlssNrWetness { false };
     CustomOptional<float> DlssNrWetnessStrength { 0.6f };
     CustomOptional<bool> DlssNrWetnessAlways { false };

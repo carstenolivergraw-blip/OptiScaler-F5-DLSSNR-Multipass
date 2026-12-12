@@ -1466,6 +1466,8 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             ls.ao = cfg->DlssNrAmbientOcclusion.value_or_default();
             ls.aoStrength = std::clamp(cfg->DlssNrAoStrength.value_or_default() * SceneFactor(1.2f, 1.15f, 1.0f, 1.0f, 1.0f), 0.0f, 1.0f);
             ls.aoRadius = cfg->DlssNrAoRadius.value_or_default();
+            ls.aoFadeDistance = cfg->DlssNrAoFadeDistance.value_or_default();
+            ls.aoDarkFade = cfg->DlssNrAoDarkFade.value_or_default();
             ls.clarity = cfg->DlssNrClarity.value_or_default();
             ls.clarityStrength = std::clamp(cfg->DlssNrClarityStrength.value_or_default() + std::clamp(cfg->DlssNrAutoCombatClarity.value_or_default(), 0.0f, 0.5f) * Fight(), 0.0f, 1.0f);
             ls.clarityFiguresOnly = cfg->DlssNrClarityFiguresOnly.value_or_default();
@@ -1477,6 +1479,8 @@ static void SharpenFinishedPicture(ID3D12GraphicsCommandList* cmd, ID3D12Resourc
             ls.contact = cfg->DlssNrContactShadows.value_or_default();
             ls.contactStrength = cfg->DlssNrContactShadowsStrength.value_or_default();
             ls.contactLength = cfg->DlssNrContactShadowsLength.value_or_default();
+            ls.contactFadeDistance = cfg->DlssNrContactFadeDistance.value_or_default();
+            ls.contactDarkFade = cfg->DlssNrContactDarkFade.value_or_default();
             ls.depthInverted = frame.DepthInverted;
             ls.isHdr = hdr;
             ls.haveMask = hudMaskReadable;
