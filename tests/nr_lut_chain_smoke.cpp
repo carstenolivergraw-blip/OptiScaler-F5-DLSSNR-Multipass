@@ -43,6 +43,10 @@ struct FakePostLutConfig
     Opt<float> DlssNrPostLutExposure { 0.0f }, DlssNrPostLutBrightness { 0.0f }, DlssNrPostLutGamma { 0.0f },
         DlssNrPostLutBlacks { 0.0f }, DlssNrPostLutWhites { 0.0f }, DlssNrPostLutContrast { 0.0f },
         DlssNrPostLutTemperature { 0.0f }, DlssNrPostLutSaturation { 0.0f };
+    // the style layer (off): no change to the stack
+    Opt<bool> DlssNrStyleOn { false };
+    Opt<std::string> DlssNrStyleFile { "" };
+    Opt<float> DlssNrStyleStrength { 1.0f };
 };
 
 // A lattice from a per-point function, with an optional domain.

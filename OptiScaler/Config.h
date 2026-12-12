@@ -557,6 +557,16 @@ class Config
     // Photo mode: one key sets the model to 100 % and motion blur and the cloud mode off for screenshots; again brings
     // everything back
     CustomOptional<int> DlssNrPhotoModeKey { UnboundKey };
+    // Style: the colour look of another game (a "Stil <name>.cube" in OptiScaler\LUTs, worked out from its pictures)
+    // laid over whatever profile is in force, as the last file layer of the post-NR LUT stack (in place of layer 4).
+    // StyleStrength: how much of it, 0..1. StylePad: switch it on the controller, 0 off, 1 LB + D-pad left / right,
+    // 2 left stick click + D-pad left / right. StyleKey / StyleBackKey: next / previous style. Not part of profiles.
+    CustomOptional<bool> DlssNrStyleOn { false };
+    CustomOptional<std::string> DlssNrStyleFile { "" };
+    CustomOptional<float> DlssNrStyleStrength { 1.0f };
+    CustomOptional<int> DlssNrStylePad { 0 };
+    CustomOptional<int> DlssNrStyleKey { UnboundKey };
+    CustomOptional<int> DlssNrStyleBackKey { UnboundKey };
     CustomOptional<bool> DlssNrProfileWithLook { true };
     CustomOptional<float> DlssNrLookFadeSeconds { 2.0f };
     CustomOptional<bool> DlssNrLookSplit { false };

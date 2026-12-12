@@ -266,6 +266,8 @@ static bool inputLookSplit = false;
 static bool inputCameraView = false;
 static bool inputStatusLine = false;
 static bool inputPhotoMode = false;
+static bool inputStyleNext = false;
+static bool inputStyleBack = false;
 static bool inputHdrCompare = false;
 static bool capturingKey = false;
 
@@ -422,6 +424,10 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
                       "Status line key pressed, will be showing or hiding the status line");
         CheckShortcut(config->DlssNrPhotoModeKey.value_or_default(), inputPhotoMode,
                       "Photo mode key pressed, will be turning photo mode on or off");
+        CheckShortcut(config->DlssNrStyleKey.value_or_default(), inputStyleNext,
+                      "Style key pressed, will be going to the next style");
+        CheckShortcut(config->DlssNrStyleBackKey.value_or_default(), inputStyleBack,
+                      "Previous style key pressed, will be going to the previous style");
         CheckShortcut(config->HdrCompareKey.value_or_default(), inputHdrCompare,
                       "HDR compare key pressed, will be flipping Convert");
     }
@@ -2084,6 +2090,28 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
                 toast.setTitle("Photo mode");
                 toast.setContent("%s", photo.c_str());
                 ImGui::InsertNotification(toast);
+            }
+            // Style: the keys and the controller pair go through the styles
+            {
+                std::string style = DlssNr::StyleTick(config, _isVisible && !padToGameNow);
+                if (inputStyleNext)
+                {
+                    inputStyleNext = false;
+                    style = DlssNr::StyleStep(config, 1);
+                }
+                if (inputStyleBack)
+                {
+                    inputStyleBack = false;
+                    style = DlssNr::StyleStep(config, -1);
+                }
+                if (!style.empty())
+                {
+                    LOG_INFO("Style: {}", style);
+                    ImGuiToast toast { ImGuiToastType::Info, 2000 };
+                    toast.setTitle("Style");
+                    toast.setContent("%s", style.c_str());
+                    ImGui::InsertNotification(toast);
+                }
             }
             // The status line: what is in force now, at the bottom of the screen
             if (config->DlssNrStatusLine.value_or_default())
@@ -10157,6 +10185,8 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         static auto cameraView = Keybind("Camera view (first / third person)", 21);
         static auto statusLine = Keybind("Status line on / off", 22);
         static auto photoMode = Keybind("Photo mode on / off", 23);
+        static auto styleNext = Keybind("Next style", 24);
+        static auto styleBack = Keybind("Previous style", 25);
 
         menu.Render(config->ShortcutKey);
         fpsOverlay.Render(config->FpsShortcutKey);
@@ -10172,6 +10202,8 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         cameraView.Render(config->DlssNrCameraKey);
         statusLine.Render(config->DlssNrStatusLineKey);
         photoMode.Render(config->DlssNrPhotoModeKey);
+        styleNext.Render(config->DlssNrStyleKey);
+        styleBack.Render(config->DlssNrStyleBackKey);
 
         ImGui::Spacing();
         bool padToGame = config->MenuPadToGame.value_or_default();

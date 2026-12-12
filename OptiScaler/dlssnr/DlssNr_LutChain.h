@@ -292,6 +292,16 @@ template <typename ConfigT> inline std::vector<ChainEntry> PostLutEntries(const 
                             cfg.DlssNrPostLutInput[i].value_or_default() });
     }
 
+    // The style (another game's colour look) in place of the last file layer, whatever the profile put there
+    const std::string style = cfg.DlssNrStyleFile.value_or_default();
+    if (cfg.DlssNrStyleOn.value_or_default() && !style.empty() && style != "auto" && !entries.empty())
+    {
+        ChainEntry& last = entries.back();
+        last.path = style;
+        last.strength = std::clamp(cfg.DlssNrStyleStrength.value_or_default(), 0.0f, 1.0f);
+        last.input = kLookInputAuto;
+    }
+
     // The adjustments, last: only while one of them is off 0 and the stack is on, so a neutral (or switched-off) set
     // is no entry at all and the stack runs exactly as it does without them.
     const CustomLutParams adjust = PostLutAdjustments(cfg);

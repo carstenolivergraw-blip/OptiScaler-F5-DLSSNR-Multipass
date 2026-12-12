@@ -321,7 +321,7 @@ inline constexpr std::string_view kLeftOutKeys[] = {
     "EyeSparkleStrength",
     "LeafLight", "LeafLightStrength", "LocalAdapt", "LocalAdaptStrength",
     "AutoScenes", "AutoSceneIndoor", "AutoSceneForest", "AutoSceneDesert", "AutoSceneRain", "AutoSceneNight", "AutoSceneFade", "AutoCombat", "AutoCombatSensitivity", "AutoCombatBlur", "AutoCombatClarity", "AutoCombatNoDof", "AutoCombatHold",
-    "AutoCutscene", "AutoCutsceneStrength", "AutoCutsceneCamera", "AutoRide", "AutoRideSensitivity", "AutoRideBlur", "AutoRideNoDof", "StatusLine", "StatusLineKey", "PhotoModeKey",
+    "AutoCutscene", "AutoCutsceneStrength", "AutoCutsceneCamera", "AutoRide", "AutoRideSensitivity", "AutoRideBlur", "AutoRideNoDof", "StatusLine", "StatusLineKey", "PhotoModeKey", "StyleOn", "StyleFile", "StyleStrength", "StylePad", "StyleKey", "StyleBackKey",
     "ProfileWithLook",
     "LookFadeSeconds",
     "LookSplit",

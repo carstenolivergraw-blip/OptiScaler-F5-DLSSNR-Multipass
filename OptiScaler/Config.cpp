@@ -1484,6 +1484,12 @@ void Config::ReadDlssNr()
     DlssNrStatusLine.set_from_config(readBool("DlssNr", "StatusLine"));
     DlssNrStatusLineKey.set_from_config(readInt("DlssNr", "StatusLineKey"));
     DlssNrPhotoModeKey.set_from_config(readInt("DlssNr", "PhotoModeKey"));
+    DlssNrStyleOn.set_from_config(readBool("DlssNr", "StyleOn"));
+    DlssNrStyleFile.set_from_config(readString("DlssNr", "StyleFile"));
+    DlssNrStyleStrength.set_from_config(readFloat("DlssNr", "StyleStrength"));
+    DlssNrStylePad.set_from_config(readInt("DlssNr", "StylePad"));
+    DlssNrStyleKey.set_from_config(readInt("DlssNr", "StyleKey"));
+    DlssNrStyleBackKey.set_from_config(readInt("DlssNr", "StyleBackKey"));
     DlssNrProfileWithLook.set_from_config(readBool("DlssNr", "ProfileWithLook"));
     DlssNrLookFadeSeconds.set_from_config(readFloat("DlssNr", "LookFadeSeconds"));
     DlssNrLookSplit.set_from_config(readBool("DlssNr", "LookSplit"));
@@ -1986,6 +1992,18 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
         {
             auto key = c.DlssNrPhotoModeKey.value_for_config();
             out.SetValue("DlssNr", "PhotoModeKey", GetIntValue(key, key > 0).c_str());
+        }
+        out.SetValue("DlssNr", "StyleOn", GetBoolValue(c.DlssNrStyleOn.value_for_config()).c_str());
+        out.SetValue("DlssNr", "StyleFile", c.DlssNrStyleFile.value_for_config_or("auto").c_str());
+        out.SetValue("DlssNr", "StyleStrength", GetFloatValue(c.DlssNrStyleStrength.value_for_config()).c_str());
+        out.SetValue("DlssNr", "StylePad", GetIntValue(c.DlssNrStylePad.value_for_config()).c_str());
+        {
+            auto key = c.DlssNrStyleKey.value_for_config();
+            out.SetValue("DlssNr", "StyleKey", GetIntValue(key, key > 0).c_str());
+        }
+        {
+            auto key = c.DlssNrStyleBackKey.value_for_config();
+            out.SetValue("DlssNr", "StyleBackKey", GetIntValue(key, key > 0).c_str());
         }
         out.SetValue("DlssNr", "ProfileWithLook", GetBoolValue(c.DlssNrProfileWithLook.value_for_config()).c_str());
         out.SetValue("DlssNr", "LookFadeSeconds", GetFloatValue(c.DlssNrLookFadeSeconds.value_for_config()).c_str());

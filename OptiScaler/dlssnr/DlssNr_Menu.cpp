@@ -8232,6 +8232,120 @@ std::string PhotoModeToggle(::Config* config)
 
 bool PhotoModeOn() { return PhotoMode::on; }
 
+namespace Style
+{
+static std::vector<std::filesystem::path> files;
+static auto lastScan = std::chrono::steady_clock::time_point {};
+static bool wasLeft = false, wasRight = false;
+
+static bool IsStyleFile(const std::filesystem::path& path)
+{
+    const std::string name = path.filename().string();
+    return name.size() > 5 && DlssNrProfiles::EqualNoCase(name.substr(0, 5), "Stil ");
+}
+
+static const std::vector<std::filesystem::path>& Files()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (files.empty() || now - lastScan > std::chrono::seconds(5))
+    {
+        lastScan = now;
+        files.clear();
+        for (const auto& path : ScanLutFolder())
+            if (IsStyleFile(path))
+                files.push_back(path);
+        std::sort(files.begin(), files.end());
+    }
+    return files;
+}
+
+static std::string NameOf(const std::filesystem::path& path)
+{
+    std::string name = path.stem().string();
+    if (name.size() > 5 && DlssNrProfiles::EqualNoCase(name.substr(0, 5), "Stil "))
+        name = name.substr(5);
+    return name;
+}
+} // namespace Style
+
+std::string StyleName(::Config* config)
+{
+    const std::string file = config->DlssNrStyleFile.value_or_default();
+    if (!config->DlssNrStyleOn.value_or_default() || file.empty() || file == "auto")
+        return "off";
+    return Style::NameOf(std::filesystem::path(file));
+}
+
+std::string StyleStep(::Config* config, int step)
+{
+    const auto& list = Style::Files();
+    if (list.empty())
+        return "no styles (put \"Stil <name>.cube\" files in OptiScaler\\LUTs)";
+    // position 0 is off, 1..n the files
+    const int count = (int) list.size() + 1;
+    int at = 0;
+    if (config->DlssNrStyleOn.value_or_default())
+    {
+        const std::filesystem::path current(config->DlssNrStyleFile.value_or_default());
+        for (int i = 0; i < (int) list.size(); ++i)
+            if (DlssNrProfiles::EqualNoCase(list[i].filename().string(), current.filename().string()))
+                at = i + 1;
+    }
+    at = ((at + step) % count + count) % count;
+    if (at == 0)
+        config->DlssNrStyleOn = false;
+    else
+    {
+        config->DlssNrStyleOn = true;
+        config->DlssNrStyleFile = list[at - 1].string();
+    }
+    return StyleName(config);
+}
+
+std::string StyleTick(::Config* config, bool padInMenu)
+{
+    // A bare file name (an ini written by hand): look it up in LUTs once
+    const std::string file = config->DlssNrStyleFile.value_or_default();
+    if (!file.empty() && file != "auto" && !std::filesystem::path(file).has_parent_path())
+    {
+        std::filesystem::path name(file);
+        if (name.extension().empty())
+            name += ".cube";
+        config->DlssNrStyleFile = (LutFolder() / name).string();
+    }
+
+    const int pad = config->DlssNrStylePad.value_or_default();
+    if (pad != 1 && pad != 2)
+        return {};
+    bool held = false, left = false, right = false;
+    if (auto getState = CameraView::GetState())
+    {
+        const WORD modifier = pad == 1 ? XINPUT_GAMEPAD_LEFT_SHOULDER : XINPUT_GAMEPAD_LEFT_THUMB;
+        for (DWORD index = 0; index < 4; ++index)
+        {
+            XINPUT_STATE state {};
+            if (getState(index, &state) != ERROR_SUCCESS)
+                continue;
+            const WORD buttons = state.Gamepad.wButtons;
+            if (buttons & modifier)
+            {
+                held = true;
+                left |= (buttons & XINPUT_GAMEPAD_DPAD_LEFT) != 0;
+                right |= (buttons & XINPUT_GAMEPAD_DPAD_RIGHT) != 0;
+            }
+        }
+    }
+    const bool goLeft = held && left && !Style::wasLeft && !padInMenu;
+    const bool goRight = held && right && !Style::wasRight && !padInMenu;
+    Style::wasLeft = left;
+    Style::wasRight = right;
+    if (goRight)
+        return StyleStep(config, 1);
+    if (goLeft)
+        return StyleStep(config, -1);
+    return {};
+}
+
 std::string StatusLineText(::Config* config, float fps)
 {
     std::string text;
@@ -8244,6 +8358,9 @@ std::string StatusLineText(::Config* config, float fps)
     };
     if (PhotoMode::on)
         add("PHOTO");
+    if (config->DlssNrStyleOn.value_or_default())
+        add("Style " + StyleName(config) + " " +
+            std::to_string((int) std::lround(config->DlssNrStyleStrength.value_or_default() * 100.0f)) + "%");
     if (config->DlssNrCameraSwitch.value_or_default())
         add(std::string(CameraView::third ? "Third " : "First ") + std::to_string(CameraView::stage) + "/" +
             std::to_string(CameraView::Stages(config)));
@@ -9624,6 +9741,60 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
                        "view key does the same: from third person to first person, from first person to the start "
                        "view.");
             ImGui::EndDisabled();
+        }
+
+        if (NrCard card("Style: the look of another game##mystyle", menuResScale); card.IsOpen())
+        {
+            bool on = config->DlssNrStyleOn.value_or_default();
+            if (ImGui::Checkbox("Style on##mystyle", &on))
+                config->DlssNrStyleOn = on;
+            HelpMarker("Lays the colour look of another game over your picture: the colours in the shadows, mid tones "
+                       "and lights, how colourful and how bright, worked out from that game's own pictures. It sits "
+                       "on top of whatever profile is in force, so first / third person and day / night keep "
+                       "switching under it. Styles are the files \"Stil <name>.cube\" in OptiScaler\\LUTs. It "
+                       "takes the place of post LUT layer 4.");
+
+            const auto& list = Style::Files();
+            const std::string current = StyleName(config);
+            if (ImGui::BeginCombo("Style##mystyle", current.c_str()))
+            {
+                if (ImGui::Selectable("off", !config->DlssNrStyleOn.value_or_default()))
+                    config->DlssNrStyleOn = false;
+                for (const auto& path : list)
+                {
+                    const std::string name = Style::NameOf(path);
+                    const bool chosen = config->DlssNrStyleOn.value_or_default() && DlssNrProfiles::EqualNoCase(name, current);
+                    if (ImGui::Selectable(name.c_str(), chosen))
+                    {
+                        config->DlssNrStyleOn = true;
+                        config->DlssNrStyleFile = path.string();
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            if (ImGui::ArrowButton("##stylePrev", ImGuiDir_Left))
+                StyleStep(config, -1);
+            ImGui::SameLine();
+            if (ImGui::ArrowButton("##styleNext", ImGuiDir_Right))
+                StyleStep(config, 1);
+
+            ImGui::BeginDisabled(!config->DlssNrStyleOn.value_or_default());
+            float strength = config->DlssNrStyleStrength.value_or_default() * 100.0f;
+            if (ImGui::SliderFloat("How strong##mystyle", &strength, 0.0f, 100.0f, "%.0f %%"))
+                config->DlssNrStyleStrength = strength / 100.0f;
+            ImGui::EndDisabled();
+
+            const char* pads[] = { "Off", "LB + D-pad left / right", "Left stick click + D-pad left / right" };
+            int pad = std::clamp(config->DlssNrStylePad.value_or_default(), 0, 2);
+            if (ImGui::Combo("Switch on the controller##mystyle", &pad, pads, IM_ARRAYSIZE(pads)))
+                config->DlssNrStylePad = pad;
+            HelpMarker("Hold the first button and press left or right on the D-pad to go through the styles (and "
+                       "off). The game sees these buttons too: pick the pair your game does least with.");
+            if (list.empty())
+                ImGui::TextDisabled("No styles found in OptiScaler\\LUTs");
+            else
+                ImGui::TextDisabled("%d styles found", (int) list.size());
         }
 
         if (NrCard card("Controller with the menu open##mypad", menuResScale); card.IsOpen())
