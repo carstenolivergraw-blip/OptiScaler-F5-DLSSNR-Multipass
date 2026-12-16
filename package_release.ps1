@@ -178,6 +178,14 @@ if ($F5LowKit) {
     }
 }
 
+# The Kernels kit (nr_kernels_kit.exe) is a standalone console tool, not part of OptiScaler.sln. It runs on the player's PC,
+# reads their own nvngx_dlssnr.dll and writes OptiScaler\nr_kernels\Base; the package carries the exe and its licences, never
+# kernels. A tree without the project (older branches) packages without it.
+$kitDir = "$root\tools\nr_kernels_kit"
+$kitProject = "$kitDir\nr_kernels_kit.vcxproj"
+$kitExe = "$kitDir\x64\Release\nr_kernels_kit.exe"
+$haveKit = Test-Path -LiteralPath $kitProject -PathType Leaf
+
 if (-not $SkipBuild) {
     $msb = (Get-Command MSBuild.exe -ErrorAction SilentlyContinue).Source
     if (-not $msb) {
@@ -196,6 +204,11 @@ if (-not $SkipBuild) {
         $out = & $msb $proj /p:Configuration=Release /p:Platform=x64 /v:minimal /m 2>&1
         $err = $out | Select-String "error "
         if ($err) { Write-Host "FAILED: $proj"; $err | Select-Object -First 6; exit 1 }
+    }
+    if ($haveKit) {
+        $out = & $msb $kitProject /p:Configuration=Release /p:Platform=x64 /v:minimal /m 2>&1
+        $err = $out | Select-String "error "
+        if ($err) { Write-Host "FAILED: $kitProject"; $err | Select-Object -First 6; exit 1 }
     }
     Write-Host "built"
 }
@@ -281,6 +294,51 @@ foreach ($d in @("Licenses", "OptiScaler")) {
 
 Copy-Item $forwarder "$stage\nvngx.dll_dlssnr.dll" -Force
 Copy-Item -LiteralPath "$root\docs" -Destination "$stage\docs" -Recurse -Force
+
+# The Kernels kit: OptiScaler\nr_kernels_kit.exe beside (not inside) OptiScaler\nr_kernels, its licences and source note under
+# Licenses\, and a short readme. -SkipBuild callers (the nightly) build it before this script runs.
+if ($haveKit) {
+    if (-not (Test-Path -LiteralPath $kitExe -PathType Leaf)) {
+        throw "REFUSING: $kitExe is not built (build tools\nr_kernels_kit\nr_kernels_kit.vcxproj, Release x64, before packaging with -SkipBuild)"
+    }
+    $kitBytes = [System.IO.File]::ReadAllBytes($kitExe)
+    if ([System.Text.Encoding]::ASCII.GetString($kitBytes).IndexOf('.pdb', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        throw 'REFUSING: nr_kernels_kit.exe carries an embedded PDB path. Release sets GenerateDebugInformation=false.'
+    }
+    $kitFiles = [ordered]@{
+        'nr_kernels_kit_openNR_LICENSE.txt' = "$kitDir\third_party\openNR\LICENSE"
+        'nr_kernels_kit_zstd_LICENSE.txt'   = "$kitDir\third_party\zstd\LICENSE"
+        'nr_kernels_kit_SOURCE.txt'         = "$kitDir\SOURCE.txt"
+    }
+    foreach ($f in $kitFiles.Values) {
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Required Kernels kit file is missing: $f" }
+    }
+    Copy-Item -LiteralPath $kitExe -Destination "$stage\OptiScaler\nr_kernels_kit.exe" -Force
+    foreach ($entry in $kitFiles.GetEnumerator()) {
+        Copy-Item -LiteralPath $entry.Value -Destination "$stage\Licenses\$($entry.Key)" -Force
+    }
+    $kitReadme = @"
+Kernels kit (nr_kernels_kit.exe)
+
+Only needed for register editing: the "Edit registers" switch on the Kernels page of the Neural Rendering menu.
+Nothing else in OptiScaler uses it, and no kernels or NVIDIA files are in this package.
+
+The kit reads your own nvngx_dlssnr.dll and writes the files that page needs into the nr_kernels folder inside your
+OptiScaler folder. Run it from a command prompt:
+
+  nr_kernels_kit.exe --dll <path to your nvngx_dlssnr.dll> --out <your OptiScaler folder>
+
+It needs internet once to download NVIDIA's compiler from PyPI (checked by SHA-256). Without internet, download that
+wheel yourself and add --ptxas-wheel <wheel file>.
+
+Third-party code in the kit (openNR, MIT; zstd, BSD) and where it comes from: see the nr_kernels_kit_* files in Licenses.
+"@
+    Set-Content -LiteralPath "$stage\OptiScaler\nr_kernels_kit_README.txt" -Value $kitReadme -Encoding utf8
+    Write-Host "Kernels kit: OptiScaler\nr_kernels_kit.exe, OptiScaler\nr_kernels_kit_README.txt, licences nr_kernels_kit_* in Licenses"
+}
+else {
+    Write-Host 'Kernels kit: tools\nr_kernels_kit is not in this tree, packaged without it'
+}
 New-Item -ItemType Directory -Path "$stage\redist\streamline" -Force | Out-Null
 Copy-Item -LiteralPath "$root\redist\streamline\manifest.json" -Destination "$stage\redist\streamline\manifest.json"
 
