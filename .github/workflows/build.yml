@@ -137,6 +137,18 @@ jobs:
       # See https://docs.microsoft.com/visualstudio/msbuild/msbuild-command-line-reference
       run: msbuild /m /p:Configuration=${{env.BUILD_CONFIGURATION}} ${{env.SOLUTION_FILE_PATH}} /verbosity:minimal
 
+    # The Kernels kit (nr_kernels_kit.exe) goes into the package: package_release.ps1 -SkipBuild stages the exe built here.
+    # Not part of the solution. A tree without the project skips the step.
+    - name: Build the Kernels kit
+      shell: pwsh
+      run: |
+        if (Test-Path tools/nr_kernels_kit/nr_kernels_kit.vcxproj) {
+            msbuild /m /p:Configuration=Release /p:Platform=x64 tools/nr_kernels_kit/nr_kernels_kit.vcxproj /verbosity:minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path tools/nr_kernels_kit/x64/Release/nr_kernels_kit.exe)) { throw 'nr_kernels_kit.exe was not built' }
+        }
+        else { Write-Host 'tools/nr_kernels_kit is not in this tree, skipped' }
+
     # Same host tests every PR runs (tests/host_tests.txt). Before anything is uploaded: a failing night keeps
     # yesterday's nightly on the release.
     - name: Host tests

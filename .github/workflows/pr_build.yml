@@ -35,6 +35,18 @@ jobs:
     - name: Build
       run: msbuild /m /p:Configuration=Release /p:Platform=x64 OptiScaler.sln /verbosity:minimal
 
+    # Pull requests prove the Kernels kit (nr_kernels_kit.exe) builds too.
+    # Not part of the solution. A tree without the project skips the step.
+    - name: Build the Kernels kit
+      shell: pwsh
+      run: |
+        if (Test-Path tools/nr_kernels_kit/nr_kernels_kit.vcxproj) {
+            msbuild /m /p:Configuration=Release /p:Platform=x64 tools/nr_kernels_kit/nr_kernels_kit.vcxproj /verbosity:minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path tools/nr_kernels_kit/x64/Release/nr_kernels_kit.exe)) { throw 'nr_kernels_kit.exe was not built' }
+        }
+        else { Write-Host 'tools/nr_kernels_kit is not in this tree, skipped' }
+
     - name: Keep the built DLLs
       uses: actions/upload-artifact@v7.0.0
       with:
