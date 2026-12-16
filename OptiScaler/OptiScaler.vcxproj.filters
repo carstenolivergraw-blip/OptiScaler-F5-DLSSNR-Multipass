@@ -2363,6 +2363,9 @@
     <ResourceCompile Include="menu\rml\compact_view.rc" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="menu\font\Zh-Regular.ttf">
+      <Filter>Resource Files</Filter>
+    </None>
     <None Include="Source.def">
       <Filter>Source Files</Filter>
     </None>
