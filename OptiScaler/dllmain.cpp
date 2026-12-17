@@ -1553,6 +1553,8 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
         stringQuirks.push_back("Hide FSR 4 from the game's FFX version list");
     if (quirks & GameQuirk::PadToMaxUpscaleSize)
         stringQuirks.push_back("Keep DLSS/XeSS at the max FFX upscale size");
+    if (quirks & GameQuirk::DeferStreamlineUntilRenderApi)
+        stringQuirks.push_back("Defer Streamline until the rendering API is known (RDR2)");
 
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)

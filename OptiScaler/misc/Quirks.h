@@ -76,6 +76,9 @@ enum class GameQuirk : uint64_t
     // upscaleSize change (Split Fiction)
     PadToMaxUpscaleSize,
 
+    // RDR2 creates D3D12 probe devices even when it renders with Vulkan: Streamline picks its API at the real swapchain
+    DeferStreamlineUntilRenderApi,
+
     // Don't forget to add the new entry to printQuirks
     _
 };
@@ -107,8 +110,10 @@ static const QuirkEntry quirkTable[] = {
 
     // Red Dead Redemption 2
     // Spoofing causes FSR2 inputs crash, DLSS inputs need OptiPatcher to avoid artifacts/crashes anyway
-    QUIRK_ENTRY("rdr2.exe", GameQuirk::DisableFSR3Inputs, GameQuirk::DisableDxgiSpoofing),
-    QUIRK_ENTRY("playrdr2.exe", GameQuirk::DisableFSR3Inputs, GameQuirk::DisableDxgiSpoofing),
+    QUIRK_ENTRY("rdr2.exe", GameQuirk::DisableFSR3Inputs, GameQuirk::DisableDxgiSpoofing,
+                GameQuirk::DeferStreamlineUntilRenderApi),
+    QUIRK_ENTRY("playrdr2.exe", GameQuirk::DisableFSR3Inputs, GameQuirk::DisableDxgiSpoofing,
+                GameQuirk::DeferStreamlineUntilRenderApi),
 
     // Red Dead Redemption
     // Preserving the FG swapchain causes crashes with DLSSG via SL
