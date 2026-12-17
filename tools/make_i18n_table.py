@@ -74,10 +74,10 @@ def scan(text: str) -> list[tuple[int, bool]]:
                 break
         t = at(q)
         if t != 0 and chr(t) in _TYPES:
-            # Prose: only the space flag (or none) and a letter right after the type, as in
+            # Prose: a non-empty run of only space flags and a letter right after the type, as in
             # "100% and", "about 90% of": a word continues, so it is text, not a conversion.
             nxt = at(q + 1)
-            prose = data[p:flag_end].strip(b" ") == b"" and (0x41 <= nxt <= 0x5A or 0x61 <= nxt <= 0x7A)
+            prose = flag_end > p and data[p:flag_end].strip(b" ") == b"" and (0x41 <= nxt <= 0x5A or 0x61 <= nxt <= 0x7A)
             out.append(((t << 16) | (length << 8) | stars, prose))
             p = q + 1
         else:

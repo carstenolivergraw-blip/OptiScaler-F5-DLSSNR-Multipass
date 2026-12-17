@@ -3180,7 +3180,7 @@
  "Auto (English)": "自动（英文）",
  "English": "英语",
  "Chinese (Simplified)": "简体中文",
- "Menu language. Changes apply fully after restarting the game (fonts and the Compact view load the text at start).": "菜单语言。重启游戏后才会完全生效（字体和紧凑视图在启动时加载文本）。",
+ "Menu language. English applies at once; Chinese after restarting the game (the font and the Compact view load at start).": "菜单语言。英语立即生效；中文需重启游戏后生效（字体和紧凑视图在启动时加载）。",
  "Theme": "主题",
  "These numbers are for another model DLL.": "这些数值是针对另一个模型 DLL 的。",
  "These sets need the forwarder from this release (nvngx.dll_dlssnr.dll); both models run the DLL's own weights.": "这些集合需要本版本附带的转发器（nvngx.dll_dlssnr.dll）；两个模型都运行 DLL 自带的权重。",

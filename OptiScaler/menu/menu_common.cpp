@@ -144,13 +144,16 @@ static const ModernPalette& CardPalette() { return gSideTheme != nullptr ? gSide
 // heap space as a string literal. Read once, kept for the lifetime of the process.
 static const unsigned char* BundledChineseFont(size_t* outSize)
 {
-    static std::vector<unsigned char> data;
-    static bool loaded = false;
-
-    if (!loaded)
+    struct Resource
     {
-        loaded = true;
+        const unsigned char* bytes = nullptr;
+        size_t size = 0;
+    };
 
+    // Thread-safe one-time read. The pointer is the DLL's own resource, valid for the module's lifetime.
+    static const Resource font = []
+    {
+        Resource found;
         HMODULE module = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(&BundledChineseFont), &module);
@@ -164,17 +167,18 @@ static const unsigned char* BundledChineseFont(size_t* outSize)
 
             if (bytes != nullptr && length > 0)
             {
-                const auto* begin = static_cast<const unsigned char*>(bytes);
-                data.assign(begin, begin + length);
+                found.bytes = static_cast<const unsigned char*>(bytes);
+                found.size = length;
             }
         }
 
-        LOG_DEBUG("Chinese menu font: {} bytes", data.size());
-    }
+        LOG_DEBUG("Chinese menu font: {} bytes", found.size);
+        return found;
+    }();
 
     if (outSize != nullptr)
-        *outSize = data.size();
-    return data.empty() ? nullptr : data.data();
+        *outSize = font.size;
+    return font.bytes;
 }
 
 // The Chinese overlay font: Microsoft YaHei, one family carrying both Latin and Han, read from the
@@ -9583,8 +9587,8 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
         }
 
         // The labels stay English ASCII: the Chinese font is only loaded with Language=zh, so a native
-        // name would draw as boxes in the other modes. Saving the ini switches the lookup on or off
-        // (Config::SaveIni); the fonts and the Compact view read the language at start.
+        // name would draw as boxes in the other modes. Picking a language switches the lookup at once
+        // (on only when the font is ready); the fonts and the Compact view read the language at start.
         {
             const std::string language = config->Language.value_or_default();
             const bool chinese = LanguageIsChinese(language);
@@ -9592,21 +9596,29 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
 
             if (Ui::BeginCombo("Language", shown))
             {
+                // EffectiveOn keeps Chinese off until the font has been loaded at start
+                const auto choose = [&](const char* value)
+                {
+                    config->Language = std::string(value);
+                    ImGuiI18n_SetEnabled(LanguageIsChinese(value));
+                };
+
                 if (ImGui::Selectable("Auto (English)", !chinese && language != "en"))
-                    config->Language = std::string("auto");
+                    choose("auto");
 
                 if (ImGui::Selectable("English", !chinese && language == "en"))
-                    config->Language = std::string("en");
+                    choose("en");
 
                 if (ImGui::Selectable("Chinese (Simplified)", chinese))
-                    config->Language = std::string("zh");
+                    choose("zh");
 
                 ImGui::EndCombo();
             }
 
             ImGui::SameLine(0.0f, 6.0f);
-            ShowHelpMarker("Menu language. Changes apply fully after restarting the game (fonts and the Compact view "
-                           "load the text at start).");
+            ShowHelpMarker(
+                "Menu language. English applies at once; Chinese after restarting the game (the font and the "
+                "Compact view load at start).");
         }
 
         if (Ui::Button("Open themes folder"))

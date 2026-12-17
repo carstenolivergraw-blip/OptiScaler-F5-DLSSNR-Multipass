@@ -1,6 +1,5 @@
-﻿// Chinese UI table for the overlay. i18n_strings.inc is empty in this change; the translation table and
-// the generator that writes it (a list of { English, Chinese } pairs) arrive in a separate change, and
-// the .inc is regenerated, not edited by hand.
+﻿// Chinese UI table for the overlay. i18n_strings.inc is generated from translations/zh-strings.json
+// by tools/make_i18n_table.py (a list of { English, Chinese } pairs) and is never edited by hand.
 
 #include "pch.h"
 

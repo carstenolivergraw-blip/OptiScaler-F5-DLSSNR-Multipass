@@ -1907,7 +1907,7 @@
     { "Menu", u8"菜单" },
     { "Menu Scale", u8"菜单缩放" },
     { "Menu Theme and Color", u8"菜单主题与颜色" },
-    { "Menu language. Changes apply fully after restarting the game (fonts and the Compact view load the text at start).", u8"菜单语言。重启游戏后才会完全生效（字体和紧凑视图在启动时加载文本）。" },
+    { "Menu language. English applies at once; Chinese after restarting the game (the font and the Compact view load at start).", u8"菜单语言。英语立即生效；中文需重启游戏后生效（字体和紧凑视图在启动时加载）。" },
     { "Menu overlay", u8"菜单叠加层" },
     { "Menus and loading screens make no upscaler call either, so this can show there too.\nOptical F5Low runs NR on the finished picture, with or without the game's upscaler.", u8"菜单和加载画面也不会发起超分调用，所以那里也可能显示这条提示。\nOptical F5Low 在完成画面上运行神经渲染，无论游戏是否使用超分。" },
     { "Message", u8"消息" },

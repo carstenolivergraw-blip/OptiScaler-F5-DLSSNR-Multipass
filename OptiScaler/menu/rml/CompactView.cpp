@@ -1552,9 +1552,12 @@ bool CompactView::Start(const Fonts& fonts, std::function<void(const std::string
         ThemeFonts::Install();
         view = made;
 
-        if (LoadFont(fonts.ui, made->fonts[0], "ui", true) && LoadFont(fonts.mono, made->fonts[1], "mono", false) &&
-            LoadFallbackFont(fonts))
+        if (LoadFont(fonts.ui, made->fonts[0], "ui", true) && LoadFont(fonts.mono, made->fonts[1], "mono", false))
         {
+            // Without the Chinese fallback the view still works, its Chinese labels just have no glyphs
+            if (!LoadFallbackFont(fonts) && logLine)
+                logLine("Compact view: the Chinese fallback font could not be loaded");
+
             made->context = Rml::CreateContext("compact", { 4096, 4096 });
             made->fullContext = Rml::CreateContext("full", { 4096, 4096 });
             made->partsContext = Rml::CreateContext("parts", { 4096, 4096 });

@@ -20,7 +20,7 @@ static const Row kRows[] = {
 };
 
 // A row is a format row when it has at least one printf conversion and none is invalid or prose.
-// A conversion is prose when it uses only the space flag (or none) and a letter follows the type
+// A conversion is prose when its flag run is non-empty and only spaces, and a letter follows the type
 // letter: "100% and", "about 90% of" are words, not conversions. Same rule as
 // tools/make_i18n_table.py.
 static bool IsFormatRow(const char* text)
@@ -43,15 +43,17 @@ static bool IsFormatRow(const char* text)
             --percent;
         --percent;
         const char* f = percent + 1;
-        bool onlySpace = true;
+        bool onlySpace = false;
+        bool anyFlag = false;
         while (*f == '-' || *f == '+' || *f == ' ' || *f == '#' || *f == '0')
         {
-            onlySpace = onlySpace && *f == ' ';
+            onlySpace = (anyFlag ? onlySpace : true) && *f == ' ';
+            anyFlag = true;
             ++f;
         }
 
         const unsigned char next = static_cast<unsigned char>(*text);
-        if (onlySpace && ((next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z')))
+        if (anyFlag && onlySpace && ((next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z')))
             return false;
     }
 
@@ -78,6 +80,7 @@ int main()
 
     // The rule itself
     const bool ruleOk = IsFormatRow("Pass %d: %s") && IsFormatRow("%3.1f%% done %s") &&
+                        IsFormatRow("%ux%u") && IsFormatRow("%dX") && IsFormatRow("%s: generating %dX") &&
                         !IsFormatRow("100% and above") && !IsFormatRow("about 90% of it") &&
                         !IsFormatRow("no percent") && !IsFormatRow("50%");
     if (!ruleOk)
