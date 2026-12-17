@@ -11,6 +11,7 @@
 #include <resource_tracking/GenericDepth_Dx11.h>
 #include <native/NativeDriverDx12.h>
 #include <native/NativeDriverDx11.h>
+#include <hooks/FG_Hooks.h>
 #include <output/SdrToHdr_Dx11Present.h>
 
 #include <imgui/imgui_impl_dx11.h>
@@ -73,6 +74,11 @@ static bool MenuOnOtherWindow(HWND hWnd)
     const HWND owner = _menuOwnerWindow.load();
 
     if (hWnd == nullptr || owner == nullptr || owner == hWnd || !IsWindow(owner))
+        return false;
+
+    // While frame generation runs, the window it presents on always takes the menu, so a side window that presented
+    // first cannot lock it out (without frame generation every window counts as "not another", so no rule from it)
+    if (State::Instance().currentFGSwapchain != nullptr && !FGHooks::IsOtherWindowThanFG(hWnd) && !IsChild(owner, hWnd))
         return false;
 
     // Inside the owner: never takes the menu
@@ -811,6 +817,16 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     {
         LOG_TRACE("Menu is on window {:X}, skipping the swapchain of {:X}", (size_t) _menuOwnerWindow.load(),
                   (size_t) hWnd);
+
+        // Only the menu is skipped: the motion step and the HDR pass belong to this swapchain's picture
+        ID3D11Device* otherDevice = nullptr;
+        if (pDevice->QueryInterface(IID_PPV_ARGS(&otherDevice)) == S_OK)
+        {
+            NativeMotionDx11::OnPresent(pSwapChain, otherDevice);
+            otherDevice->Release();
+            SdrToHdr::RunPendingDx11Pass();
+        }
+
         return;
     }
 
