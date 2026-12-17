@@ -7117,10 +7117,10 @@ static void RenderPassesPage(Config* config, float menuResScale)
                     ImGui::TextDisabled("Running: %s", DlssNr::Nvfp4::ModelName(current));
             }
         }
-        DeferredSlider("Intensity", &config->DlssNrIntensity, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Local structure", &config->DlssNrLocalStructure, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Local tone", &config->DlssNrLocalTone, 0.0f, 2.0f, 1.0f);
-        DeferredSlider("Skin structure", &config->DlssNrSkinStructure, -1.0f, 2.0f, -1.0f);
+        DeferredSlider("Intensity", &config->DlssNrIntensity, 0.0f, 4.0f, 1.0f);
+        DeferredSlider("Local structure", &config->DlssNrLocalStructure, 0.0f, 4.0f, 1.0f);
+        DeferredSlider("Local tone", &config->DlssNrLocalTone, 0.0f, 4.0f, 1.0f);
+        DeferredSlider("Skin structure", &config->DlssNrSkinStructure, -1.0f, 4.0f, -1.0f);
         bool mask = config->DlssNrAutoMask.value_or_default();
         if (ImGui::Checkbox("Auto skin mask", &mask))
             config->DlssNrAutoMask = mask;
@@ -7141,11 +7141,11 @@ static void RenderPassesPage(Config* config, float menuResScale)
         InheritedProfileCombo("Style", &style, inheritedStyles, IM_ARRAYSIZE(inheritedStyles));
         InheritedProfileCombo("Preset", &preset, inheritedPresets, IM_ARRAYSIZE(inheritedPresets));
         HelpMarker(presetHelp);
-        DeferredSlider("Intensity", &intensity, 0.0f, 2.0f, config->DlssNrIntensity.value_or_default(), "%.2f", true);
-        DeferredSlider("Local structure", &structure, 0.0f, 2.0f, config->DlssNrLocalStructure.value_or_default(),
+        DeferredSlider("Intensity", &intensity, 0.0f, 4.0f, config->DlssNrIntensity.value_or_default(), "%.2f", true);
+        DeferredSlider("Local structure", &structure, 0.0f, 4.0f, config->DlssNrLocalStructure.value_or_default(),
                        "%.2f", true);
-        DeferredSlider("Local tone", &tone, 0.0f, 2.0f, 0.0f, "%.2f", true);
-        DeferredSlider("Skin structure", &skin, -1.0f, 2.0f, config->DlssNrSkinStructure.value_or_default(), "%.2f",
+        DeferredSlider("Local tone", &tone, 0.0f, 4.0f, 0.0f, "%.2f", true);
+        DeferredSlider("Skin structure", &skin, -1.0f, 4.0f, config->DlssNrSkinStructure.value_or_default(), "%.2f",
                        true);
         bool mask = autoMask.has_value() ? autoMask.value() : config->DlssNrAutoMask.value_or_default();
         if (ImGui::Checkbox("Auto skin mask", &mask))
@@ -7176,12 +7176,12 @@ static void RenderPassesPage(Config* config, float menuResScale)
             continue;
         ImGui::TextWrapped("Defaults: inherit Pass 1; Local tone = 0.");
         InheritedProfileCombo("Style", &settings.style, inheritedStyles, IM_ARRAYSIZE(inheritedStyles));
-        DeferredSlider("Intensity", &settings.intensity, 0.0f, 2.0f, config->DlssNrIntensity.value_or_default(), "%.2f",
+        DeferredSlider("Intensity", &settings.intensity, 0.0f, 4.0f, config->DlssNrIntensity.value_or_default(), "%.2f",
                        true);
-        DeferredSlider("Local structure", &settings.structure, 0.0f, 2.0f,
+        DeferredSlider("Local structure", &settings.structure, 0.0f, 4.0f,
                        config->DlssNrLocalStructure.value_or_default(), "%.2f", true);
-        DeferredSlider("Local tone", &settings.tone, 0.0f, 2.0f, 0.0f, "%.2f", true);
-        DeferredSlider("Skin structure", &settings.skin, -1.0f, 2.0f, config->DlssNrSkinStructure.value_or_default(),
+        DeferredSlider("Local tone", &settings.tone, 0.0f, 4.0f, 0.0f, "%.2f", true);
+        DeferredSlider("Skin structure", &settings.skin, -1.0f, 4.0f, config->DlssNrSkinStructure.value_or_default(),
                        "%.2f", true);
         bool mask = settings.autoMask.value_or(config->DlssNrAutoMask.value_or_default());
         if (ImGui::Checkbox("Auto skin mask", &mask))
