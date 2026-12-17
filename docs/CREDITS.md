@@ -157,6 +157,10 @@ The sharpening network and its trained weights (Model A and B, the residual scal
 
 The sharpening network, its trained weights (Natural-D10 and Crisp-D10-p50) and the shaders are cdozdil's work from [upstream OptiScaler](https://github.com/optiscaler/OptiScaler) (GPL-3.0), commits `ff9f07ab6`, `ab1f3d492`, `6c4f57a96` and `6de775c5a`; the `opti_sharpen_*.hlsl` files are copied unchanged from `6de775c5a`. Wiring it into this fork's sharpening (D3D11, D3D12 and Vulkan pipelines made on first use, the fallback from half precision to fp32 to RCAS, menu and ini) is kedaitinh12's, from [PR #437](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/pull/437).
 
+## Upstream port Story 6
+
+A round of fixes is ported from [upstream OptiScaler](https://github.com/optiscaler/OptiScaler) (GPL-3.0) and adapted to this fork, by cdozdil, TheRazerMD, FakeMichau, Michael Robles (dashdogy), kedaitinh12 and TheAutomatic: `03ef7fe87`, `ce7aba6e9`, `436483f5d`, `52b8b06ca`, `27b43125c`, `b790ac53b` (one window keeps the menu), `d5d0bb916`, `4b87faaa6`, `e2cce0c86`, `406632e97`, `a50c3d8b8`, the game settings `42b208b82`, `ab0b5685f` and `dd64cee64`, and the DLSS memory release and Streamline allocator fixes `5d1b3f484` and `dfea6a4de`. Each commit message of the port carries a `Ported-from` line with the upstream commit.
+
 ## OptiScaler contributors
 
 These credits are retained from the original OptiScaler README:
