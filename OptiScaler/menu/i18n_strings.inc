@@ -1,4 +1,4 @@
-﻿// The translation table (generated, do not edit by hand) arrives in a separate change; empty until then.
+﻿// Generated from translations/zh-strings.json. Do not edit by hand.
 // Each entry: { English key as ImGui passes it, Simplified Chinese shown to the player }.
 // UTF-8 with BOM so MSVC decodes the u8 literals correctly.
     { "\n\nWith Superior Scaling, some percentages may look unusual or differ noticeably from NR at full resolution. If so, try a few percentage points higher or lower.", u8"\n\n配合 Superior 缩放时，某些百分比可能看起来不寻常，或与全分辨率的神经渲染明显不同。若如此，试着调高或调低几个百分点。" },
@@ -620,6 +620,7 @@
     { "Auto (1.0)", u8"自动（1.0）" },
     { "Auto (<what runs>)", u8"自动 (<实际运行>)" },
     { "Auto (Automatic exposure from HDR frame)", u8"自动（按 HDR 帧自动曝光）" },
+    { "Auto (English)", u8"自动（英文）" },
     { "Auto (Linear HDR)", u8"自动（线性 HDR）" },
     { "Auto (inherit pass 1)", u8"自动 (继承第 1 通道)" },
     { "Auto (off)", u8"自动 (关)" },
@@ -781,6 +782,7 @@
     { "Check if the dll is present", u8"请检查该 DLL 是否存在" },
     { "Checker launch trace capacity/chain mismatch", u8"检查器启动跟踪容量/链不匹配" },
     { "Checking files: ", u8"正在校验文件：" },
+    { "Chinese (Simplified)", u8"简体中文" },
     { "Chosen: ", u8"已选择：" },
     { "Chosen: FP8 (RTX 30+). Turn on Neural Rendering to use it.", u8"已选择：FP8（RTX 30+）。开启神经渲染后即可使用。" },
     { "Cinematic", u8"电影感" },
@@ -1228,6 +1230,7 @@
     { "Enabling restore compute signature on Nvidia", u8"正在 Nvidia 上启用恢复计算根签名" },
     { "Encoder4 pooled output aliases an input or requires padding", u8"Encoder4 的池化输出与某个输入别名重叠，或需要填充" },
     { "Engine", u8"引擎" },
+    { "English", u8"英语" },
     { "Enlarge", u8"放大" },
     { "Enlarge##f5flowenlarge", u8"放大##f5flowenlarge" },
     { "Ensure static cast below is handled correctly for kUndefinedAsic.", u8"确保下面的 static cast 对 kUndefinedAsic 被正确处理。" },
@@ -1837,6 +1840,7 @@
     { "LUTs", u8"LUT" },
     { "Label size", u8"标签大小" },
     { "Label the sides", u8"标注两侧" },
+    { "Language", u8"语言" },
     { "Last\n        // pass", u8"最后\n        // 通道" },
     { "Last frame's flow as a candidate", u8"上一帧的光流作为候选" },
     { "Last frame's flow as a candidate##flowhistory", u8"上一帧的光流作为候选##flowhistory" },
@@ -1983,6 +1987,7 @@
     { "Menu key pressed, will be switching FPS", u8"按下菜单键，将切换 FPS" },
     { "Menu key pressed, will be switching FPS mode", u8"按下菜单键，将切换 FPS 模式" },
     { "Menu key pressed, will be switching menu", u8"按下菜单键，将切换菜单" },
+    { "Menu language. Changes apply fully after restarting the game (fonts and the Compact view load the text at start).", u8"菜单语言。重启游戏后才会完全生效（字体和紧凑视图在启动时加载文本）。" },
     { "Menu overlay", u8"菜单叠加层" },
     { "Menus and loading screens make no upscaler call either, so this can show there too.\nOptical F5Low runs NR on the finished picture, with or without the game's upscaler.", u8"菜单和加载画面也不会发起超分调用，所以那里也可能显示这条提示。\nOptical F5Low 在完成画面上运行神经渲染，无论游戏是否使用超分。" },
     { "Message", u8"消息" },

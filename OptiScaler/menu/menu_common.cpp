@@ -9581,6 +9581,33 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
             ImGui::PopStyleColor();
         }
 
+        // The labels stay English ASCII: the Chinese font is only loaded with Language=zh, so a native
+        // name would draw as boxes in the other modes. Saving the ini switches the lookup on or off
+        // (Config::SaveIni); the fonts and the Compact view read the language at start.
+        {
+            const std::string language = config->Language.value_or_default();
+            const bool chinese = language == "zh" || language == "zh-cn" || language == "zh_cn";
+            const char* shown = chinese ? "Chinese (Simplified)" : (language == "en" ? "English" : "Auto (English)");
+
+            if (Ui::BeginCombo("Language", shown))
+            {
+                if (ImGui::Selectable("Auto (English)", !chinese && language != "en"))
+                    config->Language = std::string("auto");
+
+                if (ImGui::Selectable("English", !chinese && language == "en"))
+                    config->Language = std::string("en");
+
+                if (ImGui::Selectable("Chinese (Simplified)", chinese))
+                    config->Language = std::string("zh");
+
+                ImGui::EndCombo();
+            }
+
+            ImGui::SameLine(0.0f, 6.0f);
+            ShowHelpMarker("Menu language. Changes apply fully after restarting the game (fonts and the Compact view "
+                           "load the text at start).");
+        }
+
         if (Ui::Button("Open themes folder"))
         {
             const auto folder = ThemesFolder();

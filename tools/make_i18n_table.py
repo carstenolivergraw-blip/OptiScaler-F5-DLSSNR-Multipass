@@ -3,8 +3,10 @@
 
 The JSON is one object: English key -> Simplified Chinese. The table is written sorted, as
 { "English", u8"Chinese" } rows and UTF-8 with BOM (MSVC decodes the u8 literals the same way).
-Run from the repository root:  python tools/make_i18n_table.py
-Exit code 1 when an entry loses or changes a printf conversion or a "##widget-id" suffix.
+Run from the repository root:  python tools/make_i18n_table.py [--force]
+--force writes the table although rows have problems (they are still listed).
+Exit code 1 when an entry loses or changes a printf conversion (same grammar as SameConversions in
+i18n_tr.h), a {} placeholder or a "##widget-id" suffix. English with an odd % is only a warning.
 """
 from __future__ import annotations
 
@@ -17,11 +19,73 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "translations" / "zh-strings.json"
 TABLE = ROOT / "OptiScaler" / "menu" / "i18n_strings.inc"
 
-FMT_RE = re.compile(r"%(?:%|[-+#0]*\d*(?:\.\d+)?(?:hh|h|ll|l|z|j|t|L)?[diuoxXfFeEgGaAcspn])")
+# Mirrors NextPrintfConversion in OptiScaler/menu/i18n_tr.h (MSVC runtime grammar):
+# %[flags][width][.precision][length]type. Keep the two in step; tests/i18n_table_conversions.cpp
+# checks the generated table with the C++ one.
+_LENGTHS = [("I32", 1), ("I64", 2), ("hh", 3), ("ll", 4), ("h", 5), ("l", 6), ("L", 7), ("w", 8),
+            ("z", 9), ("j", 10), ("t", 11), ("I", 12)]
+_TYPES = "cCdiouxXeEfFgGaAnpsSZ"
+INVALID = 0x80000000
 
 
-def specifiers(text: str) -> list[str]:
-    return [m.group(0) for m in FMT_RE.finditer(text)]
+def conversions(text: str) -> list[int]:
+    """Packed tokens: type<<16 | length<<8 | stars, or INVALID|next char for a stray '%'."""
+    data = text.encode("utf-8")
+    out: list[int] = []
+    p = 0
+    n = len(data)
+
+    def at(i: int) -> int:
+        return data[i] if i < n else 0
+
+    while p < n:
+        if data[p] != 0x25:
+            p += 1
+            continue
+        p += 1
+        if at(p) == 0x25:
+            p += 1
+            continue
+        q = p
+        while at(q) in b"-+ #0" and at(q) != 0:
+            q += 1
+        stars = 0
+        if at(q) == 0x2A:
+            stars += 1
+            q += 1
+        else:
+            while 0x30 <= at(q) <= 0x39:
+                q += 1
+        if at(q) == 0x2E:
+            q += 1
+            if at(q) == 0x2A:
+                stars += 1
+                q += 1
+            else:
+                while 0x30 <= at(q) <= 0x39:
+                    q += 1
+        length = 0
+        for name, code in _LENGTHS:
+            if data[q:q + len(name)] == name.encode():
+                length = code
+                q += len(name)
+                break
+        t = at(q)
+        if t != 0 and chr(t) in _TYPES:
+            out.append((t << 16) | (length << 8) | stars)
+            p = q + 1
+        else:
+            out.append(INVALID | at(p))
+            if at(p) != 0:
+                p += 1
+    return out
+
+
+BRACES_RE = re.compile(r"\{[^{}]*\}")
+
+
+def brace_tokens(text: str) -> list[str]:
+    return BRACES_RE.findall(text.replace("{{", "").replace("}}", ""))
 
 
 def id_suffix(text: str) -> str:
@@ -48,22 +112,37 @@ def c_escape(text: str) -> str:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
     pairs: dict[str, str] = json.loads(SOURCE.read_text(encoding="utf-8"))
     problems = []
+    warnings = []
     for en, zh in pairs.items():
         if not isinstance(zh, str) or not zh.strip():
             problems.append(f"empty translation: {en[:70]!r}")
             continue
-        if specifiers(en) != specifiers(zh):
-            problems.append(f"format specifiers differ: {en[:70]!r} -> {zh[:70]!r}")
+        en_conv = conversions(en)
+        if en_conv and all(not (t & INVALID) for t in en_conv):
+            if conversions(zh) != en_conv:
+                problems.append(f"printf conversions differ: {en[:70]!r} -> {zh[:70]!r}")
+        elif conversions(zh) != en_conv:
+            # English with an odd '%' ("about 90% of": "% o" parses as a conversion) is plain
+            # text; the runtime lookup keeps the English line when such a row is used as a format.
+            warnings.append(f"odd or unmatched '%' (runtime falls back to English): {en[:70]!r}")
+        if brace_tokens(en) != brace_tokens(zh):
+            problems.append(f"brace placeholders differ: {en[:70]!r} -> {zh[:70]!r}")
         suffix = id_suffix(en)
         if suffix and not zh.endswith(suffix):
             problems.append(f"widget id lost: {en[:70]!r} -> {zh[:70]!r}")
+    for w in warnings:
+        print("  warning:", w)
+    force = "--force" in sys.argv[1:]
     if problems:
         print(f"PROBLEMS: {len(problems)}")
-        for p in problems[:40]:
+        for p in problems:
             print("  x", p)
-        return 1
+        if not force:
+            return 1
+        print("--force: writing the table anyway")
 
     lines = [
         "// Generated from translations/zh-strings.json. Do not edit by hand.",
