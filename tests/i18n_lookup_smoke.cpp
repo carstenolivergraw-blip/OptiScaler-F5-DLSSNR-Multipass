@@ -267,6 +267,21 @@ int main()
         ExpectTranslation("Exact row is not used", u8"精确行未被使用");
         expect(AnswerCacheSize() == before, "a fixed line stays cached");
         expect(before > 0, "the fixed line was cached");
+
+        // Lines with a number: both generations stay bounded, and a line drawn every frame is not
+        // rerun after the generations swap (each swap needs 1,024 new lines).
+        ExpectTranslation("Quality level 7", u8"质量级别 7");
+        const size_t runsBefore = gDigitRuns;
+        for (int i = 0; i < 10000; i++)
+        {
+            Translate("Quality level " + std::to_string(i + 200000), nullptr, true);
+            Translate("Quality level 7", nullptr, true); // drawn every iteration
+            expect(DigitCurrentSize() <= 1024 && DigitPreviousSize() <= 1024, "digit generations bounded");
+        }
+        // 10,000 new lines plus the fixed one: the fixed line may run once per swap-free stretch only if
+        // it were dropped; it must not run at all.
+        expect(gDigitRuns - runsBefore == 10000, "the fixed digit line stayed cached across the swaps");
+        expect(DigitCurrentSize() <= 1024 && DigitPreviousSize() <= 1024, "digit generations bounded at the end");
     }
 
     if (failures != 0)

@@ -88,8 +88,9 @@ void AppendPiece(std::string& out, std::string_view piece);
 // Which rule produced the last result, and at what depth. Diagnostics: menu/i18n.cpp writes a
 // line that came out half translated to OptiScaler.missing.txt together with the rule that made
 // it, so the next one is found from the log instead of from a screenshot in a game.
-static const char* gLastRule = "";
-static int gLastRuleDepth = -1;
+// Per thread, like the caches and the arena.
+static thread_local const char* gLastRule = "";
+static thread_local int gLastRuleDepth = -1;
 
 bool RuleHit(const char* name, int depth)
 {
@@ -1108,21 +1109,52 @@ AnswerCache& Cache()
     return cache;
 }
 
-// A line with a number in it ("Pass 3 uses Preset A", "62 fps") is often a reading that changes every
-// frame, and each new value would add an entry that is never asked for again. Those go to a second,
-// small cache that is simply emptied when it fills: a steady line stays cheap, a changing one cannot
-// grow the main cache.
-AnswerCache& DigitCache()
+// A line with a number in it ("Pass 3 uses Preset A", "62 fps", "D3D12") is often a reading that changes
+// every frame, and each new value would add an entry that is never asked for again. Those go to a
+// two-generation cache: `current` takes new answers, and when it is full it becomes `previous` and a
+// fresh `current` starts. A line asked for every frame is found in `previous` after a swap and copied
+// back into `current`, so it survives; a reading that stopped changing ages out within two swaps.
+struct DigitAnswers
 {
-    static thread_local AnswerCache cache;
-    return cache;
+    AnswerCache current;
+    AnswerCache previous;
+};
+
+DigitAnswers& Digits()
+{
+    static thread_local DigitAnswers digits;
+    return digits;
 }
 
 constexpr size_t kMaxCachedAnswers = 8192;
-constexpr size_t kMaxDigitAnswers = 256;
+constexpr size_t kMaxDigitAnswers = 1024; // per generation
 
-// Entries in the main cache; the host test reads it to prove changing lines do not grow it.
+// Rule runs for lines with a number, and the cache sizes; the host test reads them.
+static thread_local size_t gDigitRuns = 0;
 size_t AnswerCacheSize() { return Cache().size(); }
+size_t DigitCurrentSize() { return Digits().current.size(); }
+size_t DigitPreviousSize() { return Digits().previous.size(); }
+
+// The remembered answer for a line with a number, or nullptr.
+const CachedAnswer* FindDigitAnswer(std::string_view text)
+{
+    DigitAnswers& digits = Digits();
+    auto found = digits.current.find(text);
+    if (found != digits.current.end())
+        return &found->second;
+
+    found = digits.previous.find(text);
+    if (found == digits.previous.end())
+        return nullptr;
+
+    // Still asked for: keep it for another generation.
+    if (digits.current.size() >= kMaxDigitAnswers)
+    {
+        digits.previous = std::move(digits.current);
+        digits.current.clear();
+    }
+    return &digits.current.emplace(std::string(text), found->second).first->second;
+}
 
 // Exact entry or a rule; the result lives in the per-frame arena (see TranslationArena above), so the
 // caller may hold it until the next ImGuiI18n_BeginFrame.
@@ -1138,16 +1170,20 @@ const char* LookupWithRules(std::string_view text, int* outLen, int depth)
         if (gSuppressDepth > 0)
             return nullptr;
 
-        AnswerCache& cache = HasDigit(text) ? DigitCache() : Cache();
-        const auto found = cache.find(text);
-        if (found != cache.end())
+        const bool digits = HasDigit(text);
+        const CachedAnswer* found = nullptr;
+        if (digits)
+            found = FindDigitAnswer(text);
+        else if (const auto it = Cache().find(text); it != Cache().end())
+            found = &it->second;
+        if (found != nullptr)
         {
-            if (found->second.text.empty())
+            if (found->text.empty())
                 return nullptr;
 
-            gLastRule = found->second.rule;
+            gLastRule = found->rule;
             std::string& buffer = NextBuffer();
-            buffer.assign(found->second.text);
+            buffer.assign(found->text);
             if (outLen != nullptr)
                 *outLen = static_cast<int>(buffer.size());
             return buffer.data();
@@ -1168,10 +1204,21 @@ const char* LookupWithRules(std::string_view text, int* outLen, int depth)
     if (depth == 0 && text.size() <= 4096)
     {
         const bool digits = HasDigit(text);
-        AnswerCache& cache = digits ? DigitCache() : Cache();
-        if (cache.size() >= (digits ? kMaxDigitAnswers : kMaxCachedAnswers))
-            cache.clear();
-        CachedAnswer& entry = cache[std::string(text)];
+        AnswerCache* cache = &Cache();
+        if (digits)
+        {
+            ++gDigitRuns;
+            DigitAnswers& generations = Digits();
+            if (generations.current.size() >= kMaxDigitAnswers)
+            {
+                generations.previous = std::move(generations.current);
+                generations.current.clear();
+            }
+            cache = &generations.current;
+        }
+        else if (cache->size() >= kMaxCachedAnswers)
+            cache->clear();
+        CachedAnswer& entry = (*cache)[std::string(text)];
         entry.text = resolved ? buffer : std::string();
         entry.rule = resolved ? gLastRule : "";
     }

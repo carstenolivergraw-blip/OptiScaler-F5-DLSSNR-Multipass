@@ -214,7 +214,8 @@ void RememberTranslated(const char* begin, size_t length)
 // "Toggle key: X" on the second line).
 const char* TranslateText(const char* text, bool log)
 {
-    if (text == nullptr || text[0] == '\0' || !ImGuiI18n_On())
+    // Suppressed text is what the player typed: not translated and not reported as missing either.
+    if (text == nullptr || text[0] == '\0' || !ImGuiI18n_On() || gSuppressDepth > 0)
         return text;
 
     if (IsTranslated(text, strlen(text)))
@@ -261,7 +262,7 @@ const char* TrQuiet(const char* text) { return TranslateText(text, false); }
 
 const char* ImGuiI18n_TranslateRange(const char* begin, const char* end, int* out_len)
 {
-    if (begin == nullptr || begin[0] == '\0' || !ImGuiI18n_On())
+    if (begin == nullptr || begin[0] == '\0' || !ImGuiI18n_On() || gSuppressDepth > 0)
         return begin;
 
     const size_t length = (end == nullptr || end < begin) ? strlen(begin) : static_cast<size_t>(end - begin);
