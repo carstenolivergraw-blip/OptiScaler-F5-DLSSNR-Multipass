@@ -245,7 +245,15 @@ bool ImGuiI18n_Enabled() { return ImGuiI18n_On(); }
 
 // Menu -> Language=auto|en|zh (Config.h). auto and en are English, so nothing changes for existing
 // players; zh turns the Simplified Chinese UI on. Config calls this when it reads or saves the ini.
-void ImGuiI18n_SetEnabled(bool on) { g_ImGuiI18nOn.store(on, std::memory_order_relaxed); }
+static std::atomic<bool> g_ImGuiI18nFontReady { false };
+
+void ImGuiI18n_SetFontReady(bool ready) { g_ImGuiI18nFontReady.store(ready, std::memory_order_relaxed); }
+
+void ImGuiI18n_SetEnabled(bool on)
+{
+    g_ImGuiI18nOn.store(EffectiveOn(on, g_ImGuiI18nFontReady.load(std::memory_order_relaxed)),
+                        std::memory_order_relaxed);
+}
 
 void ImGuiI18n_Suppress(bool on) { SetSuppressed(on); }
 

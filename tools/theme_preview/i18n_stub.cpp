@@ -29,6 +29,8 @@ extern "C"
 
     void ImGuiI18n_SetEnabled(bool) {}
 
+    void ImGuiI18n_SetFontReady(bool) {}
+
     void ImGuiI18n_Suppress(bool) {}
 
     void ImGuiI18n_BeginFrame() {}

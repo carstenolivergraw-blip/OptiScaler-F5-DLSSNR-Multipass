@@ -195,10 +195,10 @@ static bool SystemFontAvailable() { return GetFileAttributesA(SystemFontPath().c
 // Gets the same family into a font that was just added (the fixed-width face the live numbers use, or
 // a font the user pointed TTFFontPath at). Falls back to the bundled Noto subset when the system font
 // is not installed, so the menu still has Chinese on a Windows without YaHei.
-static void MergeChineseFont(ImFontAtlas* atlas, float size)
+static bool MergeChineseFont(ImFontAtlas* atlas, float size)
 {
     if (atlas == nullptr || atlas->Fonts.empty())
-        return;
+        return false;
 
     ImFontConfig cfg;
     cfg.MergeMode = true;
@@ -208,16 +208,17 @@ static void MergeChineseFont(ImFontAtlas* atlas, float size)
     {
         cfg.FontNo = 0;
         if (atlas->AddFontFromFileTTF(SystemFontPath().c_str(), size, &cfg, nullptr) != nullptr)
-            return;
+            return true;
     }
 
     size_t length = 0;
     const unsigned char* bytes = BundledChineseFont(&length);
     if (bytes == nullptr || length == 0)
-        return;
+        return false;
 
     cfg.FontDataOwnedByAtlas = false;
-    atlas->AddFontFromMemoryTTF(const_cast<unsigned char*>(bytes), static_cast<int>(length), size, &cfg, nullptr);
+    return atlas->AddFontFromMemoryTTF(const_cast<unsigned char*>(bytes), static_cast<int>(length), size, &cfg,
+                                       nullptr) != nullptr;
 }
 
 bool MenuStyle::IsModern() { return gModernActive; }
@@ -9586,7 +9587,7 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
         // (Config::SaveIni); the fonts and the Compact view read the language at start.
         {
             const std::string language = config->Language.value_or_default();
-            const bool chinese = language == "zh" || language == "zh-cn" || language == "zh_cn";
+            const bool chinese = LanguageIsChinese(language);
             const char* shown = chinese ? "Chinese (Simplified)" : (language == "en" ? "English" : "Auto (English)");
 
             if (Ui::BeginCombo("Language", shown))
@@ -11830,7 +11831,10 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
         gHackFont = gInterFont = gClassicFont = nullptr;
         // The Chinese font family is only chosen when the UI is Chinese; English players keep the
         // original Inter / Hack / default fonts and their metrics.
-        const bool chineseUi = ImGuiI18n_Enabled();
+        // Decided from the config value, not from the lookup switch: the switch is only on once the
+        // font below is ready.
+        const bool chineseUi = LanguageIsChinese(Config::Instance()->Language.value_or_default());
+        bool chineseFontOk = false;
 
         if (Config::Instance()->UseHQFont.value_or_default())
         {
@@ -11854,7 +11858,7 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
                     gClassicFont =
                         atlas->AddFontFromFileTTF(wstring_to_string(Config::Instance()->TTFFontPath.value()).c_str(),
                                                   fontSize, &fontConfig, nullptr);
-                    MergeChineseFont(atlas, fontSize);
+                    chineseFontOk = MergeChineseFont(atlas, fontSize) && gClassicFont != nullptr;
                 }
                 else
                 {
@@ -11904,6 +11908,7 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
 
                 // Only the palette separates the two themes now; both draw the same family.
                 gInterFont = gClassicFont;
+                chineseFontOk = gClassicFont != nullptr;
 
                 // The one exception, on purpose: live numbers keep the fixed-width face, because a
                 // readout that changes width while it ticks reads worse than a second face does. The
@@ -11947,12 +11952,20 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
                                                            fontSize, &fontConfig, nullptr);
                 gHackFont = gInterFont = gClassicFont;
                 io.FontDefault = gClassicFont;
+                chineseFontOk = gClassicFont != nullptr;
             }
             else
             {
                 LOG_WARN("Chinese menu font: the bundled subset resource is missing from the DLL");
             }
         }
+
+        // Translation is only allowed on with the font in place (EffectiveOn). The ini was read before
+        // this ran, so the switch is applied again now that the font state is known.
+        ImGuiI18n_SetFontReady(chineseFontOk);
+        ImGuiI18n_SetEnabled(chineseUi);
+        if (chineseUi && !chineseFontOk)
+            LOG_WARN("Language=zh but no Chinese font could be loaded: the menu stays English");
     }
 
     if (!Config::Instance()->OverlayMenu.value_or_default())

@@ -1,13 +1,11 @@
 // Walks the generated Chinese table (OptiScaler/menu/i18n_strings.inc) and checks every row the way
-// the runtime does for a format string: when the English line parses to only valid printf
-// conversions (and at least one), the Chinese must take the identical conversions in the same
-// order (SameConversions). An English line with an odd '%' ("about 90% of") is plain text and is
-// not checked: the lookup keeps the English there. tools/make_i18n_table.py runs the same rule.
+// the runtime does for a format string: for a format row (see IsFormatRow) the Chinese must take the
+// identical conversions in the same order (SameConversions). tools/make_i18n_table.py runs the
+// same rule.
 #include "menu/i18n_tr.h"
 
 #include <cstdio>
 #include <cstring>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -21,62 +19,82 @@ static const Row kRows[] = {
 #include "menu/i18n_strings.inc"
 };
 
-// Rows the table has today that break the rule; the translation review fixes them. The test lists
-// them as a TODO and fails on any other row. Delete an id here once its translation is fixed.
-static const char* const kKnownBad[] = {
-    "Also at 100% and above",
-    "model resolution above 100% without Compress screen edges",
-    "off (Model resolution 100% or more)",
-    "the working size is 100% on both axes",
-};
-
-static bool OnlyValidConversions(const char* text, bool* any)
+// A row is a format row when it has at least one printf conversion and none is invalid or prose.
+// A conversion is prose when it uses only the space flag (or none) and a letter follows the type
+// letter: "100% and", "about 90% of" are words, not conversions. Same rule as
+// tools/make_i18n_table.py.
+static bool IsFormatRow(const char* text)
 {
     std::uint32_t token = 0;
-    *any = false;
-    bool valid = true;
-    while (NextPrintfConversion(text, token))
+    bool any = false;
+    for (;;)
     {
-        *any = true;
+        const char* start = text;
+        if (!NextPrintfConversion(text, token))
+            break;
+
+        any = true;
         if (token & 0x80000000u)
-            valid = false;
+            return false;
+
+        // The conversion starts at the last '%' of what was just consumed
+        const char* percent = text;
+        while (percent > start && *(percent - 1) != '%')
+            --percent;
+        --percent;
+        const char* f = percent + 1;
+        bool onlySpace = true;
+        while (*f == '-' || *f == '+' || *f == ' ' || *f == '#' || *f == '0')
+        {
+            onlySpace = onlySpace && *f == ' ';
+            ++f;
+        }
+
+        const unsigned char next = static_cast<unsigned char>(*text);
+        if (onlySpace && ((next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z')))
+            return false;
     }
-    return valid;
+
+    return any;
 }
 
 int main()
 {
-    std::set<std::string> known(std::begin(kKnownBad), std::end(kKnownBad));
-    std::set<std::string> seenKnown;
     int failures = 0;
     int checked = 0;
 
     for (const Row& row : kRows)
     {
-        bool any = false;
-        if (!OnlyValidConversions(row.en, &any) || !any)
+        if (!IsFormatRow(row.en))
             continue;
 
         ++checked;
-        if (SameConversions(row.en, reinterpret_cast<const char*>(row.zh)))
-            continue;
-
-        if (known.count(row.en) != 0)
+        if (!SameConversions(row.en, reinterpret_cast<const char*>(row.zh)))
         {
-            seenKnown.insert(row.en);
-            std::printf("TODO (known, translation fix pending): %.70s\n", row.en);
-            continue;
+            std::printf("FAIL: conversions differ: %.70s -> %.70s\n", row.en, reinterpret_cast<const char*>(row.zh));
+            ++failures;
         }
+    }
 
-        std::printf("FAIL: conversions differ: %.70s -> %.70s\n", row.en, reinterpret_cast<const char*>(row.zh));
+    // The rule itself
+    const bool ruleOk = IsFormatRow("Pass %d: %s") && IsFormatRow("%3.1f%% done %s") &&
+                        !IsFormatRow("100% and above") && !IsFormatRow("about 90% of it") &&
+                        !IsFormatRow("no percent") && !IsFormatRow("50%");
+    if (!ruleOk)
+    {
+        std::printf("FAIL: IsFormatRow rule\n");
         ++failures;
     }
 
-    for (const std::string& id : known)
-        if (seenKnown.count(id) == 0)
-            std::printf("note: known-bad row now passes, remove it from kKnownBad: %.70s\n", id.c_str());
+    // Translation needs the language AND the font
+    if (EffectiveOn(true, false) || EffectiveOn(false, true) || EffectiveOn(false, false) || !EffectiveOn(true, true) ||
+        !LanguageIsChinese("zh") || LanguageIsChinese("auto") || LanguageIsChinese("en"))
+    {
+        std::printf("FAIL: EffectiveOn / LanguageIsChinese\n");
+        ++failures;
+    }
 
-    std::printf("%zu rows, %d with printf conversions checked, %zu known-bad, %d failures\n",
-                sizeof(kRows) / sizeof(kRows[0]), checked, seenKnown.size(), failures);
+    std::printf("%zu rows, %d format rows checked, %d failures\n", sizeof(kRows) / sizeof(kRows[0]), checked,
+                failures);
     return failures == 0 ? 0 : 1;
 }

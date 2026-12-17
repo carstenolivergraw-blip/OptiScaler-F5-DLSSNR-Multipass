@@ -28,10 +28,10 @@ _TYPES = "cCdiouxXeEfFgGaAnpsSZ"
 INVALID = 0x80000000
 
 
-def conversions(text: str) -> list[int]:
+def scan(text: str) -> list[tuple[int, bool]]:
     """Packed tokens: type<<16 | length<<8 | stars, or INVALID|next char for a stray '%'."""
     data = text.encode("utf-8")
-    out: list[int] = []
+    out: list[tuple[int, bool]] = []
     p = 0
     n = len(data)
 
@@ -47,8 +47,10 @@ def conversions(text: str) -> list[int]:
             p += 1
             continue
         q = p
+        flag_end = p
         while at(q) in b"-+ #0" and at(q) != 0:
             q += 1
+        flag_end = q
         stars = 0
         if at(q) == 0x2A:
             stars += 1
@@ -72,13 +74,27 @@ def conversions(text: str) -> list[int]:
                 break
         t = at(q)
         if t != 0 and chr(t) in _TYPES:
-            out.append((t << 16) | (length << 8) | stars)
+            # Prose: only the space flag (or none) and a letter right after the type, as in
+            # "100% and", "about 90% of": a word continues, so it is text, not a conversion.
+            nxt = at(q + 1)
+            prose = data[p:flag_end].strip(b" ") == b"" and (0x41 <= nxt <= 0x5A or 0x61 <= nxt <= 0x7A)
+            out.append(((t << 16) | (length << 8) | stars, prose))
             p = q + 1
         else:
-            out.append(INVALID | at(p))
+            out.append((INVALID | at(p), False))
             if at(p) != 0:
                 p += 1
     return out
+
+
+def conversions(text: str) -> list[int]:
+    return [token for token, _prose in scan(text)]
+
+
+def is_format_row(text: str) -> bool:
+    """A row the runtime may use as a printf format: it has a conversion and none is prose."""
+    tokens = scan(text)
+    return bool(tokens) and all(not (t & INVALID) and not prose for t, prose in tokens)
 
 
 BRACES_RE = re.compile(r"\{[^{}]*\}")
@@ -121,13 +137,13 @@ def main() -> int:
             problems.append(f"empty translation: {en[:70]!r}")
             continue
         en_conv = conversions(en)
-        if en_conv and all(not (t & INVALID) for t in en_conv):
+        if is_format_row(en):
             if conversions(zh) != en_conv:
                 problems.append(f"printf conversions differ: {en[:70]!r} -> {zh[:70]!r}")
         elif conversions(zh) != en_conv:
             # English with an odd '%' ("about 90% of": "% o" parses as a conversion) is plain
             # text; the runtime lookup keeps the English line when such a row is used as a format.
-            warnings.append(f"odd or unmatched '%' (runtime falls back to English): {en[:70]!r}")
+            warnings.append(f"odd, prose or unmatched '%' (not a format row; runtime falls back to English): {en[:70]!r}")
         if brace_tokens(en) != brace_tokens(zh):
             problems.append(f"brace placeholders differ: {en[:70]!r} -> {zh[:70]!r}")
         suffix = id_suffix(en)

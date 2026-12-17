@@ -44,8 +44,12 @@ extern "C"
     // is English so nothing changes for existing players).
     bool ImGuiI18n_Enabled();
 
-    // Called from Config when the ini is read or saved. `on` is true for Language=zh.
+    // Called from Config when the ini is read or saved. `on` is true for Language=zh. The lookup only
+    // turns on when the Chinese font is ready (ImGuiI18n_SetFontReady); turning it off always works.
     void ImGuiI18n_SetEnabled(bool on);
+
+    // MenuCommon::Init says whether the Chinese font was loaded. Call ImGuiI18n_SetEnabled afterwards.
+    void ImGuiI18n_SetFontReady(bool ready);
 
     // Text the player typed is not menu text: while suppressed (a depth counter, per thread) nothing is
     // translated, so a profile name that happens to equal a table row is drawn as typed.
