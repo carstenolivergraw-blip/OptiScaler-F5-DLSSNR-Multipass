@@ -223,9 +223,6 @@ unsigned int Run(ID3D12GraphicsCommandList* cmdList, ID3D12Device* device, ID3D1
 
         DiscoverFloatSlot(g_proxy.params);
         SetCreationParameters(g_proxy.params, cfg, width, height);
-        // The DLSS wrapper may have written FreeMemOnReleaseFeature=1 into this shared capability block;
-        // Neural Rendering frees its own features on its own schedule, so make sure the flag is 0 at create.
-        g_proxy.params->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 0);
 
         const auto created =
             NVNGXProxy::D3D12_CreateFeature()(cmdList, (NVSDK_NGX_Feature) 18, g_proxy.params, &g_proxy.feature);

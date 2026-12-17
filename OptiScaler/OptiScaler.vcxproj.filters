@@ -98,6 +98,9 @@
     <ClInclude Include="upscalers\dlss\DLSSFeature.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="upscalers\dlss\DlssInitParamsGuard.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="upscalers\dlss\DLSSFeature_Dx12.h">
       <Filter>Header Files</Filter>
     </ClInclude>
