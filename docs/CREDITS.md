@@ -161,6 +161,10 @@ The sharpening network, its trained weights (Natural-D10 and Crisp-D10-p50) and 
 
 A round of fixes is ported from [upstream OptiScaler](https://github.com/optiscaler/OptiScaler) (GPL-3.0) and adapted to this fork, by cdozdil, TheRazerMD, FakeMichau, Michael Robles (dashdogy), kedaitinh12 and TheAutomatic: `03ef7fe87`, `ce7aba6e9`, `436483f5d`, `52b8b06ca`, `27b43125c`, `b790ac53b` (one window keeps the menu), `d5d0bb916`, `4b87faaa6`, `e2cce0c86`, `406632e97`, `a50c3d8b8`, the game settings `42b208b82`, `ab0b5685f` and `dd64cee64`, and the DLSS memory release and Streamline allocator fixes `5d1b3f484` and `dfea6a4de`. Each commit message of the port carries a `Ported-from` line with the upstream commit.
 
+## Chinese UI font
+
+The embedded fallback font `OptiScaler/menu/font/Zh-Regular.ttf` (RCDATA id 200) is a subset of **Noto Sans SC** 2.04 (SIL Open Font License 1.1; (c) 2014-2021 Adobe, with Reserved Font Name 'Source'), instanced at weight 400 and cut down to GB2312 plus the CJK punctuation and the characters the translation table uses. See the [licence](../Licenses/NotoSansSC_OFL.txt). It can be rebuilt with `tools/make_font_subset.py --source <NotoSansSC-VF.ttf>`. The full Microsoft YaHei face the overlay prefers is read from the player's Windows and is not included.
+
 ## OptiScaler contributors
 
 These credits are retained from the original OptiScaler README:

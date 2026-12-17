@@ -26,6 +26,17 @@ const char* TrQuiet(const char* text);
 // order; see ImGuiI18n_TranslateFormat.
 const char* TrFormat(const char* fmt);
 
+// Menu -> Language: zh turns the Chinese UI on; auto and en (and anything unknown) stay English.
+inline bool LanguageIsChinese(std::string_view language)
+{
+    return language == "zh" || language == "zh-cn" || language == "zh_cn";
+}
+
+// Translation is on only when the language is Chinese AND the Chinese font was loaded at start
+// (MenuCommon::Init). Without the font every translated line would draw as empty boxes. Config may
+// turn translation off at any time, but it can only turn it on once the font is there.
+inline bool EffectiveOn(bool languageIsZh, bool fontReady) { return languageIsZh && fontReady; }
+
 // One printf conversion of `p`, read the way the MSVC runtime reads it: %[flags][width][.precision]
 // [length]type, where flags are any of "-+ #0" (so the space in "about 90% of" is a flag and "% o" is an
 // unsigned octal conversion), width and precision are digits or '*', and "%%" is a literal percent. The
