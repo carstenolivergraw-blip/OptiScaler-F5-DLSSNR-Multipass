@@ -328,6 +328,10 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
                              gameInterposerPath.wstring(), GetLastError());
                 }
             }
+            else
+            {
+                LOG_WARN(L"No separate game interposer at {}, keeping the first load", gameInterposerPath.wstring());
+            }
         }
 
         // Ours is never hooked here (it is hooked once, when we start it)
