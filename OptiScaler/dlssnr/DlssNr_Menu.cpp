@@ -2716,7 +2716,7 @@ static bool RenderDetailReuseToggle(Config* config)
         const unsigned int autoSpread = DlssNrDetailReuse::SpreadFor(every, 0);
         // Built here, not by ImGui::Text, so the format string is translated before the number goes
         // in: the table holds "Auto (over %u frames)" and never the formatted result.
-        const char* autoFormat = Tr(autoSpread > 1 ? "Auto (over %u frames)" : "Auto (off)");
+        const char* autoFormat = TrFormat(autoSpread > 1 ? "Auto (over %u frames)" : "Auto (off)");
         std::snprintf(autoLabel, sizeof(autoLabel), autoFormat, autoSpread);
         const char* spreads[] = { autoLabel, "Off", "Over 2 frames", "Over 3 frames" };
         if (Ui::Combo("Smooth the model's frames", &spread, spreads, (int) every + 1))

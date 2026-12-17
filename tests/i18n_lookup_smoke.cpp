@@ -36,6 +36,13 @@ constexpr Pair kPairs[] = {
     { "Use the Vulkan upscaler", u8"使用 Vulkan 超分器" },
     { "FSR", u8"FSR" },
     { "Base", u8"底" },
+    // Format safety: the first two ask for another conversion than English does, the third has a
+    // bare '%' that parses as a conversion in English ("% o") and not in Chinese.
+    { "Pass %d", u8"第 %s 通道" },
+    { "Half resolution", u8"50% 分辨率" },
+    { "about 90% of the pixels", u8"约 90% 的像素" },
+    { "Quality level %d", u8"质量级别 %d" },
+    { "Used 100%% of it", u8"用了 100%% " },
     // Kept last so the array stays valid; the lookup skips it.
     { "", u8"" },
 };
@@ -205,6 +212,61 @@ int main()
 
         ResetArena();
         ExpectTranslation("[Standing aside]", u8"让位");
+    }
+
+    // Format safety: a translation of a printf format is used only when it takes the same conversions.
+    {
+        expect(SameConversions("Pass %d", "Pass %d"), "same conversions");
+        expect(SameConversions("a %5.2f b %-3d", "x %.1f y %d"), "flags, width and precision do not matter");
+        expect(!SameConversions("Pass %d", "Pass %s"), "%d vs %s differ");
+        expect(!SameConversions("%d", "%ld"), "int vs long differ");
+        expect(!SameConversions("%*d", "%d"), "a star width takes an extra argument");
+        expect(SameConversions("100%% of %d", "100%% x %d"), "%% is a literal, not a conversion");
+        expect(!SameConversions("%d", "%d %d"), "an extra conversion differs");
+        expect(!SameConversions("%d", "no conversion"), "a missing conversion differs");
+        // The space after '%' is a flag, so English "90% of" parses the conversion "% o".
+        expect(!SameConversions("about 90% of the pixels", reinterpret_cast<const char*>(u8"约 90% 的像素")),
+               "'% o' in English is a conversion, '% 的' in Chinese is not");
+        expect(SameConversions("about 90% of", "about 90% of"), "a stray sequence equals itself");
+
+        const auto format = [](const char* key)
+        {
+            int length = 0;
+            const char* out = LookupWithRules(key, &length, 0);
+            return std::string(FormatOrEnglish(key, out == nullptr ? key : out));
+        };
+        expect(format("Pass %d") == "Pass %d", "Pass %d -> %s stays English as a format");
+        expect(format("Half resolution") == "Half resolution", "a bare % in the Chinese side stays English as a format");
+        expect(format("about 90% of the pixels") == "about 90% of the pixels", "'% o' mismatch stays English");
+        expect(format("Quality level %d") == reinterpret_cast<const char*>(u8"质量级别 %d"), "a matching row translates");
+        // The plain lookup (drawn text, never formatted again) still gives the translation.
+        ExpectTranslation("Pass %d", u8"第 %s 通道");
+        ExpectTranslation("Half resolution", u8"50% 分辨率");
+    }
+
+    // Typed text is not translated while suppressed; scopes nest.
+    {
+        SetSuppressed(true);
+        SetSuppressed(true);
+        Translate("Exact row", nullptr, false);
+        SetSuppressed(false);
+        Translate("Exact row", nullptr, false);
+        SetSuppressed(false);
+        ExpectTranslation("Exact row", u8"精确行");
+        SetSuppressed(false); // an unbalanced call must not go below zero
+        ExpectTranslation("Exact row", u8"精确行");
+    }
+
+    // The answer cache: lines with a number change every frame and must not grow it.
+    {
+        ExpectTranslation("Exact row is not used", u8"精确行未被使用"); // no digit: cached
+        const size_t before = AnswerCacheSize();
+        for (int i = 0; i < 10000; i++)
+            Translate("Quality level " + std::to_string(i + 100000), nullptr, true);
+        expect(AnswerCacheSize() == before, "10,000 distinct numbered lines left the main cache unchanged");
+        ExpectTranslation("Exact row is not used", u8"精确行未被使用");
+        expect(AnswerCacheSize() == before, "a fixed line stays cached");
+        expect(before > 0, "the fixed line was cached");
     }
 
     if (failures != 0)

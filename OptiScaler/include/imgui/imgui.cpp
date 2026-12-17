@@ -3797,6 +3797,7 @@ void ImGui::RenderTextEllipsis(ImDrawList* draw_list, const ImVec2& pos_min, con
         text_end_full = FindRenderedTextEnd(text);
     // Chinese UI: translate once here and clip, measure and draw the translated buffer, so the
     // end pointer CalcTextSizeA returns stays inside the buffer RenderText is given.
+    if (ImGuiI18n_On())
     {
         int translated_len = 0;
         const char* translated = ImGuiI18n_TranslateRange(text, text_end_full, &translated_len);
@@ -3832,8 +3833,9 @@ void ImGui::RenderTextEllipsis(ImDrawList* draw_list, const ImVec2& pos_min, con
         // Chinese UI: keep the end pointer inside the buffer we draw from. CalcTextSizeA hands out a
         // pointer into the translated span it measured; if it ever came from another buffer, AddText
         // below would walk past `text`.
-        if (text_end_ellipsis == NULL || reinterpret_cast<uintptr_t>(text_end_ellipsis) < reinterpret_cast<uintptr_t>(text) ||
-            reinterpret_cast<uintptr_t>(text_end_ellipsis) > reinterpret_cast<uintptr_t>(text_end_full))
+        if (ImGuiI18n_On() &&
+            (text_end_ellipsis == NULL || reinterpret_cast<uintptr_t>(text_end_ellipsis) < reinterpret_cast<uintptr_t>(text) ||
+             reinterpret_cast<uintptr_t>(text_end_ellipsis) > reinterpret_cast<uintptr_t>(text_end_full)))
             text_end_ellipsis = text_end_full;
         while (text_end_ellipsis > text && ImCharIsBlankA(text_end_ellipsis[-1]))
         {

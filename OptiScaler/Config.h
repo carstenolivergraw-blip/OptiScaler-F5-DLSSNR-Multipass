@@ -1633,6 +1633,9 @@ class Config
     bool LoadFromPath(const wchar_t* InPath);
     bool SaveIni();
 
+    // Folder of the ini that was loaded (OptiScaler.ini next to the DLL, or the one LoadFromPath found).
+    std::filesystem::path IniDirectory() const { return absoluteFileName.parent_path(); }
+
     // NR profiles (dlssnr/DlssNr_Profiles.h): the kept [DlssNr] settings to and from a profile file, and back to the
     // saved ones (what OptiScaler.ini held at the last load or Save Settings).
     bool SaveDlssNrProfile(const std::filesystem::path& path, std::string& error);

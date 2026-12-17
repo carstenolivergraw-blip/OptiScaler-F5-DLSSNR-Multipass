@@ -13,6 +13,16 @@
 // frame.
 
 #ifdef __cplusplus
+#include <atomic>
+
+// True while the Chinese UI is on. Every hook site in ImGui tests this inline before calling out, so
+// the default (English) costs one relaxed load and nothing else. Set from the ini by
+// ImGuiI18n_SetEnabled().
+extern std::atomic<bool> g_ImGuiI18nOn;
+inline bool ImGuiI18n_On() { return g_ImGuiI18nOn.load(std::memory_order_relaxed); }
+#endif
+
+#ifdef __cplusplus
 extern "C"
 {
 #endif
@@ -24,9 +34,22 @@ extern "C"
     // itself when the table has no entry. On a hit, *out_len receives the translated length.
     const char* ImGuiI18n_TranslateRange(const char* begin, const char* end, int* out_len);
 
+    // The same lookup for a string that is about to be used as a printf format. The translation is only
+    // returned when it takes exactly the same conversions as `fmt` ("%d" stays "%d"); otherwise the
+    // English format comes back, because a translation that asks for another argument type would read
+    // the caller's arguments wrongly.
+    const char* ImGuiI18n_TranslateFormat(const char* fmt);
+
     // True only when the ini asks for the Chinese UI (Menu -> Language=zh; the default, auto,
     // is English so nothing changes for existing players).
     bool ImGuiI18n_Enabled();
+
+    // Called from Config when the ini is read or saved. `on` is true for Language=zh.
+    void ImGuiI18n_SetEnabled(bool on);
+
+    // Text the player typed is not menu text: while suppressed (a depth counter, per thread) nothing is
+    // translated, so a profile name that happens to equal a table row is drawn as typed.
+    void ImGuiI18n_Suppress(bool on);
 
     // Called once per frame from ImGui::NewFrame(). A translated string stays valid until the next
     // frame starts; before this existed the lookup handed out a ring of eight and a pointer held
@@ -35,4 +58,20 @@ extern "C"
 
 #ifdef __cplusplus
 }
+
+// Scope helper for ImGuiI18n_Suppress.
+struct ImGuiI18nSuppressScope
+{
+    bool active;
+    explicit ImGuiI18nSuppressScope(bool on) : active(on && ImGuiI18n_On())
+    {
+        if (active)
+            ImGuiI18n_Suppress(true);
+    }
+    ~ImGuiI18nSuppressScope()
+    {
+        if (active)
+            ImGuiI18n_Suppress(false);
+    }
+};
 #endif

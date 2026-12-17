@@ -68,6 +68,17 @@ std::string& NextBuffer() { return Arena().Next(); }
 // Called from ImGui::NewFrame(): everything handed out last frame may be reused from here on.
 void ResetArena() { Arena().Reset(); }
 
+// Depth of "do not translate" scopes on this thread (see ImGuiI18n_Suppress): the text of an InputText
+// is whatever the player typed, so it is drawn as typed. A counter, so scopes may nest.
+static thread_local int gSuppressDepth = 0;
+
+void SetSuppressed(bool on)
+{
+    gSuppressDepth += on ? 1 : -1;
+    if (gSuppressDepth < 0)
+        gSuppressDepth = 0;
+}
+
 bool LookupInto(std::string_view text, std::string& out, int depth);
 
 // Joins two pieces with a space where a Latin word and a Chinese one meet; defined with the
@@ -1097,7 +1108,21 @@ AnswerCache& Cache()
     return cache;
 }
 
+// A line with a number in it ("Pass 3 uses Preset A", "62 fps") is often a reading that changes every
+// frame, and each new value would add an entry that is never asked for again. Those go to a second,
+// small cache that is simply emptied when it fills: a steady line stays cheap, a changing one cannot
+// grow the main cache.
+AnswerCache& DigitCache()
+{
+    static thread_local AnswerCache cache;
+    return cache;
+}
+
 constexpr size_t kMaxCachedAnswers = 8192;
+constexpr size_t kMaxDigitAnswers = 256;
+
+// Entries in the main cache; the host test reads it to prove changing lines do not grow it.
+size_t AnswerCacheSize() { return Cache().size(); }
 
 // Exact entry or a rule; the result lives in the per-frame arena (see TranslationArena above), so the
 // caller may hold it until the next ImGuiI18n_BeginFrame.
@@ -1110,7 +1135,10 @@ const char* LookupWithRules(std::string_view text, int* outLen, int depth)
         gMatchBudget = kMatchBudget;
         gLookupBudget = kLookupBudget;
 
-        AnswerCache& cache = Cache();
+        if (gSuppressDepth > 0)
+            return nullptr;
+
+        AnswerCache& cache = HasDigit(text) ? DigitCache() : Cache();
         const auto found = cache.find(text);
         if (found != cache.end())
         {
@@ -1139,8 +1167,9 @@ const char* LookupWithRules(std::string_view text, int* outLen, int depth)
 
     if (depth == 0 && text.size() <= 4096)
     {
-        AnswerCache& cache = Cache();
-        if (cache.size() >= kMaxCachedAnswers)
+        const bool digits = HasDigit(text);
+        AnswerCache& cache = digits ? DigitCache() : Cache();
+        if (cache.size() >= (digits ? kMaxDigitAnswers : kMaxCachedAnswers))
             cache.clear();
         CachedAnswer& entry = cache[std::string(text)];
         entry.text = resolved ? buffer : std::string();

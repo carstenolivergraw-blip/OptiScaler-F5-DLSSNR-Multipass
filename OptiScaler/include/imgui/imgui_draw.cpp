@@ -5395,6 +5395,7 @@ ImVec2 ImFont::CalcTextSizeA(float size, float max_width, float wrap_width, cons
         text_end = text_begin + ImStrlen(text_begin); // FIXME-OPT: Need to avoid this.
 
     // Chinese UI: measure the same translation that RenderText draws, so layout and drawing agree.
+    if (ImGuiI18n_On())
     {
         int translated_len = 0;
         const char* translated = ImGuiI18n_TranslateRange(text_begin, text_end, &translated_len);
@@ -5528,6 +5529,7 @@ void ImFont::RenderText(ImDrawList* draw_list, float size, const ImVec2& pos, Im
 {
     // Chinese UI: draw the translated text. CalcTextSizeA translates the same span, so the size the
     // caller reserved matches what lands on screen.
+    if (ImGuiI18n_On())
     {
         int translated_len = 0;
         const char* translated = ImGuiI18n_TranslateRange(text_begin, text_end, &translated_len);

@@ -47,7 +47,6 @@ Index of this file:
 
 // System includes
 #include <stdint.h>     // intptr_t
-#include <string.h>     // strchr, used by the Chinese UI hook in TextV
 
 //-------------------------------------------------------------------------
 // Warnings
@@ -287,25 +286,13 @@ void ImGui::TextV(const char* fmt, va_list args)
         return;
 
     // Chinese UI: the format string is translated before it is formatted, so %-style values keep
-    // working. The formatted result is translated as well: a translated template plus an English
-    // argument ("Status: [%s]: %s" + "Standing aside" + a reason) is only resolvable once the parts
-    // are joined, and that joined string never existed in the table.
-    fmt = ImGuiI18n_Translate(fmt);
+    // working (only when the translation takes the same conversions). The drawn text goes through the
+    // RenderText hook, so a translated template plus an English argument still resolves there.
+    if (ImGuiI18n_On())
+        fmt = ImGuiI18n_TranslateFormat(fmt);
 
     const char* text, *text_end;
     ImFormatStringToTempBufferV(&text, &text_end, fmt, args);
-
-    if (strchr(fmt, '%') != nullptr)
-    {
-        int translatedLength = 0;
-        const char* translated = ImGuiI18n_TranslateRange(text, text_end, &translatedLength);
-        if (translated != text)
-        {
-            text = translated;
-            text_end = translated + translatedLength;
-        }
-    }
-
     TextEx(text, text_end, ImGuiTextFlags_NoWidthForLargeClippedText);
 }
 
@@ -376,24 +363,12 @@ void ImGui::TextAlignedV(float align_x, float size_x, const char* fmt, va_list a
     if (window->SkipItems)
         return;
 
-    // Chinese UI: same fmt-then-result translation as TextV, so a template that is not indexed as
-    // one (or is only usable after formatting) still reaches the table through this API too.
-    fmt = ImGuiI18n_Translate(fmt);
+    // Chinese UI: same format translation as TextV.
+    if (ImGuiI18n_On())
+        fmt = ImGuiI18n_TranslateFormat(fmt);
 
     const char* text, *text_end;
     ImFormatStringToTempBufferV(&text, &text_end, fmt, args);
-
-    if (strchr(fmt, '%') != nullptr)
-    {
-        int translatedLength = 0;
-        const char* translated = ImGuiI18n_TranslateRange(text, text_end, &translatedLength);
-        if (translated != text)
-        {
-            text = translated;
-            text_end = translated + translatedLength;
-        }
-    }
-
     const ImVec2 text_size = CalcTextSize(text, text_end);
     size_x = CalcItemSize(ImVec2(size_x, 0.0f), 0.0f, text_size.y).x;
 
@@ -435,20 +410,9 @@ void ImGui::LabelTextV(const char* label, const char* fmt, va_list args)
     const float w = CalcItemWidth();
 
     const char* value_text_begin, *value_text_end;
-    fmt = ImGuiI18n_Translate(fmt);
+    if (ImGuiI18n_On())
+        fmt = ImGuiI18n_TranslateFormat(fmt);
     ImFormatStringToTempBufferV(&value_text_begin, &value_text_end, fmt, args);
-
-    if (strchr(fmt, '%') != nullptr)
-    {
-        int translatedLength = 0;
-        const char* translated = ImGuiI18n_TranslateRange(value_text_begin, value_text_end, &translatedLength);
-        if (translated != value_text_begin)
-        {
-            value_text_begin = translated;
-            value_text_end = translated + translatedLength;
-        }
-    }
-
     const ImVec2 value_size = CalcTextSize(value_text_begin, value_text_end, false);
     const ImVec2 label_size = CalcTextSize(label, NULL, true);
 
@@ -484,20 +448,9 @@ void ImGui::BulletTextV(const char* fmt, va_list args)
     const ImGuiStyle& style = g.Style;
 
     const char* text_begin, *text_end;
-    fmt = ImGuiI18n_Translate(fmt);
+    if (ImGuiI18n_On())
+        fmt = ImGuiI18n_TranslateFormat(fmt);
     ImFormatStringToTempBufferV(&text_begin, &text_end, fmt, args);
-
-    if (strchr(fmt, '%') != nullptr)
-    {
-        int translatedLength = 0;
-        const char* translated = ImGuiI18n_TranslateRange(text_begin, text_end, &translatedLength);
-        if (translated != text_begin)
-        {
-            text_begin = translated;
-            text_end = translated + translatedLength;
-        }
-    }
-
     const ImVec2 label_size = CalcTextSize(text_begin, text_end, false);
     const ImVec2 total_size = ImVec2(g.FontSize + (label_size.x > 0.0f ? (label_size.x + style.FramePadding.x * 2) : 0.0f), label_size.y);  // Empty text doesn't add padding
     ImVec2 pos = window->DC.CursorPos;
@@ -4733,7 +4686,10 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
         // Find initial scroll position for right alignment
         state->Scroll = ImVec2(0.0f, 0.0f);
         if (flags & ImGuiInputTextFlags_ElideLeft)
+        {
+            ImGuiI18nSuppressScope typed_text(true); // typed text is never translated
             state->Scroll.x += ImMax(0.0f, CalcTextSize(buf).x - frame_size.x + style.FramePadding.x * 2.0f);
+        }
 
         // Recycle existing cursor/selection/undo stack but clamp position
         // Note a single mouse click will override the cursor/position immediately by calling stb_textedit_click handler.
@@ -5446,6 +5402,7 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
         if (is_multiline || (buf_display_end - buf_display) < buf_display_max_length)
         {
             ImU32 col = GetColorU32(is_displaying_hint ? ImGuiCol_TextDisabled : ImGuiCol_Text);
+            ImGuiI18nSuppressScope typed_text(!is_displaying_hint); // typed text is never translated, the hint is
             draw_window->DrawList->AddText(g.Font, g.FontSize, draw_pos - draw_scroll, col, buf_display, buf_display_end, 0.0f, is_multiline ? NULL : &clip_rect);
         }
 
@@ -5487,10 +5444,14 @@ bool ImGui::InputTextEx(const char* label, const char* hint, char* buf, int buf_
         {
             // Find render position for right alignment
             if (flags & ImGuiInputTextFlags_ElideLeft)
+            {
+                ImGuiI18nSuppressScope typed_text(!is_displaying_hint);
                 draw_pos.x = ImMin(draw_pos.x, frame_bb.Max.x - CalcTextSize(buf_display, NULL).x - style.FramePadding.x);
+            }
 
             const ImVec2 draw_scroll = /*state ? ImVec2(state->Scroll.x, 0.0f) :*/ ImVec2(0.0f, 0.0f); // Preserve scroll when inactive?
             ImU32 col = GetColorU32(is_displaying_hint ? ImGuiCol_TextDisabled : ImGuiCol_Text);
+            ImGuiI18nSuppressScope typed_text(!is_displaying_hint); // typed text is never translated, the hint is
             draw_window->DrawList->AddText(g.Font, g.FontSize, draw_pos - draw_scroll, col, buf_display, buf_display_end, 0.0f, is_multiline ? NULL : &clip_rect);
         }
     }
