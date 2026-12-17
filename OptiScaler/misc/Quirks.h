@@ -163,6 +163,11 @@ static const QuirkEntry quirkTable[] = {
     // Kernel hooks required to unlock DLSS inputs
     QUIRK_ENTRY_UE(zhuxianclient, GameQuirk::DontUseNtDllHooks),
 
+    // Silver Palace
+    // Kernel hooks required for the Nvngx FG input: the ntdll hook stops seeing loads after the game's
+    // SilverPalaceClient-Win64-ShippingBase.dll starts, so nvngx.dll and sl.interposer.dll weren't caught
+    QUIRK_ENTRY_UE(silverpalaceclient, GameQuirk::DontUseNtDllHooks),
+
     // Zenless Zone Zero
     // IgnoreTagsWithoutHudlessForFG fixes flipped Unity MVs/Depth
     QUIRK_ENTRY("zenlesszonezero.exe", GameQuirk::IgnoreTagsWithoutHudlessForFG),
@@ -382,7 +387,9 @@ static const QuirkEntry quirkTable[] = {
                 GameQuirk::ForceAutoExposure, GameQuirk::DisableHudfix),
 
     // METRO 2033 Redux, METRO Last Light Redux
-    QUIRK_ENTRY("metro.exe", GameQuirk::DisableDxgiSpoofing),
+    // SkipD3D11FeatureLevelElevation: the games create several D3D11 devices at startup and crashed after the
+    // elevated first one, they keep the levels they ask for. The D3D12 interop takes 11_0.
+    QUIRK_ENTRY("metro.exe", GameQuirk::DisableDxgiSpoofing, GameQuirk::SkipD3D11FeatureLevelElevation),
 
     // BeamNG.drive
     // Spoofing not required for DLSS inputs for both Dx12 and Vk, Auto Exposure required for XeSS
@@ -396,11 +403,18 @@ static const QuirkEntry quirkTable[] = {
     QUIRK_ENTRY("goweday-steam.exe", GameQuirk::AlwaysCaptureFSRFGSwapchain),
     QUIRK_ENTRY("goweday.exe", GameQuirk::AlwaysCaptureFSRFGSwapchain),
 
-    // Star Wars: Outlaws
-    // SL spoof enough to unlock everything DLSS, Hudfix incompatible
+    // Star Wars: Outlaws, Rayman Legends Retold (Snowdrop engine)
+    // SL spoof enough to unlock everything DLSS, Hudfix incompatible, FSR3 inputs crash as the engine passes its own
+    // command list object instead of a D3D12 one
     QUIRK_ENTRY("outlaws.exe", GameQuirk::DisableFSR2Inputs, GameQuirk::DisableFSR3Inputs,
                 GameQuirk::DisableDxgiSpoofing, GameQuirk::DisableHudfix),
     QUIRK_ENTRY("outlaws_plus.exe", GameQuirk::DisableFSR2Inputs, GameQuirk::DisableFSR3Inputs,
+                GameQuirk::DisableDxgiSpoofing, GameQuirk::DisableHudfix),
+    QUIRK_ENTRY("raymanlegendsretold.exe", GameQuirk::DisableFSR2Inputs, GameQuirk::DisableFSR3Inputs,
+                GameQuirk::DisableDxgiSpoofing, GameQuirk::DisableHudfix),
+    QUIRK_ENTRY("raymanlegendsretold_steam.exe", GameQuirk::DisableFSR2Inputs, GameQuirk::DisableFSR3Inputs,
+                GameQuirk::DisableDxgiSpoofing, GameQuirk::DisableHudfix),
+    QUIRK_ENTRY("raymanlegendsretold_plus.exe", GameQuirk::DisableFSR2Inputs, GameQuirk::DisableFSR3Inputs,
                 GameQuirk::DisableDxgiSpoofing, GameQuirk::DisableHudfix),
 
     // Lies of P
