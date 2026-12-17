@@ -5298,6 +5298,9 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         }
         const auto tuning = TunedPass(cfg, 0);
         // Not at the same moment as a game's vkCreateDevice (native/DriverInitGate.h)
+        // The DLSS wrapper may have written FreeMemOnReleaseFeature=1 into this shared capability block;
+        // Neural Rendering frees its own features on its own schedule, so make sure the flag is 0 at create.
+        g_nr.capabilityParams->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 0);
         native::DriverInitScope driverInit;
         g_nr.feature =
             g_nr.create(snippet->wstring().c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
@@ -5452,6 +5455,8 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
                     return;
                 }
                 const auto tuning = TunedPass(cfg, pass);
+                // Same guard as the first create: the shared capability block may carry FreeMem=1.
+                g_nr.capabilityParams->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 0);
                 native::DriverInitScope driverInit;
                 g_nr.passFeature[pass] = g_nr.create(
                     snippet->wstring().c_str(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
