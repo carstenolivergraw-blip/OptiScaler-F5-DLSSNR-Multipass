@@ -2317,6 +2317,37 @@ PFN_vkVoidFunction hkvkGetInstanceProcAddr(VkInstance instance, const char* pNam
     return orgFunc;
 }
 
+// FFX's Vulkan dlls get the provider of the driver through it
+typedef VkResult(VKAPI_PTR* PFN_vkUpdateFfxApiProviderAMD)(VkDevice device, void* pData, uint32_t dataSizeInBytes);
+static PFN_vkUpdateFfxApiProviderAMD o_vkUpdateFfxApiProviderAMD = nullptr;
+
+// Some versions of amdvlk64 answer with the DX12 providers of amdxcffx64, those crash by using FFX's Vulkan device
+// context as an ID3D12Device
+VALIDATE_HOOK(hkvkUpdateFfxApiProviderAMD, PFN_vkUpdateFfxApiProviderAMD)
+static VkResult hkvkUpdateFfxApiProviderAMD(VkDevice device, void* pData, uint32_t dataSizeInBytes)
+{
+    auto result = o_vkUpdateFfxApiProviderAMD(device, pData, dataSizeInBytes);
+
+    if (result != VK_SUCCESS || pData == nullptr || dataSizeInBytes < offsetof(ExternalProviderData, isSupported))
+        return result;
+
+    auto createContext = static_cast<ExternalProviderData*>(pData)->provider.createContext;
+
+    if (createContext != nullptr)
+    {
+        auto module = Util::WhoIsTheCaller((void*) createContext);
+        std::transform(module.begin(), module.end(), module.begin(), [](unsigned char c) { return std::tolower(c); });
+
+        if (module.starts_with("amdxcffx64"))
+        {
+            LOG_DEBUG("Not giving the DX12 driver providers to a Vulkan FFX module");
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        }
+    }
+
+    return result;
+}
+
 VALIDATE_HOOK(hkvkGetDeviceProcAddr, PFN_vkGetDeviceProcAddr)
 PFN_vkVoidFunction hkvkGetDeviceProcAddr(VkDevice device, const char* pName)
 {
@@ -2350,6 +2381,13 @@ PFN_vkVoidFunction hkvkGetDeviceProcAddr(VkDevice device, const char* pName)
             o_vkDestroyDevice = (PFN_vkDestroyDevice) orgFunc;
 
         return (PFN_vkVoidFunction) hkvkDestroyDevice;
+    }
+    else if (procName == std::string("vkUpdateFfxApiProviderAMD") && !ScopedSkipVulkanHooks::Active())
+    {
+        if (o_vkUpdateFfxApiProviderAMD == nullptr && orgFunc != (PFN_vkVoidFunction) hkvkUpdateFfxApiProviderAMD)
+            o_vkUpdateFfxApiProviderAMD = (PFN_vkUpdateFfxApiProviderAMD) orgFunc;
+
+        return (PFN_vkVoidFunction) hkvkUpdateFfxApiProviderAMD;
     }
 
     if (auto direct = StreamlineSwapchainFunction(procName.c_str(), _ReturnAddress()))
