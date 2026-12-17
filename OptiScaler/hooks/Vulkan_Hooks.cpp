@@ -259,7 +259,9 @@ static PFN_vkVoidFunction StreamlineSwapchainFunction(const char* pName, void* r
 // the loader's own stubs for extension functions are too small to detour, so the game gets the input's function, and
 // the driver's stays in VulkanHooks for the outputs (taken from here too, for a device made before our hooks). A D3D
 // game's translation layer gets the driver's (D3DOnVulkanModule). Null for any other name.
-static PFN_vkVoidFunction LowLatencyInputHook(const std::string& name, PFN_vkVoidFunction orgFunc, void* returnAddress)
+// fromDevice: orgFunc comes from vkGetDeviceProcAddr, which only returns what the device has enabled
+static PFN_vkVoidFunction LowLatencyInputHook(const std::string& name, PFN_vkVoidFunction orgFunc, void* returnAddress,
+                                              bool fromDevice)
 {
     if (ScopedSkipVulkanHooks::Active())
         return nullptr;
@@ -291,7 +293,11 @@ static PFN_vkVoidFunction LowLatencyInputHook(const std::string& name, PFN_vkVoi
         return hook(VulkanHooks::o_vkQueueNotifyOutOfBandNV, &InputReflexVk::QueueNotifyOutOfBand);
 
     if (name == "vkAntiLagUpdateAMD")
-        return hook(VulkanHooks::o_vkAntiLagUpdateAMD, &InputAntiLagVk::AntiLagUpdate);
+    {
+        // Wine's vkGetInstanceProcAddr returns it even when the device doesn't have VK_AMD_anti_lag, calling it crashes
+        PFN_vkAntiLagUpdateAMD notCaptured = nullptr;
+        return hook(fromDevice ? VulkanHooks::o_vkAntiLagUpdateAMD : notCaptured, &InputAntiLagVk::AntiLagUpdate);
+    }
 
     return nullptr;
 }
@@ -1250,6 +1256,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     // ours goes at the head of the chain.
     VkPhysicalDeviceAntiLagFeaturesAMD antiLagFeature {};
     VkBool32* antiLagBorrowedFlag = nullptr;
+    bool antiLagOnDevice = false; // the device is created with VK_AMD_anti_lag and its antiLag feature on
 
     if (State::Instance().vkAntiLagSupported &&
         DlssNr::VkExt::ListHas(localCreteInfo.ppEnabledExtensionNames, localCreteInfo.enabledExtensionCount,
@@ -1266,12 +1273,16 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             auto* flag = &((VkPhysicalDeviceAntiLagFeaturesAMD*) node)->antiLag;
 
             if (*flag)
+            {
                 what = "already on (the game's own)";
+                antiLagOnDevice = true;
+            }
             else if (!DlssNr::VkExt::IsWritable(flag))
                 what = "left off: the game's feature struct is read-only";
             else
             {
                 *flag = VK_TRUE;
+                antiLagOnDevice = true;
                 antiLagBorrowedFlag = flag;
                 what = "switched on in the game's feature struct for the create call";
             }
@@ -1283,6 +1294,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             antiLagFeature.antiLag = VK_TRUE;
             antiLagFeature.pNext = (void*) localCreteInfo.pNext;
             localCreteInfo.pNext = &antiLagFeature;
+            antiLagOnDevice = true;
             what = "switched on here";
         }
 
@@ -1420,6 +1432,11 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             LOG_WARN("Vulkan AntiLag can't be enabled");
         }
     }
+
+    // A game device without the extension or with the feature left off: the pointer is the previous device's, or a stub
+    // (Wine hands one out for any device), and the Anti-Lag output would call it with this device
+    if (result == VK_SUCCESS && !ScopedSkipVulkanHooks::Active() && !antiLagOnDevice)
+        VulkanHooks::o_vkAntiLagUpdateAMD = nullptr;
 
 #ifdef USE_QUEUE_SUBMIT_2_KHR
     if (result == VK_SUCCESS)
@@ -2290,7 +2307,7 @@ PFN_vkVoidFunction hkvkGetInstanceProcAddr(VkInstance instance, const char* pNam
     if (auto direct = StreamlineSwapchainFunction(procName.c_str(), _ReturnAddress()))
         return direct;
 
-    if (auto lowLatency = LowLatencyInputHook(procName, orgFunc, _ReturnAddress()); lowLatency != nullptr)
+    if (auto lowLatency = LowLatencyInputHook(procName, orgFunc, _ReturnAddress(), false); lowLatency != nullptr)
         return lowLatency;
 
     auto result = VulkanSpoofing::hkvkGetInstanceProcAddr(orgFunc, pName);
@@ -2338,7 +2355,7 @@ PFN_vkVoidFunction hkvkGetDeviceProcAddr(VkDevice device, const char* pName)
     if (auto direct = StreamlineSwapchainFunction(procName.c_str(), _ReturnAddress()))
         return direct;
 
-    if (auto lowLatency = LowLatencyInputHook(procName, orgFunc, _ReturnAddress()); lowLatency != nullptr)
+    if (auto lowLatency = LowLatencyInputHook(procName, orgFunc, _ReturnAddress(), true); lowLatency != nullptr)
         return lowLatency;
 
     auto result = VulkanSpoofing::hkvkGetDeviceProcAddr(orgFunc, pName);
