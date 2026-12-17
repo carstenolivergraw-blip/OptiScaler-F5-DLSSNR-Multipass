@@ -1,6 +1,5 @@
-﻿// Chinese UI table for the overlay. i18n_strings.inc is empty in this change; the translation table and
-// the generator that writes it (a list of { English, Chinese } pairs) arrive in a separate change, and
-// the .inc is regenerated, not edited by hand.
+﻿// Chinese UI table for the overlay. i18n_strings.inc is generated from translations/zh-strings.json
+// by tools/make_i18n_table.py (a list of { English, Chinese } pairs) and is never edited by hand.
 
 #include "pch.h"
 
@@ -245,7 +244,15 @@ bool ImGuiI18n_Enabled() { return ImGuiI18n_On(); }
 
 // Menu -> Language=auto|en|zh (Config.h). auto and en are English, so nothing changes for existing
 // players; zh turns the Simplified Chinese UI on. Config calls this when it reads or saves the ini.
-void ImGuiI18n_SetEnabled(bool on) { g_ImGuiI18nOn.store(on, std::memory_order_relaxed); }
+static std::atomic<bool> g_ImGuiI18nFontReady { false };
+
+void ImGuiI18n_SetFontReady(bool ready) { g_ImGuiI18nFontReady.store(ready, std::memory_order_relaxed); }
+
+void ImGuiI18n_SetEnabled(bool on)
+{
+    g_ImGuiI18nOn.store(EffectiveOn(on, g_ImGuiI18nFontReady.load(std::memory_order_relaxed)),
+                        std::memory_order_relaxed);
+}
 
 void ImGuiI18n_Suppress(bool on) { SetSuppressed(on); }
 

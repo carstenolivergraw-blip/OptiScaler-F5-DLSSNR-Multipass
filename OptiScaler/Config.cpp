@@ -4,6 +4,7 @@
 #include <misc/GpuMemTally.h>
 #include <misc/RelativePathRule.h>
 #include <imgui/imgui_i18n.h>
+#include <menu/i18n_tr.h>
 
 #include "Util.h"
 
@@ -57,12 +58,6 @@ Config::Config()
 {
     absoluteFileName = Util::DllPath().parent_path() / fileName;
     Reload(absoluteFileName);
-}
-
-// Menu -> Language: zh turns the Chinese UI on; auto and en (and anything unknown) stay English.
-static bool LanguageIsChinese(const std::string& language)
-{
-    return language == "zh" || language == "zh-cn" || language == "zh_cn";
 }
 
 bool Config::Reload(std::filesystem::path iniPath)
