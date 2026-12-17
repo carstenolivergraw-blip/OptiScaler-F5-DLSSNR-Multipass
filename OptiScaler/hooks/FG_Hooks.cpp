@@ -33,6 +33,7 @@
 #include <imgui/ImGuiNotify.hpp>
 #include <framegen/GameFsrFgRule.h>
 #include <framegen/FgWindowRule.h>
+#include <framegen/FgQueueReuseRule.h>
 #include <framegen/OpticalMotionFg_Dx12.h>
 
 #include <magic_enum.hpp>
@@ -188,7 +189,11 @@ static bool WaitForQueueIdle(ID3D12CommandQueue* queue, ID3D12Fence* fence, HAND
             return false;
         }
 
-        WaitForSingleObject(fenceEvent, (DWORD) (deadline - now));
+        if (WaitForSingleObject(fenceEvent, (DWORD) (deadline - now)) == WAIT_FAILED)
+        {
+            LOG_ERROR("FG/present queue idle WaitForSingleObject failed: {:X}", GetLastError());
+            return false;
+        }
     }
 
     return true;
@@ -257,6 +262,8 @@ static ID3D12CommandQueue* LibraryPresentQueue(HWND hwnd, ID3D12CommandQueue* cq
 
     if (!sameDevice || queue == cq)
     {
+        LOG_WARN("FG library's present queue {:X} not used (device {:X}, game queue's device {:X}, same queue: {})",
+                 (size_t) queue, (size_t) queueDevice, (size_t) gameDevice, queue == cq);
         queue->Release();
         return nullptr;
     }
@@ -634,6 +641,12 @@ HRESULT FGHooks::CreateSwapChain(IDXGIFactory* pFactory, IUnknown* pDevice, DXGI
             }
         }
 
+        // The old chain's library goes inside the create below: hold nothing of it (the next queues are set after)
+        if (State::Instance().currentFGSwapchain != nullptr && State::Instance().currentFG != nullptr &&
+            State::Instance().currentFG->Hwnd() == pDesc->OutputWindow &&
+            !Config::Instance()->FGPreserveSwapChain.value_or_default())
+            DropPresentQueue();
+
         scResult = fg->CreateSwapchain(pFactory, cq, pDesc, ppSwapChain, true);
 
         // Reusing failed, the kept swapchain still owns the window
@@ -658,13 +671,16 @@ HRESULT FGHooks::CreateSwapChain(IDXGIFactory* pFactory, IUnknown* pDevice, DXGI
 
     if (scResult)
     {
-        const bool reusedFGSwapchain = priorFGSwapchain != nullptr && (IUnknown*) *ppSwapChain == priorFGSwapchain;
+        // A present queue the library noted for this create means a new chain, also at the old one's address
+        // (XeFG can free its old proxy inside the create). The kept swapchain stays on the queues it has otherwise,
+        // only the reference this create took goes
+        auto libraryPresentQueue = LibraryPresentQueue(pDesc->OutputWindow, cq);
+        const bool sameAddress = priorFGSwapchain != nullptr && (IUnknown*) *ppSwapChain == priorFGSwapchain;
 
-        // The kept swapchain stays on the queues it has, only the reference this create took goes
-        if (reusedFGSwapchain && HasFGQueue())
+        if (FgQueues::KeepsQueues(sameAddress, libraryPresentQueue != nullptr, HasFGQueue()))
             cq->Release();
         else
-            SetFGQueues(cq, LibraryPresentQueue(pDesc->OutputWindow, cq));
+            SetFGQueues(cq, libraryPresentQueue);
 
         ClearLibraryPresentQueues();
 
@@ -762,6 +778,11 @@ HRESULT FGHooks::CreateSwapChainForHwnd(IDXGIFactory* pFactory, IUnknown* pDevic
             }
         }
 
+        // The old chain's library goes inside the create below: hold nothing of it (the next queues are set after)
+        if (State::Instance().currentFGSwapchain != nullptr && State::Instance().currentFG != nullptr &&
+            State::Instance().currentFG->Hwnd() == hWnd && !Config::Instance()->FGPreserveSwapChain.value_or_default())
+            DropPresentQueue();
+
         scResult = fg->CreateSwapchain1(pFactory, cq, hWnd, pDesc, pFullscreenDesc, ppSwapChain, true);
 
         // Reusing failed, the kept swapchain still owns the window
@@ -786,13 +807,16 @@ HRESULT FGHooks::CreateSwapChainForHwnd(IDXGIFactory* pFactory, IUnknown* pDevic
 
     if (scResult)
     {
-        const bool reusedFGSwapchain = priorFGSwapchain != nullptr && (IUnknown*) *ppSwapChain == priorFGSwapchain;
+        // A present queue the library noted for this create means a new chain, also at the old one's address
+        // (XeFG can free its old proxy inside the create). The kept swapchain stays on the queues it has otherwise,
+        // only the reference this create took goes
+        auto libraryPresentQueue = LibraryPresentQueue(hWnd, cq);
+        const bool sameAddress = priorFGSwapchain != nullptr && (IUnknown*) *ppSwapChain == priorFGSwapchain;
 
-        // The kept swapchain stays on the queues it has, only the reference this create took goes
-        if (reusedFGSwapchain && HasFGQueue())
+        if (FgQueues::KeepsQueues(sameAddress, libraryPresentQueue != nullptr, HasFGQueue()))
             cq->Release();
         else
-            SetFGQueues(cq, LibraryPresentQueue(hWnd, cq));
+            SetFGQueues(cq, libraryPresentQueue);
 
         ClearLibraryPresentQueues();
 
@@ -894,6 +918,8 @@ void FGHooks::NoteLibraryPresentQueue(HWND hwnd, IUnknown* queue)
 
     if (cq->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
     {
+        LOG_WARN("FG library's present queue {:X} is not a direct queue (type {}): not waited on", (size_t) cq,
+                 (int) cq->GetDesc().Type);
         cq->Release();
         return;
     }
@@ -2454,7 +2480,8 @@ void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, bool releaseReferences)
         }
     }
 
-    // Before the FG library's context goes (it is destroyed only with no references on its queue left)
+    // The library's present queue goes first so we hold nothing of the library's while it tears its context down (XL9
+    // is about references to the swapchain; whether a queue reference matters to XeFG is unverified)
     DropPresentQueue();
 
     // To prevent deadlock when FG release the swapchain
