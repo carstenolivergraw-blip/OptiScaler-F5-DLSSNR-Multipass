@@ -3,6 +3,7 @@
 #include "Config.h"
 #include <misc/GpuMemTally.h>
 #include <misc/RelativePathRule.h>
+#include <imgui/imgui_i18n.h>
 
 #include "Util.h"
 
@@ -56,6 +57,12 @@ Config::Config()
 {
     absoluteFileName = Util::DllPath().parent_path() / fileName;
     Reload(absoluteFileName);
+}
+
+// Menu -> Language: zh turns the Chinese UI on; auto and en (and anything unknown) stay English.
+static bool LanguageIsChinese(const std::string& language)
+{
+    return language == "zh" || language == "zh-cn" || language == "zh_cn";
 }
 
 bool Config::Reload(std::filesystem::path iniPath)
@@ -678,6 +685,9 @@ bool Config::Reload(std::filesystem::path iniPath)
             ThemeFullMenu.set_from_config(readBool("Menu", "ThemeFullMenu"));
 
             MenuPage.set_from_config(readString("Menu", "MenuPage", true));
+            Language.set_from_config(readString("Menu", "Language", true));
+            ImGuiI18n_SetEnabled(LanguageIsChinese(Language.value_or_default()));
+            LogMissingText.set_from_config(readBool("Menu", "LogMissingText"));
 
             // Don't enable again if set false because of Linux issue
             OverlayMenu.set_from_config(readBool("Menu", "OverlayMenu"));
@@ -2937,6 +2947,9 @@ bool Config::SaveIni()
         ini.SetValue("Menu", "CompactTheme", Instance()->CompactTheme.value_for_config_or("auto").c_str());
         ini.SetValue("Menu", "ThemeFullMenu", GetBoolValue(Instance()->ThemeFullMenu.value_for_config()).c_str());
         ini.SetValue("Menu", "MenuPage", Instance()->MenuPage.value_for_config_or("auto").c_str());
+        ini.SetValue("Menu", "Language", Instance()->Language.value_for_config_or("auto").c_str());
+        ImGuiI18n_SetEnabled(LanguageIsChinese(Instance()->Language.value_or_default()));
+        ini.SetValue("Menu", "LogMissingText", GetBoolValue(Instance()->LogMissingText.value_for_config()).c_str());
         ini.SetValue("Menu", "OverlayMenu", GetBoolValue(Instance()->OverlayMenu.value_for_config()).c_str());
 
         auto setting = Instance()->ShortcutKey.value_for_config();
