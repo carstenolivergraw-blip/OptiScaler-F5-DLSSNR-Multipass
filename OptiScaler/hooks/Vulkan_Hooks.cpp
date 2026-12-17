@@ -1435,8 +1435,15 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
     // A game device without the extension or with the feature left off: the pointer is the previous device's, or a stub
     // (Wine hands one out for any device), and the Anti-Lag output would call it with this device
-    if (result == VK_SUCCESS && !ScopedSkipVulkanHooks::Active() && !antiLagOnDevice)
+    // (devices dxvk or vkd3d-proton create for D3D games must not clear the game's pointer)
+    if (result == VK_SUCCESS && !ScopedSkipVulkanHooks::Active() && !ScopedCreatingD3DDevice::Active() &&
+        !antiLagOnDevice)
+    {
+        if (VulkanHooks::o_vkAntiLagUpdateAMD != nullptr)
+            LOG_INFO("Vulkan Anti-Lag: the new device has no Anti-Lag, dropping the previous pointer");
+
         VulkanHooks::o_vkAntiLagUpdateAMD = nullptr;
+    }
 
 #ifdef USE_QUEUE_SUBMIT_2_KHR
     if (result == VK_SUCCESS)
@@ -2340,7 +2347,11 @@ static VkResult hkvkUpdateFfxApiProviderAMD(VkDevice device, void* pData, uint32
 
         if (module.starts_with("amdxcffx64"))
         {
-            LOG_DEBUG("Not giving the DX12 driver providers to a Vulkan FFX module");
+            static std::atomic_bool refusalLogged { false };
+            if (!refusalLogged.exchange(true))
+                LOG_INFO("Not giving the DX12 driver providers to a Vulkan FFX module");
+            else
+                LOG_DEBUG("Not giving the DX12 driver providers to a Vulkan FFX module");
             return VK_ERROR_FEATURE_NOT_PRESENT;
         }
     }
