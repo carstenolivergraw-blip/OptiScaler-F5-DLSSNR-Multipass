@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "menu_overlay_base.h"
 #include "menu_overlay_dx.h"
+#include "menu_common.h"
 
 #include <Util.h>
 #include <Logger.h>
@@ -16,6 +17,8 @@
 #include <imgui/imgui_impl_dx11.h>
 #include <imgui/imgui_impl_dx12.h>
 #include <imgui/imgui_impl_win32.h>
+#include <shaders/menu_blur/MenuBlur_Dx11.h>
+#include <shaders/menu_blur/MenuBlur_Dx12.h>
 
 // menu
 // DXGI allows up to 16 buffers; XeFG with many generated frames (6X) has more than 8
@@ -29,6 +32,7 @@ static ID3D11Device* g_pd3dDevice = nullptr;
 static ID3D11Device* g_pd3dBackendDevice = nullptr;
 static ID3D11DeviceContext* g_pd3dDeviceContext = nullptr;
 static ID3D11RenderTargetView* g_pd3dRenderTarget = nullptr;
+static std::unique_ptr<MenuBlur_Dx11> g_menuBlurDx11;
 
 // for dx12
 static ID3D12Device* g_pd3dDeviceParam = nullptr;
@@ -37,6 +41,7 @@ static ID3D12DescriptorHeap* g_pd3dSrvDescHeap = nullptr;
 static DescriptorHeapAllocator g_pd3dSrvDescHeapAlloc;
 static ID3D12CommandQueue* g_pd3dCommandQueue = nullptr;
 static ID3D12GraphicsCommandList* g_pd3dCommandList = nullptr;
+static std::unique_ptr<MenuBlur_Dx12> g_menuBlur;
 static ID3D12CommandAllocator* g_commandAllocators[NUM_BACK_BUFFERS] = {};
 static ID3D12Resource* g_mainRenderTargetResource[NUM_BACK_BUFFERS] = {};
 static D3D12_CPU_DESCRIPTOR_HANDLE g_mainRenderTargetDescriptor[NUM_BACK_BUFFERS] = {};
@@ -242,6 +247,10 @@ static void CleanupRenderTargetDx12(bool clearQueue)
 
     if (clearQueue)
     {
+        // Uses a descriptor of the ImGui heap: goes before it
+        MenuCommon::SetBackgroundBlur(ImTextureID_Invalid);
+        g_menuBlur.reset();
+
         if (MenuOverlayBase::IsInited() && g_pd3dDeviceParam != nullptr && g_pd3dSrvDescHeap != nullptr &&
             IsRendererBackend("imgui_impl_dx12"))
         {
@@ -306,6 +315,9 @@ static void CleanupRenderTargetDx11(bool shutDown)
         LOG_FUNC();
 
     SAFE_RELEASE(g_pd3dRenderTarget);
+
+    MenuCommon::SetBackgroundBlur(ImTextureID_Invalid);
+    g_menuBlurDx11.reset();
 
     // The Optical F5Low debug view's shared copies belong to this device.
     NativeMotionDx11::ReleaseDebugViews();
@@ -386,9 +398,30 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
             // is fenced after the draw.
             NativeMotionDx11::BeginDebugFrame(g_pd3dDevice);
 
+            // The blur textures are made once the menu opens; the menu decides whether it uses them
+            ID3D11Texture2D* backBuffer = nullptr;
+            pSwapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+
+            bool blurReady = false;
+            if (backBuffer != nullptr && (g_menuBlurDx11 || MenuOverlayBase::IsVisible()))
+            {
+                if (!g_menuBlurDx11)
+                    g_menuBlurDx11 = std::make_unique<MenuBlur_Dx11>("MenuBlur", g_pd3dDevice);
+
+                blurReady = g_menuBlurDx11->Prepare(backBuffer);
+            }
+
+            if (blurReady)
+                MenuCommon::SetBackgroundBlur(g_menuBlurDx11->TextureId(), g_menuBlurDx11->UVScale());
+            else
+                MenuCommon::SetBackgroundBlur(ImTextureID_Invalid);
+
             if (MenuOverlayBase::RenderMenu())
             {
                 ImGui::Render();
+
+                if (blurReady && MenuCommon::BackgroundBlurUsed())
+                    g_menuBlurDx11->Dispatch(g_pd3dDeviceContext, backBuffer);
 
                 ID3D11RenderTargetView* gameRtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
                 ID3D11DepthStencilView* gameDsv = nullptr;
@@ -414,6 +447,9 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
                 if (gameDsv != nullptr)
                     gameDsv->Release();
             }
+
+            if (backBuffer != nullptr)
+                backBuffer->Release();
 
             NativeMotionDx11::EndDebugFrame();
         }
@@ -598,11 +634,32 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
         {
             _showRenderImGuiDebugOnce = true;
 
+            // The blur textures are made once the menu opens; the menu decides whether it uses them
+            bool blurReady = false;
+            {
+                const UINT blurIdx = pSwapChain->GetCurrentBackBufferIndex();
+                if (blurIdx < NUM_BACK_BUFFERS && g_mainRenderTargetResource[blurIdx] != nullptr &&
+                    (g_menuBlur || MenuOverlayBase::IsVisible()))
+                {
+                    if (!g_menuBlur)
+                        g_menuBlur = std::make_unique<MenuBlur_Dx12>("MenuBlur", device, &g_pd3dSrvDescHeapAlloc);
+
+                    blurReady = g_menuBlur->Prepare(g_mainRenderTargetResource[blurIdx]);
+                }
+            }
+
+            if (blurReady)
+                MenuCommon::SetBackgroundBlur(g_menuBlur->TextureId(), g_menuBlur->UVScale());
+            else
+                MenuCommon::SetBackgroundBlur(ImTextureID_Invalid);
+
             ImGui_ImplDX12_NewFrame();
 
             if (MenuOverlayBase::RenderMenu())
             {
                 ImGui::Render();
+
+                const bool blurMenu = blurReady && MenuCommon::BackgroundBlurUsed();
 
                 UINT backBufferIdx = pSwapChain->GetCurrentBackBufferIndex();
 
@@ -662,6 +719,18 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
 
                 // The depth finder's preview reads back its copy on this list.
                 GenericDepthDx12::RecordPreviewCopy(g_pd3dCommandList);
+
+                if (blurMenu)
+                {
+                    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                    g_pd3dCommandList->ResourceBarrier(1, &barrier);
+
+                    // The blur's descriptor slot follows the allocator and is fenced the same way
+                    g_menuBlur->Dispatch(g_pd3dCommandList, g_mainRenderTargetResource[backBufferIdx], g_menuSlot);
+
+                    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                }
 
                 g_pd3dCommandList->ResourceBarrier(1, &barrier);
                 g_pd3dCommandList->OMSetRenderTargets(1, &g_mainRenderTargetDescriptor[backBufferIdx], FALSE, NULL);

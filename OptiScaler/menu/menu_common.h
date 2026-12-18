@@ -186,6 +186,10 @@ class MenuCommon
 
     // mipmap calculations
     inline static bool _showMipmapCalcWindow = false;
+    // Blurred back buffer behind the menu window, set by the overlay each frame
+    inline static ImTextureID _bgBlurTexture = ImTextureID_Invalid;
+    inline static ImVec2 _bgBlurUVScale { 1.0f, 1.0f };
+    inline static bool _bgBlurUsed = false;
     inline static bool _showHudlessWindow = false;
     inline static float _mipBias = 0.0f;
     inline static float _mipBiasCalculated = 0.0f;
@@ -323,6 +327,17 @@ class MenuCommon
     static void UpdateManualInput(HWND targetHwnd);
 
   public:
+    // The overlay hands the blurred back buffer (or ImTextureID_Invalid) before the menu is drawn
+    static void SetBackgroundBlur(ImTextureID texture, ImVec2 uvScale = ImVec2(1.0f, 1.0f))
+    {
+        _bgBlurTexture = texture;
+        _bgBlurUVScale = uvScale;
+        _bgBlurUsed = false;
+    }
+
+    // True when the menu drew the blurred texture this frame (the overlay blurs only then)
+    static bool BackgroundBlurUsed() { return _bgBlurUsed; }
+
     static void Dx11Inited() { _dx11Ready = true; }
     static void Dx12Inited() { _dx12Ready = true; }
     static void VulkanInited() { _vulkanReady = true; }

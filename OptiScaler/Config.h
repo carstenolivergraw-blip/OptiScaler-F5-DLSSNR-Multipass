@@ -1493,6 +1493,9 @@ class Config
     CustomOptional<float> MenuBGColorG { 0.0f };
     CustomOptional<float> MenuBGColorB { 0.0f };
     CustomOptional<float> MenuBGColorA { 0.99f };
+    // Blurred game picture behind the menu (seen when Background Alpha is below 1), its strength 0..4
+    CustomOptional<bool> MenuBlur { true };
+    CustomOptional<float> MenuBlurStrength { 1.0f };
 
     // Hooks
     CustomOptional<bool> HookOriginalNvngxOnly { false };

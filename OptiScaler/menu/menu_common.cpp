@@ -9733,6 +9733,21 @@ void MenuCommon::RenderThemeSettings(RenderMenuContext& ctx)
         if (themed)
             ImGui::TextDisabled("The theme draws the window; the background alpha is not used.");
 
+        if (_bgBlurTexture != ImTextureID_Invalid)
+        {
+            bool blur = config->MenuBlur.value_or_default();
+            if (Ui::Checkbox("Background Blur", &blur))
+                config->MenuBlur = blur;
+            ShowHelpMarker("Blurs the game behind the menu. Only seen when Background Alpha is below 1.\n"
+                           "Background Alpha 0 with Blur off: the menu is fully see-through.");
+
+            ImGui::BeginDisabled(!config->MenuBlur.value_or_default());
+            auto blurStrength = config->MenuBlurStrength.value_or_default();
+            if (Ui::SliderFloat("Blur Strength", &blurStrength, 0.0f, 4.0f, "%.2f"))
+                config->MenuBlurStrength = blurStrength;
+            ImGui::EndDisabled();
+        }
+
         ImGui::Spacing();
 
         if (Ui::Button("Reset BG Colour"))
@@ -11870,6 +11885,21 @@ void MenuCommon::RenderMainMenuWindow(RenderMenuContext& ctx)
         mainMenuFooterHeight = ImGui::GetCursorPosY() - footerTop;
 
         FullMenu::Closing(ImGui::GetWindowPos().y + footerTop - ImGui::GetScrollY());
+
+        // Blurred game picture behind the window: the see-through window background tints it
+        if (_bgBlurTexture != ImTextureID_Invalid && config->MenuBlur.value_or_default() &&
+            ImGui::GetStyleColorVec4(ImGuiCol_WindowBg).w < 1.0f)
+        {
+            const ImVec2 blurMin = ImGui::GetWindowPos();
+            const ImVec2 blurMax = ImVec2(blurMin.x + ImGui::GetWindowWidth(), blurMin.y + ImGui::GetWindowHeight());
+            const ImVec2 uvMul = ImVec2(_bgBlurUVScale.x / ctx.io.DisplaySize.x, _bgBlurUVScale.y / ctx.io.DisplaySize.y);
+
+            ImGui::GetBackgroundDrawList()->AddImageRounded(
+                _bgBlurTexture, blurMin, blurMax, ImVec2(blurMin.x * uvMul.x, blurMin.y * uvMul.y),
+                ImVec2(blurMax.x * uvMul.x, blurMax.y * uvMul.y), IM_COL32_WHITE, ImGui::GetStyle().WindowRounding);
+
+            _bgBlurUsed = true;
+        }
 
         ImGui::End();
     }
