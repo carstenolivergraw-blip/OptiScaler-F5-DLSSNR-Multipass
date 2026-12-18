@@ -19,6 +19,8 @@ pub mod progress;
 pub mod registry;
 pub mod release;
 pub mod remove;
+pub mod rules;
+pub mod settings;
 pub mod snapshot;
 
 pub use apply::{apply, apply_progress};

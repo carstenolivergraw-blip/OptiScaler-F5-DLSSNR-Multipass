@@ -14,6 +14,7 @@ use crate::plan::Plan;
 use crate::progress::Progress;
 use crate::registry::{self, InstallRecord};
 use crate::remove;
+use crate::settings::store_default_ini;
 use crate::{ini, paths};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -75,6 +76,8 @@ pub fn apply_with(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logg
         created_dirs: Vec::new(),
         entries: Vec::new(),
         pending: None,
+        default_ini: staged.files.iter().find(|f| f.zip_path.eq_ignore_ascii_case("OptiScaler.ini")).map(|f| f.sha256.clone()),
+        other_proxy: None,
     };
     m.create(&manifest_path)?; // fails with AlreadyInstalled if a record is there
     log.line("INSTALL_START", &game_dir.display().to_string(), &format!("release={} proxy={}", plan.release, plan.proxy_name));
@@ -98,6 +101,14 @@ pub fn apply_with(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logg
         Ok(()) => {
             if let Err(e) = registry::add(app, rec("complete")) {
                 log.line("REGISTRY_FAILED", "installs.json", &e.to_string());
+            }
+            // For "Reset to preset"; without it a reset needs the release folder, so a failure is only logged.
+            if let Some(f) = staged.files.iter().find(|f| f.zip_path.eq_ignore_ascii_case("OptiScaler.ini")) {
+                let p = staged.path_of(&f.zip_path);
+                let stored = fs::read(&p).map_err(|e| Error::io("read staged ini", &p, e)).and_then(|b| store_default_ini(app, &b));
+                if let Err(e) = stored {
+                    log.line("DEFAULTS_FAILED", "OptiScaler.ini", &e.to_string());
+                }
             }
             log.line("INSTALL_DONE", &game_dir.display().to_string(), &format!("{} steps", run.m.entries.len()));
             Ok(run.m)
@@ -181,7 +192,7 @@ impl<'a> Run<'a> {
                 // New-style backups go to OptiScaler-F5 Backup/<stamp>/<path> (same volume: a rename, never a copy).
                 if backup_path.len() > BACKUP_DIR.len() && backup_path[..BACKUP_DIR.len()].eq_ignore_ascii_case(BACKUP_DIR) {
                     self.ensure_parents(backup_path)?;
-                    self.write_backup_readme(backup_path)?;
+                    write_backup_readme(self.game_dir, backup_path)?;
                 }
                 paths::rename_no_replace(&from, &to).map_err(|e| Error::io("move to backup folder", &from, e))?;
                 self.log.line("BACKUP", path, &format!("-> {} crc32={} sha256={}", backup_path, crc32, sha256));
@@ -218,29 +229,6 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// A short plain note in the stamp folder, for a player who finds it by hand.
-    fn write_backup_readme(&mut self, backup_path: &str) -> Result<()> {
-        let stamp = backup_path.split('/').nth(1).unwrap_or_default();
-        let dir = self.game_dir.join(BACKUP_DIR).join(stamp);
-        let readme = dir.join("README.txt");
-        if fs::symlink_metadata(&readme).is_ok() {
-            return Ok(());
-        }
-        let text = format!(
-            "These are your original files from before OptiScaler-F5 was set up on {}.
-
-
-
-OptiScaler-F5 Setup > Installed games > Remove puts them back.
-
-By hand: copy everything in this folder back over the game folder.
-
-",
-            stamp.get(..10).unwrap_or(stamp)
-        );
-        fs::write(&readme, text).map_err(|e| Error::io("write backup note", &readme, e))
-    }
-
     fn copy_to_part(&self, src: &Path, part: &Path, want: &str, rel: &str) -> Result<()> {
         let mut inp = fs::File::open(src).map_err(|e| Error::io("open staged file", src, e))?;
         let mut out = fs::OpenOptions::new().write(true).create_new(true).open(part).map_err(|e| Error::io("create", part, e))?;
@@ -270,34 +258,59 @@ By hand: copy everything in this folder back over the game folder.
         Ok(())
     }
 
-    /// Create missing folders on the way to `rel` one by one. Each is written into the manifest first, so a
-    /// crash right after the create still knows the folder is ours.
     fn ensure_parents(&mut self, rel: &str) -> Result<()> {
-        let parts: Vec<&str> = rel.split('/').collect();
-        let mut acc = String::new();
-        let mut cur = self.game_dir.to_path_buf();
-        for part in &parts[..parts.len() - 1] {
-            if !acc.is_empty() {
-                acc.push('/');
+        let Run { game_dir, manifest_path, m, faults, .. } = self;
+        ensure_parents(game_dir, m, rel, &mut |m| {
+            faults.saves += 1;
+            if faults.fail_save_n == Some(faults.saves) {
+                return Err(Error::AccessDenied { path: manifest_path.display().to_string() });
             }
-            acc.push_str(part);
-            cur.push(part);
-            match fs::symlink_metadata(&cur) {
-                Ok(md) if paths::is_reparse(&md) => {
-                    return Err(Error::Apply(format!("{} is a junction or link; refusing to write through it", acc)))
-                }
-                Ok(md) if md.is_dir() => {}
-                Ok(_) => return Err(Error::Apply(format!("{} is a file, not a folder", acc))),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    self.m.created_dirs.push(acc.clone());
-                    self.save()?;
-                    fs::create_dir(&cur).map_err(|e| Error::io("create folder", &cur, e))?;
-                }
-                Err(e) => return Err(Error::io("look at", &cur, e)),
-            }
-        }
-        Ok(())
+            m.save(manifest_path)
+        })
     }
+}
+
+/// Create missing folders on the way to `rel` one by one. Each is written into the manifest first, so a
+/// crash right after the create still knows the folder is ours.
+pub(crate) fn ensure_parents(game_dir: &Path, m: &mut Manifest, rel: &str, save: &mut dyn FnMut(&Manifest) -> Result<()>) -> Result<()> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut acc = String::new();
+    let mut cur = game_dir.to_path_buf();
+    for part in &parts[..parts.len() - 1] {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(part);
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(md) if paths::is_reparse(&md) => {
+                return Err(Error::Apply(format!("{} is a junction or link; refusing to write through it", acc)))
+            }
+            Ok(md) if md.is_dir() => {}
+            Ok(_) => return Err(Error::Apply(format!("{} is a file, not a folder", acc))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                m.created_dirs.push(acc.clone());
+                save(m)?;
+                fs::create_dir(&cur).map_err(|e| Error::io("create folder", &cur, e))?;
+            }
+            Err(e) => return Err(Error::io("look at", &cur, e)),
+        }
+    }
+    Ok(())
+}
+
+/// A short plain note in the stamp folder, for a player who finds it by hand.
+pub(crate) fn write_backup_readme(game_dir: &Path, backup_path: &str) -> Result<()> {
+    let stamp = backup_path.split('/').nth(1).unwrap_or_default();
+    let readme = game_dir.join(BACKUP_DIR).join(stamp).join("README.txt");
+    if fs::symlink_metadata(&readme).is_ok() {
+        return Ok(());
+    }
+    let text = format!(
+        "These are your original files from before OptiScaler-F5 Setup replaced them on {}.\r\n\r\nOptiScaler-F5 Setup > Installed games > Remove puts them back.\r\n\r\nBy hand: copy everything in this folder back over the game folder.\r\n",
+        stamp.get(..10).unwrap_or(stamp)
+    );
+    fs::write(&readme, text).map_err(|e| Error::io("write backup note", &readme, e))
 }
 
 /// `<file>.f5part`: where a file is written before it is renamed into place.

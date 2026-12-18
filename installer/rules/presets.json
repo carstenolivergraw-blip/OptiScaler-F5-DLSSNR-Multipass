@@ -1,0 +1,107 @@
+{
+  "presets": [
+    {
+      "id": "d3d12",
+      "name": "DirectX 12",
+      "when": "A DirectX 12 game with its own DLSS, FSR or XeSS. Uses the release's default settings.",
+      "doc": null,
+      "avoid_proxy": [],
+      "proxy": [],
+      "needs_files": [],
+      "settings": []
+    },
+    {
+      "id": "d3d11",
+      "name": "DirectX 11, no upscaler in the game",
+      "when": "A 64-bit DirectX 11 game without DLSS, FSR or XeSS. Turns on Neural Rendering and frame generation from the finished picture.",
+      "doc": "docs/SETUP-DX11.md",
+      "avoid_proxy": ["d3d12.dll"],
+      "proxy": ["dxgi.dll", "winmm.dll", "version.dll"],
+      "needs_files": [],
+      "settings": [
+        ["FrameGen", "Enabled", "true"],
+        ["FrameGen", "FGInput", "upscaler"],
+        ["FrameGen", "FGOutput", "xefg"],
+        ["DlssNr", "Enabled", "true"],
+        ["DlssNr", "NativeMotion", "true"],
+        ["DlssNr", "NativeUpscaler", "true"],
+        ["DlssNr", "NativeDepthFinder", "true"],
+        ["DlssNr", "NativeInput", "false"],
+        ["DlssNr", "FinishedPicture", "false"]
+      ]
+    },
+    {
+      "id": "d3d11_upscaler",
+      "name": "DirectX 11 with DLSS, FSR or XeSS",
+      "when": "A DirectX 11 game that has its own upscaler setting. Runs DLSS through DirectX 12, which Neural Rendering needs. NVIDIA RTX cards.",
+      "doc": null,
+      "avoid_proxy": ["d3d12.dll"],
+      "proxy": ["dxgi.dll", "winmm.dll", "version.dll"],
+      "needs_files": [],
+      "settings": [
+        ["Upscalers", "Dx11Upscaler", "dlss_12"]
+      ]
+    },
+    {
+      "id": "dxvk",
+      "name": "DirectX 11 on dxvk",
+      "when": "A DirectX 11 game that runs on Vulkan through dxvk (dxvk's d3d11.dll and dxgi.dll are in the game folder).",
+      "doc": "docs/SETUP-DXVK.md",
+      "avoid_proxy": ["dxgi.dll", "d3d12.dll"],
+      "proxy": ["winmm.dll", "version.dll"],
+      "needs_files": [["d3d11.dll"], ["dxgi.dll"]],
+      "settings": [
+        ["FrameGen", "Enabled", "true"],
+        ["FrameGen", "FGInput", "upscaler"],
+        ["FrameGen", "FGOutput", "xefg"],
+        ["DlssNr", "Enabled", "true"],
+        ["DlssNr", "NativeDxvkVulkan", "true"],
+        ["DlssNr", "NativeMotion", "true"],
+        ["DlssNr", "NativeUpscaler", "true"],
+        ["DlssNr", "NativeDepthFinder", "true"],
+        ["DlssNr", "NativeInput", "false"],
+        ["DlssNr", "FinishedPicture", "false"]
+      ]
+    },
+    {
+      "id": "vulkan",
+      "name": "Vulkan, no upscaler in the game",
+      "when": "A Vulkan game or emulator without DLSS, FSR or XeSS. Turns on Neural Rendering and frame generation from the finished picture.",
+      "doc": "docs/SETUP-VULKAN.md",
+      "avoid_proxy": ["dxgi.dll", "d3d12.dll"],
+      "proxy": ["winmm.dll", "version.dll"],
+      "needs_files": [],
+      "settings": [
+        ["FrameGen", "Enabled", "true"],
+        ["FrameGen", "FGInput", "upscaler"],
+        ["FrameGen", "FGOutput", "xefg"],
+        ["DlssNr", "Enabled", "true"],
+        ["DlssNr", "NativeMotion", "true"],
+        ["DlssNr", "NativeUpscaler", "true"],
+        ["DlssNr", "NativeDepthFinder", "true"],
+        ["DlssNr", "NativeInput", "false"],
+        ["DlssNr", "FinishedPicture", "false"]
+      ]
+    }
+  ],
+  "addons": [
+    {
+      "id": "reshade",
+      "name": "Load ReShade",
+      "when": "ReShade's dll is in the game folder, renamed to ReShade64.dll.",
+      "doc": "docs/SETUP-RESHADE.md",
+      "presets": ["d3d12"],
+      "needs_files": [["ReShade64.dll", "d3d12-ReShade64.dll"]],
+      "settings": [["Plugins", "LoadReshade", "true"]]
+    }
+  ],
+  "keep": [
+    { "id": "menu_key", "name": "Menu key", "keys": [["Menu", "ShortcutKey"]] },
+    { "id": "looks", "name": "LUTs, model weights and kernel set", "keys": [
+      ["DlssNr", "LutFile"], ["DlssNr", "PostLutFile1"], ["DlssNr", "PostLutFile2"], ["DlssNr", "PostLutFile3"], ["DlssNr", "PostLutFile4"],
+      ["DlssNr", "WeightsSetA"], ["DlssNr", "WeightsSetB"], ["DlssNr", "KernelSet"]
+    ] },
+    { "id": "language", "name": "Menu language", "keys": [["Menu", "Language"]] },
+    { "id": "theme", "name": "Menu theme", "keys": [["Menu", "CompactTheme"], ["Menu", "ThemeFullMenu"], ["Menu", "CompactMenu"], ["Menu", "LightTheme"]] }
+  ]
+}

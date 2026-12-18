@@ -18,6 +18,15 @@ type FileCheck = { path: string; state: "unchanged" | "modified" | "missing" | "
 type Preview = { unfinished: boolean; game_running: boolean; foreign: string[]; manifest_path: string; release: string; files: FileCheck[]; backups: { path: string; backup_path: string; present: boolean }[]; needs_decision: string[] };
 type Report = { deleted: string[]; restored: string[]; kept: string[]; already_gone: string[]; dirs_removed: string[]; notes: string[]; failed: string[] };
 type Detected = { kind: "release" | "extract_first" | "no_release"; dir: string; version: string };
+type Setting = [section: string, key: string, value: string];
+type Preset = { id: string; name: string; when: string; avoid_proxy: string[]; proxy: string[]; settings: Setting[] };
+type Addon = { id: string; name: string; when: string; presets: string[] };
+type Presets = { presets: Preset[]; addons: Addon[]; keep: { id: string; name: string; keys: [string, string][] }[] };
+type IniSetting = { section: string; key: string; value: string };
+type ConfigSetting = { section: string; key: string; name: string; help: string; choices: [value: string, label: string][] };
+type ConfigureInfo = { rules: { groups: { name: string; settings: ConfigSetting[] }[] }; proxy: string; values: IniSetting[] };
+type SettingsRequest = { kind: "preset"; preset: string; addons: string[]; keep: string[] } | { kind: "configure"; values: IniSetting[]; proxy: string };
+type SettingsPreview = { changes: { section: string; key: string; from: string | null; to: string | null }[]; proxy_from: string; proxy_to: string; proxy_replaces: boolean; proxy_restores: boolean; backs_up_ini: boolean; warnings: string[]; game_running: boolean; token: string };
 type Progress = { done: number; total: number; tag: string; path: string };
 
 const view = document.getElementById("view")!;
@@ -218,6 +227,39 @@ let detected: Detected | null = null;
 let exePath = "";
 let proxy = "dxgi.dll";
 let proxies: string[] = [];
+let presetRules: Presets | null = null;
+let preset = "d3d12";
+let addons: string[] = [];
+
+async function loadPresets(): Promise<Presets> {
+  presetRules ??= await invoke<Presets>("preset_rules");
+  return presetRules;
+}
+
+/** A labelled tick box. */
+function tick(text: string, checked: boolean, onchange: (on: boolean) => void): HTMLElement {
+  const c = h("input", { type: "checkbox" }) as HTMLInputElement;
+  c.checked = checked;
+  c.onchange = () => onchange(c.checked);
+  return h("label", { class: "tick" }, c, h("span", {}, text));
+}
+
+/** The preset list with its explanation and add-on ticks. `set` gets every change. */
+function presetPicker(rules: Presets, id: string, picked: string[], set: (id: string, addons: string[]) => void): Node[] {
+  const sel = h("select", { id: "preset" }, ...rules.presets.map((p) => h("option", { value: p.id }, p.name))) as HTMLSelectElement;
+  sel.value = id;
+  const about = h("p", { class: "read dim" });
+  const extra = h("div");
+  let on = [...picked];
+  const draw = () => {
+    about.textContent = rules.presets.find((p) => p.id === sel.value)!.when;
+    extra.replaceChildren(...rules.addons.filter((a) => a.presets.includes(sel.value)).map((a) =>
+      tick(`${a.name}. ${a.when}`, on.includes(a.id), (c) => { on = c ? [...on, a.id] : on.filter((x) => x !== a.id); set(sel.value, on); })));
+  };
+  sel.onchange = () => { on = []; draw(); set(sel.value, on); };
+  draw();
+  return [h("label", { class: "field-label", for: "preset" }, "Kind of game"), h("div", { class: "row" }, sel), about, extra];
+}
 
 async function pickFile(name: string, ext: string[]): Promise<string | null> {
   const r = await open({ multiple: false, directory: false, filters: [{ name, extensions: ext }] });
@@ -230,6 +272,7 @@ async function screenStart(error = "") {
     proxies = info.names;
     proxy = info.default;
   }
+  const rules = await loadPresets();
   if (!detected) detected = await invoke<Detected>("detect_release");
   const fromFolder = detected.kind === "release" && !zipPath;
   if (!fromFolder && !zipPath) return screenNoRelease(detected, error);
@@ -242,7 +285,7 @@ async function screenStart(error = "") {
     next.disabled = true;
     show([stepStrip(2, 2), bar("Checking"), readText("Opening the release and checking the game folder. This can take a few seconds.")], []);
     try {
-      const plan = await invoke<Plan>("prepare", { zipPath: zipPath || null, exePath, proxy });
+      const plan = await invoke<Plan>("prepare", { zipPath: zipPath || null, exePath, proxy, preset, addons });
       screenPlan(plan);
     } catch (e) {
       const err = asErr(e);
@@ -282,9 +325,16 @@ async function screenStart(error = "") {
         const p = await pickFile("Game program", ["exe"]);
         if (p) { exePath = p; await screenStart(); }
       })),
+      ...presetPicker(rules, preset, addons, (id, a) => {
+        const p = rules.presets.find((x) => x.id === id)!;
+        // a name that cannot work for this kind of game is swapped for one that does
+        if (id !== preset && p.avoid_proxy.includes(proxy)) sel.value = proxy = p.proxy[0];
+        preset = id;
+        addons = a;
+      }),
       h("label", { class: "field-label", for: "proxy" }, "File name in the game folder"),
       h("div", { class: "row" }, sel),
-      readText("The game loads OptiScaler-F5 under this name. dxgi.dll is right for most games.", true),
+      readText("The game loads OptiScaler-F5 under this name. dxgi.dll is right for most DirectX games, winmm.dll for Vulkan and dxvk.", true),
     ],
     [next],
     "setup",
@@ -382,9 +432,12 @@ function screenPlan(plan: Plan) {
         );
     }
   }
+  const wanted = presetRules?.presets.find((p) => p.id === preset);
+  const presetLost = !!wanted && wanted.settings.length + addons.length > 0 && plan.existing.some((e) => e.path === "OptiScaler.ini" && e.choice === "keep");
   nodes.push(
     bar("Settings in OptiScaler.ini", inis.length),
-    panel(inis.map((i) => ({ tag: "INI", color: "accent", text: `[${i.section}] ${i.key} = ${i.value}` })), "No settings are changed. OptiScaler-F5 starts with its normal defaults."),
+    ...(presetLost ? [statusWarn(`Your existing OptiScaler.ini is kept, so the settings for "${wanted.name}" are not applied. Choose Replace for it above to use them.`)] : []),
+    panel(inis.map((i) => ({ tag: "INI", color: "accent", text: `[${i.section}] ${i.key} = ${i.value}` })), presetLost ? "No settings are changed." : "No settings are changed. OptiScaler-F5 starts with its normal defaults."),
   );
   if (plan.left_out.length)
     nodes.push(
@@ -429,7 +482,7 @@ function screenDone(title: string, lines: Node[], key = "", err = "") {
   show(nodes, [
     btn("Open log", "", () => void invoke("open_log")),
     btn("Installed games", "", () => void screenInstalled()),
-    btn("Set up another game", "primary", () => { zipPath = ""; exePath = ""; void screenStart(); }),
+    btn("Set up another game", "primary", () => { zipPath = ""; exePath = ""; preset = "d3d12"; addons = []; void screenStart(); }),
   ], "setup");
 }
 
@@ -445,7 +498,12 @@ async function screenInstalled() {
         ? h("span", { class: "tag t-warn" }, "Unfinished")
         : h("span", { class: "tag t-ok" }, "Complete")),
       h("td", { class: "path" }, `${i.release} as ${i.proxy_name}`),
-      h("td", {}, btn("Remove", "danger small", () => void screenRemove(i))),
+      h("td", {}, h("div", { class: "acts" },
+        ...(i.status === "applying" ? [] : [
+          btn("Configure...", "small", () => void screenConfigure(i)),
+          btn("Reset to preset...", "small", () => void screenPreset(i)),
+        ]),
+        btn("Remove...", "danger small", () => void screenRemove(i)))),
     ),
   );
   show(
@@ -460,6 +518,114 @@ async function screenInstalled() {
     [],
     "installed",
   );
+}
+
+// ---------- screen 5: reset to preset, configure ----------
+function settingsError(title: string, i: Install, e: unknown) {
+  show([bar(title), h("p", { class: "path" }, i.exe_path), errorPanel(asErr(e).message)], [btn("Back", "", () => void screenInstalled())], "installed");
+}
+
+async function screenPreset(i: Install, start = { id: "d3d12", addons: [] as string[], keep: null as string[] | null }) {
+  let rules: Presets;
+  try { rules = await loadPresets(); } catch (e) { settingsError("Reset to preset", i, e); return; }
+  let { id, addons: picked } = start;
+  let keep = start.keep ?? rules.keep.map((k) => k.id);
+  show(
+    [
+      bar("Reset to preset"),
+      h("p", { class: "path" }, i.exe_path),
+      readText("Puts OptiScaler.ini back to the release's own settings, plus the ones this kind of game needs. Everything else you changed goes back to its default, except what you keep below."),
+      ...presetPicker(rules, id, picked, (n, a) => { id = n; picked = a; }),
+      bar("Keep my own"),
+      ...rules.keep.map((k) => tick(k.name, keep.includes(k.id), (on) => { keep = on ? [...keep, k.id] : keep.filter((x) => x !== k.id); })),
+    ],
+    [
+      btn("Cancel", "", () => void screenInstalled()),
+      btn("Show what will change", "primary", () => void screenSettingsPreview(i, "Reset to preset", "Reset", { kind: "preset", preset: id, addons: picked, keep }, () => void screenPreset(i, { id, addons: picked, keep }))),
+    ],
+    "installed",
+  );
+}
+
+async function screenConfigure(i: Install, edited?: { values: IniSetting[]; proxy: string }) {
+  let info: ConfigureInfo;
+  try {
+    info = await invoke<ConfigureInfo>("configure_info", { manifestPath: i.manifest_path });
+    if (!proxies.length) proxies = (await invoke<{ names: string[] }>("proxy_names")).names;
+  } catch (e) { settingsError("Configure", i, e); return; }
+  const start = edited ?? info;
+  const values = start.values.map((v) => ({ ...v }));
+  let name = start.proxy;
+  const field = (label: string, help: string, options: [string, string][], value: string, set: (v: string) => void): HTMLElement => {
+    const sel = h("select", { "aria-label": label }, ...options.map(([v, t]) => h("option", { value: v }, t))) as HTMLSelectElement;
+    sel.value = value;
+    sel.onchange = () => set(sel.value);
+    return h("div", { class: "setting" }, h("div", { class: "what" }, h("div", {}, label), ...(help ? [h("div", { class: "help" }, help)] : [])), sel);
+  };
+  const nodes: Node[] = [
+    bar("Configure"),
+    h("p", { class: "path" }, i.exe_path),
+    readText("Settings worth choosing before the game starts. Everything else is in the menu inside the game."),
+    bar("Loading"),
+    field("File name in the game folder", "The game loads OptiScaler-F5 under this name.", proxies.map((p) => [p, p]), name, (v) => (name = v)),
+  ];
+  for (const g of info.rules.groups) {
+    nodes.push(bar(g.name));
+    for (const s of g.settings) {
+      const same = (x: IniSetting) => x.section === s.section && x.key === s.key;
+      const v = values.find(same)!;
+      const now = info.values.find(same)!.value;
+      // a value this page does not list (or a missing line) is shown and stays unless changed
+      // (the menu in the game writes 0x7b where the list has 0x7B, so case does not count)
+      const known = s.choices.map(([c, t]): [string, string] => [c.toLowerCase() === now.toLowerCase() ? now : c, t]);
+      const own = s.key === "ShortcutKey" ? keyName(now) : now;
+      const options = known.some((c) => c[0] === now) ? known : [[now, now === "" ? "Not set" : `${own} (your own value)`] as [string, string], ...known];
+      nodes.push(field(s.name, s.help, options, v.value, (x) => (v.value = x)));
+    }
+  }
+  show(nodes, [
+    btn("Cancel", "", () => void screenInstalled()),
+    btn("Show what will change", "primary", () => void screenSettingsPreview(i, "Configure", "Save", { kind: "configure", values: values.filter((v) => v.value !== ""), proxy: name }, () => void screenConfigure(i, { values, proxy: name }))),
+  ], "installed");
+}
+
+async function screenSettingsPreview(i: Install, title: string, action: string, request: SettingsRequest, back: () => void) {
+  let p: SettingsPreview;
+  try { p = await invoke<SettingsPreview>("settings_preview", { manifestPath: i.manifest_path, request }); }
+  catch (e) { show([bar(title), h("p", { class: "path" }, i.exe_path), errorPanel(asErr(e).message)], [btn("Back", "", back)], "installed"); return; }
+  const renamed = p.proxy_from !== p.proxy_to;
+  const nothing = !p.changes.length && !renamed;
+  const nodes: Node[] = [bar(title), h("p", { class: "path" }, i.exe_path)];
+  if (p.game_running) nodes.push(errorPanel("The game is running. Close it first: the menu in the game would write its own settings over these.", "Game running"));
+  nodes.push(...p.warnings.map(statusWarn));
+  nodes.push(statusOk(nothing ? "Nothing to change: the game is already set up this way." : "Nothing changed yet"));
+  if (renamed) {
+    nodes.push(bar("File name"), callout("Renames", "orange", `${p.proxy_from} becomes ${p.proxy_to}.`));
+    if (p.proxy_replaces) nodes.push(callout("Moves", "warn", `The ${p.proxy_to} that is there now belongs to something else. It goes to the OptiScaler-F5 Backup folder, and Remove puts it back.`));
+    if (p.proxy_restores) nodes.push(callout("Puts back", "ok", `The ${p.proxy_from} the game had before OptiScaler-F5 returns.`));
+  }
+  if (p.changes.length) {
+    const val = (v: string | null) => (v === null ? "not set" : v === "" ? "empty" : v);
+    nodes.push(
+      bar("Settings in OptiScaler.ini", p.changes.length),
+      panel(p.changes.map((c) => ({ tag: c.to === null ? "REMOVE" : "SET", color: c.to === null ? "orange" : "accent", text: `[${c.section}] ${c.key}: ${val(c.from)} -> ${val(c.to)}` }))),
+    );
+  }
+  if (p.backs_up_ini) nodes.push(readText("Your current OptiScaler.ini goes to the OptiScaler-F5 Backup folder first.", true));
+  const go = btn(action, "primary", async () => {
+    go.disabled = true;
+    try {
+      const r = await invoke<SettingsPreview>("settings_commit", { manifestPath: i.manifest_path, request, token: p.token });
+      const notes = r.warnings.filter((w) => !p.warnings.includes(w));
+      show(
+        [h("div", { class: "big", role: "status" }, "Saved"), h("p", { class: "path" }, i.exe_path), ...notes.map(statusWarn), readText("The new settings are used the next time the game starts.")],
+        [btn("Open log", "", () => void invoke("open_log")), btn("Installed games", "primary", () => void screenInstalled())],
+        "installed",
+      );
+    } catch (e) { settingsError(title, i, e); }
+  }) as HTMLButtonElement;
+  go.disabled = p.game_running || nothing;
+  show(nodes, [btn("Back", "", back), go], "installed");
 }
 
 async function screenRemove(i: Install) {

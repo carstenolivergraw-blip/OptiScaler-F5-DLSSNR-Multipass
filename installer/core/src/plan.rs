@@ -288,7 +288,7 @@ pub fn strip_verbatim(p: PathBuf) -> PathBuf {
 
 /// `OptiScaler-F5 Backup/<YYYY-MM-DD_HHMMSS>` (the player's local time; the log stays UTC) that does not exist
 /// yet; `_2`, `_3` ... if taken. Refuses a backup folder that is a link or a file.
-fn free_stamp(game_dir: &Path) -> Result<String> {
+pub(crate) fn free_stamp(game_dir: &Path) -> Result<String> {
     free_stamp_at(game_dir, local_now())
 }
 

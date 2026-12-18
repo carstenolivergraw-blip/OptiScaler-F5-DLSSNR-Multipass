@@ -20,8 +20,17 @@ setup asks you to confirm that.
 Step 1 of the setup shows which release it found ("Release: v0.1.42, the folder this setup is in"). "Use a different
 release zip..." lets you install another zip instead. The setup itself is never copied into a game.
 
-Story 1 (this folder): release folder or zip, change list, apply, remove, log. Scan, update of older installs and
-channels come in later stories.
+"Kind of game" in step 2 picks a preset (DirectX 12, DirectX 11 with or without its own upscaler, dxvk, Vulkan): the
+settings that game needs, the same ones the `docs/SETUP-*.md` guides give.
+
+Installed games has two more buttons per game, both with a change list first and only while the game is closed:
+
+- **Configure...**: settings worth choosing before the game starts (frame generation, plugins, HDR, menu key, log) and
+  the file name OptiScaler-F5 runs under.
+- **Reset to preset...**: the release's own OptiScaler.ini plus a preset. Your menu key, LUTs and weights, language and
+  theme are kept unless you untick them. The old ini goes to the backup folder.
+
+Not here yet: scanning the game to choose these for you, and updating older installs.
 
 ## Build (one command)
 
@@ -69,6 +78,10 @@ after. Use a fixture folder, never a real game.
     OptiScaler.ini is always kept as `OptiScaler.ini.f5kept` and the earlier ini comes back), puts backups back,
     removes folders it created if empty, never follows or deletes junctions and links, refuses while the game runs.
     Manifests are not trusted: only paths the install mapping can produce are accepted.
+  - `rules` reads `rules/presets.json` and `rules/configure.json` (built into the exe). Tests check every key against
+    the shipped OptiScaler.ini and every preset against its guide in `docs/`.
+  - `settings` is Reset to preset and Configure: `preview` lists the differences, `commit` writes them if nothing
+    changed since. Giving the dll another name records the new copy before the old one goes.
   - `ini` edits OptiScaler.ini as bytes (CRLF kept, only the value text changes).
   - `registry` is `%LOCALAPPDATA%/OptiScaler-F5/installs.json`, `log` writes `%LOCALAPPDATA%/OptiScaler-F5/logs/<date>_<time>.log`
     (one file per app session, UTC times). Set `F5SETUP_DATA_DIR` to use another folder (tests and tools do).

@@ -130,6 +130,36 @@ pub fn set_value(data: &[u8], section: &str, key: &str, value: &str) -> Result<V
     Ok(out)
 }
 
+/// Every `key=value` line as (section, key, value), in file order; the first one counts for a repeated key (the one
+/// `set_value` edits).
+pub fn entries(data: &[u8]) -> Vec<(String, String, String)> {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut section: Option<String> = None;
+    for (i, l) in lines(data).iter().enumerate() {
+        let start = if i == 0 && data.starts_with(b"\xEF\xBB\xBF") { l.start + 3 } else { l.start };
+        let t = trim(&data[start..l.content_end]);
+        if let Some(n) = header_name(t) {
+            section = Some(text(n));
+            continue;
+        }
+        let Some(sec) = &section else { continue };
+        if t.starts_with(b";") || t.starts_with(b"#") {
+            continue;
+        }
+        let Some(eq) = t.iter().position(|&c| c == b'=') else { continue };
+        let (k, v) = (text(trim(&t[..eq])), text(trim(&t[eq + 1..])));
+        if !k.is_empty() && !out.iter().any(|e| e.0.eq_ignore_ascii_case(sec) && e.1.eq_ignore_ascii_case(&k)) {
+            out.push((sec.clone(), k, v));
+        }
+    }
+    out
+}
+
+pub fn get_value(data: &[u8], section: &str, key: &str) -> Option<String> {
+    entries(data).into_iter().find(|e| e.0.eq_ignore_ascii_case(section) && e.1.eq_ignore_ascii_case(key)).map(|e| e.2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

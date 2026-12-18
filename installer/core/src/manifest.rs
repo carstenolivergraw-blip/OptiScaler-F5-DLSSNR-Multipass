@@ -102,6 +102,12 @@ pub struct Manifest {
     /// The step that was started but not finished (write-ahead: saved before the step runs).
     #[serde(default)]
     pub pending: Option<Entry>,
+    /// SHA-256 of the release's own OptiScaler.ini; a copy is in the app folder for "Reset to preset".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ini: Option<String>,
+    /// A second file name entries may use while OptiScaler is being given another name (see `settings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_proxy: Option<String>,
 }
 
 impl Manifest {
@@ -118,8 +124,12 @@ impl Manifest {
         }
         paths::check_file_name(&m.exe)?;
         mapping::check_proxy(&m.proxy_name)?;
+        if let Some(o) = &m.other_proxy {
+            mapping::check_proxy(o)?;
+        }
         for e in m.entries.iter().chain(m.pending.iter()) {
-            e.check(&m.proxy_name, &m.exe)?;
+            let other = m.other_proxy.as_deref().filter(|o| e.path().eq_ignore_ascii_case(o));
+            e.check(other.unwrap_or(&m.proxy_name), &m.exe)?;
         }
         for d in &m.created_dirs {
             let d = paths::check_rel(d)?;

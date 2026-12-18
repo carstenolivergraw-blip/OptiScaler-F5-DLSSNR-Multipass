@@ -18,6 +18,18 @@ struct Pending {
     exe: PathBuf,
     proxy: String,
     release: String,
+    preset: String,
+    addons: Vec<String>,
+}
+
+impl Pending {
+    /// The change list for these choices, with the preset's own warnings.
+    fn build(exe: &Path, staged: &StagedPackage, proxy: &str, release: &str, preset: &str, addons: &[String], choices: &HashMap<String, Choice>) -> Result<Plan> {
+        let ini = settings::preset_settings(preset, addons)?;
+        let mut plan = Plan::build_with(exe, staged, proxy, &ini, release, choices)?;
+        plan.warnings.extend(settings::install_warnings(&plan.game_dir, preset, addons, proxy)?);
+        Ok(plan)
+    }
 }
 
 struct State {
@@ -87,7 +99,7 @@ fn detect_release(state: tauri::State<'_, State>) -> release::Detected {
 /// Open the release (the folder the setup is in, or a zip the player chose), unpack what is needed, build the
 /// change list. Nothing in the game folder changes.
 #[tauri::command]
-async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_path: String, proxy: String) -> Res<Plan> {
+async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_path: String, proxy: String, preset: String, addons: Vec<String>) -> Res<Plan> {
     let choices: HashMap<String, Choice> = HashMap::new(); // defaults; the player changes them on the review screen
     clear_pending(&state);
     let app = dirs()?;
@@ -115,8 +127,8 @@ async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_p
         let staging = app.staging().join(format!("s{}", stamp));
         // stage() removes its folder itself when it fails
         let staged = pkg.stage(&staging, |n| matches!(mapping::map_entry(n, &proxy_name), Mapped::Install(_)))?;
-        match Plan::build_with(Path::new(&exe_path), &staged, &proxy_name, &[], &release, &choices) {
-            Ok(plan) => Ok(Pending { plan, staged, exe: PathBuf::from(&exe_path), proxy: proxy_name.clone(), release }),
+        match Pending::build(Path::new(&exe_path), &staged, &proxy_name, &release, &preset, &addons, &choices) {
+            Ok(plan) => Ok(Pending { plan, staged, exe: PathBuf::from(&exe_path), proxy: proxy_name.clone(), release, preset, addons }),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&staging);
                 Err(e)
@@ -147,7 +159,7 @@ async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_p
 fn replan(state: tauri::State<'_, State>, choices: HashMap<String, Choice>) -> Res<Plan> {
     let mut guard = state.pending.lock().unwrap();
     let p = guard.as_mut().ok_or_else(|| UiError { code: "error".into(), message: "There is no change list. Start again.".into(), manifest_path: None })?;
-    let plan = Plan::build_with(&p.exe, &p.staged, &p.proxy, &[], &p.release, &choices)?;
+    let plan = Pending::build(&p.exe, &p.staged, &p.proxy, &p.release, &p.preset, &p.addons, &choices)?;
     p.plan = plan.clone();
     Ok(plan)
 }
@@ -208,6 +220,42 @@ async fn remove_install(handle: tauri::AppHandle, state: tauri::State<'_, State>
         .map_err(UiError::from)
 }
 
+#[tauri::command]
+fn preset_rules() -> &'static rules::Presets {
+    rules::presets()
+}
+
+#[derive(Serialize)]
+struct ConfigureInfo {
+    rules: &'static rules::Configure,
+    proxy: String,
+    values: Vec<IniSetting>,
+}
+
+#[tauri::command]
+fn configure_info(manifest_path: String) -> Res<ConfigureInfo> {
+    let (proxy, values) = settings::current_values(Path::new(&manifest_path))?;
+    Ok(ConfigureInfo { rules: rules::configure(), proxy, values })
+}
+
+/// What a preset reset or a Configure save would change. Nothing on disk changes.
+#[tauri::command]
+fn settings_preview(manifest_path: String, request: settings::Request) -> Res<settings::Preview> {
+    settings::preview(Path::new(&manifest_path), &dirs()?, settings::release_beside().as_deref(), &request).map_err(UiError::from)
+}
+
+#[tauri::command]
+async fn settings_commit(state: tauri::State<'_, State>, manifest_path: String, request: settings::Request, token: String) -> Res<settings::Preview> {
+    let app = dirs()?;
+    let log_path = state.log.path().map(|p| p.to_path_buf());
+    tauri::async_runtime::spawn_blocking(move || {
+        settings::commit(Path::new(&manifest_path), &app, settings::release_beside().as_deref(), &request, &token, &Logger::at(log_path))
+    })
+    .await
+    .map_err(join_err)?
+    .map_err(UiError::from)
+}
+
 /// Open this session's log in the player's default viewer.
 #[tauri::command]
 fn open_log(state: tauri::State<'_, State>) -> Res<String> {
@@ -232,7 +280,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(State { pending: Mutex::new(None), log })
         .invoke_handler(tauri::generate_handler![
-            proxy_names, detect_release, prepare, replan, apply_prepared, cancel_prepared, list_installs, remove_check, remove_install, open_log
+            proxy_names, detect_release, prepare, replan, apply_prepared, cancel_prepared, list_installs, remove_check, remove_install, open_log,
+            preset_rules, configure_info, settings_preview, settings_commit
         ])
         .run(tauri::generate_context!())
         .expect("OptiScaler-F5 Setup could not start");

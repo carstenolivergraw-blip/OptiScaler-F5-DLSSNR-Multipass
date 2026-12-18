@@ -176,3 +176,12 @@ td { vertical-align: middle; }
 .logo { width: 36px; height: 36px; display: block; border-radius: 8px; }
 .logo-big { width: 72px; height: 72px; display: block; margin-top: 16px; border-radius: 16px; box-shadow: 0 0 10px #66dde840; }
 .logo-big + .big { margin-top: 12px; }
+
+/* installed games: actions, ticks, the Configure page */
+.acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.tick { display: flex; gap: 8px; align-items: baseline; margin: 6px 0; font: 14px/1.45 var(--read); cursor: pointer; }
+.tick input { accent-color: var(--accent); }
+.setting { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.setting .what { flex: 1; font: 14px/1.45 var(--read); }
+.setting .help { color: var(--dim); }
+.setting select { width: 260px; flex: none; }
