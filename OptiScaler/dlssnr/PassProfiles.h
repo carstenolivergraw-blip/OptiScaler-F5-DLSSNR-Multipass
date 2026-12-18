@@ -87,7 +87,7 @@ inline NrPassTuning PassTuning(const Config& cfg, unsigned int pass)
         if (extra.autoMask.has_value()) result.autoMask = extra.autoMask.value();
     }
     const auto bounded = [](float value, float fallback, float minimum) {
-        return std::isfinite(value) ? std::clamp(value, minimum, 2.0f) : fallback;
+        return std::isfinite(value) ? std::clamp(value, minimum, 4.0f) : fallback;
     };
     result.intensity = bounded(result.intensity, 1.0f, 0.0f);
     result.structure = bounded(result.structure, 1.0f, 0.0f);
