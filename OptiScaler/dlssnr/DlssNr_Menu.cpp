@@ -107,6 +107,12 @@ static bool HaveGameExposure()
 
 static void HelpMarker(const char* tip);
 
+static const char* const kPresetNames[] = { "Default", "Preset A (main model)", "Preset B (small model)" };
+static const char* const kPresetHelp =
+    "Which model NR runs on this pass. Preset A: the main model (more detail). Preset B: the small model (about "
+    "half the cost, softer; only in 310.9 DLLs). Default: the DLL decides, which is the small model on 310.9 DLLs. "
+    "310.8 DLLs have only the main model, so the preset changes nothing there. Passes 4 and up use Pass 1's preset.";
+
 // The one amber for every warning and "paused / stood down" line on the Neural Rendering pages (the words carry the
 // meaning; the colour only draws the eye).
 static ImVec4 WarnAmber() { return MenuStyle::Warn(ImVec4(0.9f, 0.6f, 0.25f, 1.0f)); }
@@ -3437,7 +3443,7 @@ static void RenderProfilesSection(Config* config)
         {
             const std::string name = loaded->name;
             const std::filesystem::path path = loaded->path;
-            ImGui::TextColored(kWarnAmber, "* %s changed since it was loaded.", name.c_str());
+            ImGui::TextColored(WarnAmber(), "* %s changed since it was loaded.", name.c_str());
             ImGui::SameLine();
             if (ImGui::SmallButton("Save into it##nrprofileloaded"))
             {
@@ -6642,12 +6648,12 @@ static void RenderSkinCards(Config* config, float menuResScale)
             "Direct3D 12 only. Needs a restart: press Save Settings and restart the game. While on it runs every "
             "frame, even with Mask source on Colour test and the skin features off.");
         if (vulkanApi)
-            ImGui::TextColored(kWarnAmber, "Direct3D 12 only: not available on this API");
+            ImGui::TextColored(WarnAmber(), "Direct3D 12 only: not available on this API");
         else if (SkinReaderNow(config) == DlssNrSkinMask::ReaderState::GaveUp)
-            TextWrappedColoured(kWarnAmber, "The model reader stopped after a fault (see the log); restart the game to "
+            TextWrappedColoured(WarnAmber(), "The model reader stopped after a fault (see the log); restart the game to "
                                             "try again.");
         else if (readSkin != tapStarted)
-            TextWrappedColoured(kWarnAmber, readSkin ? "Press Save Settings and restart the game to turn this on."
+            TextWrappedColoured(WarnAmber(), readSkin ? "Press Save Settings and restart the game to turn this on."
                                                      : "Press Save Settings and restart the game to turn this off.");
 
         static const char* sourceNames[] = { "Auto", "Colour test", "Model's skin mask" };
@@ -9183,7 +9189,7 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
             DeferredSlider("Catch light strength##my", &config->DlssNrEyeSparkleStrength, 0.0f, 1.0f, 0.4f);
             ImGui::EndDisabled();
             if (config->DlssNrEyeSparkle.value_or_default() && !FinishedSkinMaskInUse())
-                ImGui::TextColored(kWarnAmber, "No DLSS 5 skin now: catch light does nothing.");
+                ImGui::TextColored(WarnAmber(), "No DLSS 5 skin now: catch light does nothing.");
             ImGui::Separator();
             {
                 bool on = config->DlssNrLeafLight.value_or_default();
@@ -9560,7 +9566,7 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
                        "Experimental: when it does not fit the game's model, the colour test is used as before.\n"
                        "Takes effect after Save Settings and a restart of the game.");
             if (want != tapAtStart)
-                ImGui::TextColored(kWarnAmber, "Save Settings and restart the game for this to take effect.");
+                ImGui::TextColored(WarnAmber(), "Save Settings and restart the game for this to take effect.");
             else if (tapAtStart)
                 ImGui::TextDisabled("Sharpening by skin uses: %s",
                                     FinishedSkinMaskInUse() ? "DLSS 5's skin" : "the colour test (no model skin now)");
