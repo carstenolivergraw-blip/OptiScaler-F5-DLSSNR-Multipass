@@ -6,6 +6,14 @@ use std::sync::OnceLock;
 /// (section, key, value)
 pub type Setting = (String, String, String);
 
+/// A file the player has to bring. It is searched the way OptiScaler does (below the game folder, for Unreal games
+/// the whole game); `missing` is what the player reads if it is not found.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct Find {
+    pub file: String,
+    pub missing: String,
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Preset {
     pub id: String,
@@ -19,6 +27,8 @@ pub struct Preset {
     pub proxy: Vec<String>,
     /// Each entry: at least one of these files should be in the game folder, or the player is warned.
     pub needs_files: Vec<Vec<String>>,
+    #[serde(default)]
+    pub finds: Vec<Find>,
     pub settings: Vec<Setting>,
 }
 

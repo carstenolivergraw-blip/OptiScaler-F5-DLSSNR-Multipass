@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::Emitter;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// A plan the player is looking at, with the unpacked files it will use.
@@ -36,6 +37,29 @@ struct State {
     pending: Mutex<Option<Pending>>,
     /// One log file per app session; "Open log" opens this one.
     log: Logger,
+    busy: AtomicBool,
+}
+
+/// One job at a time: held while a command reads or changes a game folder.
+struct Busy<'a>(&'a AtomicBool);
+
+impl<'a> Busy<'a> {
+    fn take(state: &'a State) -> Res<Busy<'a>> {
+        if state.busy.swap(true, Ordering::SeqCst) {
+            return Err(ui_error("busy", "The setup is still working on the last step. Wait until it is done."));
+        }
+        Ok(Busy(&state.busy))
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn ui_error(code: &str, message: &str) -> UiError {
+    UiError { code: code.into(), message: message.into(), manifest_path: None }
 }
 
 /// What the UI receives for a failure: a stable code (the UI never parses messages), the plain sentence, and
@@ -100,6 +124,7 @@ fn detect_release(state: tauri::State<'_, State>) -> release::Detected {
 /// change list. Nothing in the game folder changes.
 #[tauri::command]
 async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_path: String, proxy: String, preset: String, addons: Vec<String>) -> Res<Plan> {
+    let _busy = Busy::take(&state)?;
     let choices: HashMap<String, Choice> = HashMap::new(); // defaults; the player changes them on the review screen
     clear_pending(&state);
     let app = dirs()?;
@@ -119,7 +144,9 @@ async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_p
                     return Err(Error::Plan("There are no release files next to this setup.".into()));
                 }
                 let name = if d.version.is_empty() { "release folder".to_string() } else { d.version.clone() };
-                (Package::open_folder(&release::release_dir(&d))?, name)
+                let dir = release::release_dir(&d);
+                release::refuse_game_folder(&dir, Path::new(&exe_path))?;
+                (Package::open_folder(&dir)?, name)
             }
         };
         let proxy_name = mapping::check_proxy(&proxy)?.to_string();
@@ -156,16 +183,25 @@ async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_p
 
 /// The player changed what happens to an existing file: rebuild the change list from the files already unpacked.
 #[tauri::command]
-fn replan(state: tauri::State<'_, State>, choices: HashMap<String, Choice>) -> Res<Plan> {
-    let mut guard = state.pending.lock().unwrap();
-    let p = guard.as_mut().ok_or_else(|| UiError { code: "error".into(), message: "There is no change list. Start again.".into(), manifest_path: None })?;
-    let plan = Pending::build(&p.exe, &p.staged, &p.proxy, &p.release, &p.preset, &p.addons, &choices)?;
-    p.plan = plan.clone();
-    Ok(plan)
+async fn replan(state: tauri::State<'_, State>, choices: HashMap<String, Choice>) -> Res<Plan> {
+    let _busy = Busy::take(&state)?;
+    let mut p = state.pending.lock().unwrap().take().ok_or_else(|| ui_error("error", "There is no change list. Start again."))?;
+    let (p, res) = tauri::async_runtime::spawn_blocking(move || {
+        let res = Pending::build(&p.exe, &p.staged, &p.proxy, &p.release, &p.preset, &p.addons, &choices);
+        if let Ok(plan) = &res {
+            p.plan = plan.clone();
+        }
+        (p, res)
+    })
+    .await
+    .map_err(join_err)?;
+    *state.pending.lock().unwrap() = Some(p); // after a failure the old change list still stands
+    Ok(res?)
 }
 
 #[tauri::command]
 async fn apply_prepared(handle: tauri::AppHandle, state: tauri::State<'_, State>) -> Res<Manifest> {
+    let _busy = Busy::take(&state)?;
     let pending = state
         .pending
         .lock()
@@ -177,12 +213,17 @@ async fn apply_prepared(handle: tauri::AppHandle, state: tauri::State<'_, State>
     let root = pending.staged.root.clone();
     let res = tauri::async_runtime::spawn_blocking({
         let log_path = log.path().map(|p| p.to_path_buf());
-        move || {
+        move || -> Result<Manifest> {
             // The command's own Logger handle cannot cross the thread boundary; open the same session file.
             let l = Logger::at(log_path);
-            apply_progress(&pending.plan, &pending.staged, &app, &l, move |p| {
+            let m = apply_progress(&pending.plan, &pending.staged, &app, &l, move |p| {
                 let _ = handle.emit("progress", p);
-            })
+            })?;
+            let record = pending.plan.game_dir.join(MANIFEST_NAME);
+            if let Err(e) = registry::set_preset(&app, &record.display().to_string(), &pending.preset) {
+                l.line("REGISTRY_FAILED", "installs.json", &e.to_string());
+            }
+            Ok(m)
         }
     })
     .await
@@ -196,18 +237,33 @@ fn cancel_prepared(state: tauri::State<'_, State>) {
     clear_pending(&state);
 }
 
-#[tauri::command]
-fn list_installs() -> Res<Vec<InstallRecord>> {
-    registry::list(&dirs()?).map_err(UiError::from)
+#[derive(Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    record: InstallRecord,
+    state: &'static str,
 }
 
 #[tauri::command]
-fn remove_check(manifest_path: String) -> Res<RemovePreview> {
-    remove_preview(&PathBuf::from(manifest_path)).map_err(UiError::from)
+async fn list_installs() -> Res<Vec<Listed>> {
+    let list = registry::list(&dirs()?)?;
+    Ok(list.into_iter().map(|record| Listed { state: registry::state(&record), record }).collect())
+}
+
+/// Take a game off the list whose folder is gone.
+#[tauri::command]
+fn forget_install(manifest_path: String) -> Res<()> {
+    registry::forget(&dirs()?, &manifest_path).map_err(UiError::from)
+}
+
+#[tauri::command]
+async fn remove_check(manifest_path: String) -> Res<RemovePreview> {
+    tauri::async_runtime::spawn_blocking(move || remove_preview(&PathBuf::from(manifest_path))).await.map_err(join_err)?.map_err(UiError::from)
 }
 
 #[tauri::command]
 async fn remove_install(handle: tauri::AppHandle, state: tauri::State<'_, State>, manifest_path: String, decisions: HashMap<String, Decision>) -> Res<RemoveReport> {
+    let _busy = Busy::take(&state)?;
     let app = dirs()?;
     let log_path = state.log.path().map(|p| p.to_path_buf());
     tauri::async_runtime::spawn_blocking(move || {
@@ -240,12 +296,17 @@ fn configure_info(manifest_path: String) -> Res<ConfigureInfo> {
 
 /// What a preset reset or a Configure save would change. Nothing on disk changes.
 #[tauri::command]
-fn settings_preview(manifest_path: String, request: settings::Request) -> Res<settings::Preview> {
-    settings::preview(Path::new(&manifest_path), &dirs()?, settings::release_beside().as_deref(), &request).map_err(UiError::from)
+async fn settings_preview(manifest_path: String, request: settings::Request) -> Res<settings::Preview> {
+    let app = dirs()?;
+    tauri::async_runtime::spawn_blocking(move || settings::preview(Path::new(&manifest_path), &app, settings::release_beside().as_deref(), &request))
+        .await
+        .map_err(join_err)?
+        .map_err(UiError::from)
 }
 
 #[tauri::command]
 async fn settings_commit(state: tauri::State<'_, State>, manifest_path: String, request: settings::Request, token: String) -> Res<settings::Preview> {
+    let _busy = Busy::take(&state)?;
     let app = dirs()?;
     let log_path = state.log.path().map(|p| p.to_path_buf());
     tauri::async_runtime::spawn_blocking(move || {
@@ -278,9 +339,9 @@ fn main() {
     log.line("APP_START", env!("CARGO_PKG_VERSION"), "");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(State { pending: Mutex::new(None), log })
+        .manage(State { pending: Mutex::new(None), log, busy: AtomicBool::new(false) })
         .invoke_handler(tauri::generate_handler![
-            proxy_names, detect_release, prepare, replan, apply_prepared, cancel_prepared, list_installs, remove_check, remove_install, open_log,
+            proxy_names, detect_release, prepare, replan, apply_prepared, cancel_prepared, list_installs, forget_install, remove_check, remove_install, open_log,
             preset_rules, configure_info, settings_preview, settings_commit
         ])
         .run(tauri::generate_context!())

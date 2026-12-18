@@ -87,7 +87,8 @@ impl Entry {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Manifest {
     pub version: u32,
-    /// "applying" while the install runs (a crash leaves this, and Remove still works), then "complete".
+    /// "applying" while the install runs, then "complete"; "changing" while the dll gets another name, "removing"
+    /// once Remove has begun. A crash leaves one of these, and then only Remove works on the folder.
     pub status: String,
     pub app_version: String,
     pub release: String,
@@ -105,9 +106,10 @@ pub struct Manifest {
     /// SHA-256 of the release's own OptiScaler.ini; a copy is in the app folder for "Reset to preset".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_ini: Option<String>,
-    /// A second file name entries may use while OptiScaler is being given another name (see `settings`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub other_proxy: Option<String>,
+    /// Further file names entries may use: OptiScaler is being given another name, or the original under an earlier
+    /// name could not be put back yet (see `settings`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_proxies: Vec<String>,
 }
 
 impl Manifest {
@@ -122,22 +124,33 @@ impl Manifest {
         if m.version != 1 {
             return Err(Error::Data { path: path.display().to_string(), reason: format!("unknown version {}", m.version) });
         }
-        paths::check_file_name(&m.exe)?;
-        mapping::check_proxy(&m.proxy_name)?;
-        if let Some(o) = &m.other_proxy {
+        m.check()?;
+        Ok(m)
+    }
+
+    /// Nothing is trusted on load, and nothing is saved that could not be loaded again.
+    fn check(&self) -> Result<()> {
+        paths::check_file_name(&self.exe)?;
+        mapping::check_proxy(&self.proxy_name)?;
+        for o in &self.other_proxies {
             mapping::check_proxy(o)?;
         }
-        for e in m.entries.iter().chain(m.pending.iter()) {
-            let other = m.other_proxy.as_deref().filter(|o| e.path().eq_ignore_ascii_case(o));
-            e.check(other.unwrap_or(&m.proxy_name), &m.exe)?;
+        for e in self.entries.iter().chain(self.pending.iter()) {
+            let other = self.other_proxies.iter().find(|o| e.path().eq_ignore_ascii_case(o));
+            e.check(other.unwrap_or(&self.proxy_name), &self.exe)?;
         }
-        for d in &m.created_dirs {
+        for d in &self.created_dirs {
             let d = paths::check_rel(d)?;
             if !d.to_ascii_lowercase().split('/').next().map_or(false, |f| f == "optiscaler" || f == "optiscaler-f5 backup") {
                 return Err(Error::BadPath { path: d, reason: "not a folder OptiScaler-F5 creates".into() });
             }
         }
-        Ok(m)
+        Ok(())
+    }
+
+    /// Not finished: an install, a change or a Remove stopped half-way.
+    pub fn unfinished(&self) -> bool {
+        self.status != "complete" || self.pending.is_some()
     }
 
     /// Write the manifest for the first time. Fails if one exists (this is also the lock against a second
@@ -155,6 +168,7 @@ impl Manifest {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        self.check()?;
         let json = serde_json::to_vec_pretty(self).map_err(|e| Error::Apply(e.to_string()))?;
         write_atomic(path, &json)
     }

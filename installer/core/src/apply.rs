@@ -77,7 +77,7 @@ pub fn apply_with(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logg
         entries: Vec::new(),
         pending: None,
         default_ini: staged.files.iter().find(|f| f.zip_path.eq_ignore_ascii_case("OptiScaler.ini")).map(|f| f.sha256.clone()),
-        other_proxy: None,
+        other_proxies: Vec::new(),
     };
     m.create(&manifest_path)?; // fails with AlreadyInstalled if a record is there
     log.line("INSTALL_START", &game_dir.display().to_string(), &format!("release={} proxy={}", plan.release, plan.proxy_name));
@@ -90,6 +90,7 @@ pub fn apply_with(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logg
         proxy_name: plan.proxy_name.clone(),
         installed_at: installed_at.clone(),
         status: status.to_string(),
+        preset: String::new(),
     };
     // The record exists from the start, so an unfinished install can be found and removed from the UI.
     // A registry problem never fails an install.
@@ -116,7 +117,7 @@ pub fn apply_with(plan: &Plan, staged: &StagedPackage, app: &AppDirs, log: &Logg
         Err(e) => {
             log.line("INSTALL_FAILED", &game_dir.display().to_string(), &e.to_string());
             // Undo from the in-memory state (it is newer than the file if a save failed).
-            let undone = remove::undo(game_dir, &run.m, &HashMap::new(), true, log, &mut |_| {});
+            let undone = remove::check_files(game_dir, &run.m).and_then(|f| remove::undo(game_dir, &run.m, &f, &HashMap::new(), true, log, &mut |_| {}));
             match undone {
                 Ok(rep) if rep.failed.is_empty() => {
                     let _ = fs::remove_file(&manifest_path);

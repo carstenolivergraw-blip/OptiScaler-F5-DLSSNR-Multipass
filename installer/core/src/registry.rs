@@ -15,6 +15,9 @@ pub struct InstallRecord {
     /// "applying" for an unfinished install (still removable), "complete" otherwise.
     #[serde(default)]
     pub status: String,
+    /// Id of the preset chosen last ("" = unknown), so a reset starts on it.
+    #[serde(default)]
+    pub preset: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -54,6 +57,37 @@ pub fn add(dirs: &AppDirs, rec: InstallRecord) -> Result<()> {
     let mut f = load(dirs)?;
     f.installs.retain(|r| !r.manifest_path.eq_ignore_ascii_case(&rec.manifest_path));
     f.installs.push(rec);
+    save(dirs, &f)
+}
+
+/// What the game folder says now: "complete", "unfinished", "unreadable" (record damaged) or "gone" (no record there).
+pub fn state(r: &InstallRecord) -> &'static str {
+    let p = std::path::Path::new(&r.manifest_path);
+    match std::fs::symlink_metadata(p) {
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => "gone",
+        Err(_) => "unreadable",
+        Ok(_) => match crate::Manifest::load(p) {
+            Ok(m) if m.unfinished() => "unfinished",
+            Ok(_) => "complete",
+            Err(_) => "unreadable",
+        },
+    }
+}
+
+/// Take a game off the list whose folder or record is gone. Nothing on disk but the list changes.
+pub fn forget(dirs: &AppDirs, manifest_path: &str) -> Result<()> {
+    let f = load(dirs)?;
+    if f.installs.iter().any(|r| r.manifest_path.eq_ignore_ascii_case(manifest_path) && state(r) != "gone") {
+        return Err(Error::Plan("OptiScaler-F5 is still in that folder. Use Remove.".into()));
+    }
+    remove(dirs, manifest_path)
+}
+
+pub fn set_preset(dirs: &AppDirs, manifest_path: &str, preset: &str) -> Result<()> {
+    let mut f = load(dirs)?;
+    for r in f.installs.iter_mut().filter(|r| r.manifest_path.eq_ignore_ascii_case(manifest_path)) {
+        r.preset = preset.to_string();
+    }
     save(dirs, &f)
 }
 

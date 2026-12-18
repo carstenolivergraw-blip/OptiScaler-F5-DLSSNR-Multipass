@@ -87,7 +87,7 @@ fn is_ini(path: &str) -> bool {
     path.eq_ignore_ascii_case("OptiScaler.ini")
 }
 
-fn check_files(game_dir: &Path, m: &Manifest) -> Result<Vec<FileCheck>> {
+pub(crate) fn check_files(game_dir: &Path, m: &Manifest) -> Result<Vec<FileCheck>> {
     let mut out = Vec::new();
     for (path, expected, alt) in m.expected_hashes() {
         let full = paths::join(game_dir, &path);
@@ -104,8 +104,22 @@ fn check_files(game_dir: &Path, m: &Manifest) -> Result<Vec<FileCheck>> {
                     let same = h == expected || alt.as_deref() == Some(h.as_str());
                     // The file we find is the player's own original, put back by an earlier Remove that did not
                     // finish: it is not ours to delete, and nothing is left to do for it.
-                    let original = m.entries.iter().any(|e| matches!(e, Entry::Backup { path: p, sha256, .. } if *p == path && *sha256 == h));
-                    let st = if same { FileState::Unchanged } else if original { FileState::Missing } else { FileState::Modified };
+                    // It may be byte for byte the same as ours: then the missing backup file tells them apart.
+                    let backup_of = |gone_only: bool| {
+                        m.entries.iter().any(|e| {
+                            matches!(e, Entry::Backup { path: p, sha256, backup_path, .. } if *p == path && *sha256 == h
+                                && !(gone_only && fs::symlink_metadata(paths::join(game_dir, backup_path)).is_ok()))
+                        })
+                    };
+                    let st = if backup_of(true) {
+                        FileState::Missing
+                    } else if same {
+                        FileState::Unchanged
+                    } else if backup_of(false) {
+                        FileState::Missing
+                    } else {
+                        FileState::Modified
+                    };
                     (st, Some(h))
                 }
             }
@@ -185,7 +199,7 @@ pub fn remove_preview(manifest_path: &Path) -> Result<RemovePreview> {
     Ok(RemovePreview {
         manifest_path: manifest_path.display().to_string(),
         release: m.release.clone(),
-        unfinished: m.status != "complete",
+        unfinished: m.unfinished(),
         game_running: paths::exe_is_running(&game_dir.join(&m.exe)),
         files,
         backups,
@@ -202,15 +216,28 @@ pub fn remove(manifest_path: &Path, app: &AppDirs, log: &Logger, decisions: &Has
 
 /// Like `remove`, reporting each file and backup as it is handled.
 pub fn remove_progress(manifest_path: &Path, app: &AppDirs, log: &Logger, decisions: &HashMap<String, Decision>, progress: &mut dyn FnMut(&Progress)) -> Result<RemoveReport> {
-    let m = Manifest::load(manifest_path)?;
+    let mut m = Manifest::load(manifest_path)?;
     let game_dir = Manifest::game_dir_of(manifest_path)?;
     if paths::exe_is_running(&game_dir.join(&m.exe)) {
         log.line("REMOVE_REFUSED", &game_dir.display().to_string(), "game is running");
         return Err(Error::GameRunning { exe: m.exe.clone() });
     }
     log.line("REMOVE_START", &game_dir.display().to_string(), "");
-    let rep = undo(&game_dir, &m, decisions, false, log, progress)?;
+    let files = check_files(&game_dir, &m)?;
+    let missing: Vec<String> = files
+        .iter()
+        .filter(|f| f.state == FileState::Modified && decision_for(&f.path, decisions).is_none())
+        .map(|f| f.path.clone())
+        .collect();
+    if !missing.is_empty() {
+        return Err(Error::NeedsDecision(missing));
+    }
+    // From here on the folder is neither installed nor clean: nothing but Remove may act on it.
+    m.status = "removing".into();
+    m.save(manifest_path)?;
+    let rep = undo(&game_dir, &m, &files, decisions, false, log, progress)?;
     if rep.failed.is_empty() {
+        drop_temp_files(&game_dir);
         fs::remove_file(manifest_path).map_err(|e| Error::io("delete manifest", manifest_path, e))?;
         if let Err(e) = registry::remove(app, &manifest_path.display().to_string()) {
             log.line("REGISTRY_FAILED", "installs.json", &e.to_string());
@@ -220,6 +247,18 @@ pub fn remove_progress(manifest_path: &Path, app: &AppDirs, log: &Logger, decisi
         log.line("REMOVE_INCOMPLETE", &game_dir.display().to_string(), "manifest kept");
     }
     Ok(rep)
+}
+
+/// Half-written copies of the ini or the record that a crash left behind (see `write_atomic`).
+fn drop_temp_files(game_dir: &Path) {
+    let Ok(rd) = fs::read_dir(game_dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let ours = ["OptiScaler.tmp-f5setup-", "OptiScaler-F5.install.tmp-f5setup-"].iter().any(|p| name.starts_with(p));
+        if ours && fs::symlink_metadata(e.path()).map_or(false, |m| m.is_file() && !paths::is_reparse(&m)) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// The note we put in a backup stamp folder goes first, but only if it is all that is left in that folder.
@@ -252,18 +291,7 @@ fn kept_name(full: &Path) -> std::path::PathBuf {
 
 /// Shared by Remove and the rollback in apply. `force` is the rollback: changed files are deleted (we just wrote
 /// them) and anything that cannot be undone counts as a failure, not a note.
-pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, Decision>, force: bool, log: &Logger, progress: &mut dyn FnMut(&Progress)) -> Result<RemoveReport> {
-    let files = check_files(game_dir, m)?;
-    if !force {
-        let missing: Vec<String> = files
-            .iter()
-            .filter(|f| f.state == FileState::Modified && decision_for(&f.path, decisions).is_none())
-            .map(|f| f.path.clone())
-            .collect();
-        if !missing.is_empty() {
-            return Err(Error::NeedsDecision(missing));
-        }
-    }
+pub(crate) fn undo(game_dir: &Path, m: &Manifest, files: &[FileCheck], decisions: &HashMap<String, Decision>, force: bool, log: &Logger, progress: &mut dyn FnMut(&Progress)) -> Result<RemoveReport> {
     let backup_paths: HashSet<String> = m
         .entries
         .iter()
@@ -367,6 +395,10 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
                             rep.notes.push(format!("could not delete {}: {}", path, e));
                         }
                     }
+                } else if is_ini(path) && md.is_file() && !paths::is_reparse(&md) && paths::rename_no_replace(&full, &kept_name(&full)).is_ok() {
+                    // the game saved its settings after an interrupted change: theirs is kept, the original returns
+                    rep.kept.push(path.clone());
+                    rep.notes.push(format!("{} was changed after install; your version was kept beside it as .f5kept", path));
                 } else {
                     rep.notes.push(format!("{} is not the file OptiScaler-F5 was writing and was left alone", path));
                 }
@@ -414,7 +446,13 @@ pub(crate) fn undo(game_dir: &Path, m: &Manifest, decisions: &HashMap<String, De
     // Folders we created: only if empty and not a link. Never recursive.
     for d in m.created_dirs.iter().rev() {
         let full = paths::join(game_dir, d);
-        drop_backup_readme(&full, d);
+        if paths::reparse_ancestor(game_dir, d).is_some() {
+            fail(&mut rep, d, format!("folder {} is behind a junction or link and was left alone", d));
+            continue;
+        }
+        if !paths::path_is_reparse(&full) {
+            drop_backup_readme(&full, d);
+        }
         match fs::symlink_metadata(&full) {
             Err(_) => {}
             Ok(md) if paths::is_reparse(&md) => {

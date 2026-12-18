@@ -77,9 +77,14 @@ fn every_rule_key_is_in_the_shipped_ini() {
     for (s, k, _) in r.presets.iter().flat_map(|p| p.settings.iter()).chain(r.addons.iter().flat_map(|a| a.settings.iter())) {
         has(s, k);
     }
-    // The four PostLutFile keys are read by OptiScaler but only written by its menu.
-    for (s, k) in r.keep.iter().flat_map(|g| g.keys.iter()).filter(|(_, k)| !k.starts_with("PostLutFile")) {
-        has(s, k);
+    // Some LUT keys are only in an ini the menu has saved: those must be read in Config.cpp.
+    let config = fs::read_to_string(repo().join("OptiScaler/Config.cpp")).unwrap();
+    for (s, k) in r.keep.iter().flat_map(|g| g.keys.iter()) {
+        if ini::get_value(&data, s, k).is_none() {
+            let stem = k.trim_end_matches(|c: char| c.is_ascii_digit());
+            let read = config.contains(&format!("(\"{}\", \"{}\")", s, k)) || config.contains(&format!("(\"{}\", (\"{}\" + n)", s, stem));
+            assert!(stem.starts_with("PostLut") && read, "{} is not a key OptiScaler reads", k);
+        }
     }
     for c in rules::configure().groups.iter().flat_map(|g| g.settings.iter()) {
         has(&c.section, &c.key);
@@ -109,6 +114,11 @@ fn presets_match_their_guides() {
         seen += 1;
     }
     assert_eq!(seen, 4);
+    // One set of keys for every game without an upscaler (TROUBLESHOOTING.md, "Game without its own upscaler (any API)").
+    let of = |id: &str| &r.presets.iter().find(|p| p.id == id).unwrap().settings;
+    assert!(of("d3d12_native") == of("d3d11") && of("vulkan") == of("d3d11"));
+    let help = fs::read_to_string(repo().join("TROUBLESHOOTING.md")).unwrap();
+    assert!(help.contains("`[DlssNr] NativeFrameGenerationOnly = true`, together with `FGInput = upscaler` and an `FGOutput`"));
     // This one is a line in the DirectX 11 guide, not a block.
     let dx11 = fs::read_to_string(repo().join("docs/SETUP-DX11.md")).unwrap();
     assert!(dx11.contains("`[Upscalers] Dx11Upscaler = dlss_12`"));
@@ -168,13 +178,11 @@ fn dxvk_reset_renames_and_gives_dxvk_its_dxgi_back_then_remove_restores_everythi
     let fx = installed(before, "dxgi.dll", &[]);
     let p = run(&fx, &preset("dxvk", &[])).unwrap();
     assert_eq!((p.proxy_to.as_str(), p.proxy_restores, p.proxy_replaces), ("winmm.dll", true, false));
-    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert!(p.warnings.len() == 1 && p.warnings[0].contains("nvngx_dlssnr.dll"), "{:?}", p.warnings);
     assert_eq!(fs::read(fx.game.join("dxgi.dll")).unwrap(), b"dxvk dxgi");
     assert_eq!(fs::read(fx.game.join("winmm.dll")).unwrap(), b"MZ-ours");
     assert_eq!(registry::list(&fx.app).unwrap()[0].proxy_name, "winmm.dll");
     remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
-    // The reset ini counts as the player's and is kept beside; everything else is as before the install.
-    fs::remove_file(fx.game.join("OptiScaler.ini.f5kept")).unwrap();
     remove(&clean.manifest, &clean.app, &Logger::null(), &HashMap::new()).unwrap();
     assert_eq!(snapshot(&fx.game).unwrap(), snapshot(&clean.game).unwrap());
 }
@@ -183,7 +191,8 @@ fn dxvk_reset_renames_and_gives_dxvk_its_dxgi_back_then_remove_restores_everythi
 fn dxvk_without_its_files_is_warned_about() {
     let fx = installed(&[], "dxgi.dll", &[]);
     let p = settings::preview(&fx.manifest, &fx.app, None, &preset("dxvk", &[])).unwrap();
-    assert_eq!(p.warnings.len(), 2, "{:?}", p.warnings); // our own dxgi.dll is not dxvk's
+    // our own dxgi.dll is not dxvk's
+    assert_eq!(p.warnings.iter().filter(|w| w.contains("is not in the game folder")).count(), 2, "{:?}", p.warnings);
 }
 
 #[test]
@@ -253,12 +262,14 @@ fn a_locked_dll_leaves_the_folder_and_the_record_as_they_were() {
     use std::os::windows::fs::OpenOptionsExt;
     let fx = installed(&[("winmm.dll", b"other mod")], "dxgi.dll", &[]);
     let before = snapshot(&fx.game).unwrap();
+    let entries = Manifest::load(&fx.manifest).unwrap().entries;
     // readable, but not deletable: what a loaded dll looks like
     let lock = fs::OpenOptions::new().read(true).share_mode(1).open(fx.game.join("dxgi.dll")).unwrap();
     assert!(run(&fx, &Request::Configure { values: vec![], proxy: "winmm.dll".into() }).is_err());
     drop(lock);
     let m = Manifest::load(&fx.manifest).unwrap();
-    assert!(m.proxy_name == "dxgi.dll" && m.pending.is_none() && m.other_proxy.is_none());
+    assert!(m.proxy_name == "dxgi.dll" && !m.unfinished() && m.other_proxies.is_empty());
+    assert_eq!(m.entries, entries);
     for (p, h) in &before {
         if p != MANIFEST_NAME {
             assert_eq!(snapshot(&fx.game).unwrap().get(p), Some(h), "{}", p);
@@ -293,4 +304,220 @@ fn configure_keeps_a_value_it_does_not_know_and_refuses_others() {
     assert!(run(&fx, &key("ShortcutKey", "0x99")).is_err());
     assert!(run(&fx, &key("FpsShortcutKey", "0x70")).is_err());
     assert!(ini_of(&fx) == own);
+}
+
+// ---------- interrupted and repeated changes ----------
+
+type Files = std::collections::BTreeMap<String, String>;
+
+fn to_name(n: &str) -> Request {
+    Request::Configure { values: vec![], proxy: n.into() }
+}
+
+/// Own dxgi.dll and winmm.dll and own ini in the folder, OptiScaler installed as dxgi.dll. Returns the folder as it
+/// was before the install too.
+fn crowded() -> (Fx, Files) {
+    let before: &[(&str, &[u8])] = &[("dxgi.dll", b"own dxgi"), ("winmm.dll", b"own winmm"), ("OptiScaler.ini", PLAYER_INI)];
+    let clean = tempfile::tempdir().unwrap();
+    fs::write(clean.path().join("Game.exe"), b"exe").unwrap();
+    for (n, d) in before {
+        fs::write(clean.path().join(n), d).unwrap();
+    }
+    (installed(before, "dxgi.dll", &[]), snapshot(clean.path()).unwrap())
+}
+
+fn remove_and_compare(fx: &Fx, want: &Files, what: &str) {
+    let r = remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new()).unwrap_or_else(|e| panic!("{}: {}", what, e));
+    assert!(r.failed.is_empty(), "{}: {:?}", what, r);
+    assert_eq!(&snapshot(&fx.game).unwrap(), want, "{}: {:?}", what, r.notes);
+}
+
+/// Stop the change at every step it has, then remove, directly or after trying another name first.
+fn stop_everywhere(req: &Request, at_least: usize) {
+    let mut stops = 0;
+    {
+        for crash in [true, false] {
+            for n in 1.. {
+                let mut reached = true;
+                for then in ["", "winmm.dll", "wininet.dll"] {
+                    let (fx, want) = crowded();
+                    let p = settings::preview(&fx.manifest, &fx.app, None, req).unwrap();
+                    settings::faults::arm(n, crash);
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| settings::commit(&fx.manifest, &fx.app, None, req, &p.token, &Logger::null())));
+                    if settings::faults::disarm() {
+                        assert!(r.unwrap().is_ok());
+                        reached = false;
+                        break;
+                    }
+                    stops += 1;
+                    let what = format!("stop {} crash {} then {:?}", n, crash, then);
+                    Manifest::load(&fx.manifest).unwrap_or_else(|e| panic!("{}: {}", what, e));
+                    if !then.is_empty() {
+                        let _ = run(&fx, &to_name(then)); // refused or done, but never harmful
+                    }
+                    remove_and_compare(&fx, &want, &what);
+                }
+                if !reached {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(stops >= at_least, "{}", stops);
+}
+
+// One test each, so they run side by side. "vulkan" does all there is: backup, copy, original put back, new ini.
+#[test]
+fn a_rename_stopped_at_any_step_can_always_be_removed() {
+    stop_everywhere(&to_name("winmm.dll"), 40);
+}
+
+#[test]
+fn a_reset_with_a_rename_stopped_at_any_step_can_always_be_removed() {
+    stop_everywhere(&preset("vulkan", &["menu_key"]), 40);
+}
+
+#[test]
+fn a_reset_stopped_at_any_step_can_always_be_removed() {
+    stop_everywhere(&preset("d3d11", &[]), 6);
+}
+
+#[test]
+fn renames_after_a_lost_or_locked_backup_keep_the_record_readable() {
+    // the player deleted the backup folder
+    let fx = installed(&[("dxgi.dll", b"own dxgi")], "dxgi.dll", &[]);
+    fs::remove_dir_all(fx.game.join("OptiScaler-F5 Backup")).unwrap();
+    let p = run(&fx, &to_name("winmm.dll")).unwrap();
+    assert!(!p.proxy_restores && p.warnings.iter().any(|w| w.contains("is gone")), "{:?}", p.warnings);
+    for n in ["version.dll", "dxgi.dll", "winmm.dll"] {
+        run(&fx, &to_name(n)).unwrap();
+    }
+    remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert_eq!(snapshot(&fx.game).unwrap().keys().collect::<Vec<_>>(), ["Game.exe"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_original_that_is_locked_returns_at_remove() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (fx, want) = crowded();
+    let stamp = fs::read_dir(fx.game.join("OptiScaler-F5 Backup")).unwrap().flatten().next().unwrap().path();
+    let lock = fs::OpenOptions::new().read(true).share_mode(1).open(stamp.join("dxgi.dll")).unwrap();
+    let p = run(&fx, &to_name("version.dll")).unwrap();
+    assert!(p.warnings.iter().any(|w| w.contains("Remove puts it back")), "{:?}", p.warnings);
+    drop(lock);
+    run(&fx, &to_name("wininet.dll")).unwrap();
+    run(&fx, &to_name("winmm.dll")).unwrap();
+    remove_and_compare(&fx, &want, "locked original");
+}
+
+#[test]
+fn a_reset_on_an_own_install_leaves_nothing_behind() {
+    let fx = installed(&[], "dxgi.dll", &[]);
+    run(&fx, &preset("d3d11", &[])).unwrap();
+    run(&fx, &preset("vulkan", &[])).unwrap();
+    remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert_eq!(snapshot(&fx.game).unwrap().keys().collect::<Vec<_>>(), ["Game.exe"]);
+    // but settings saved in the game's menu afterwards are the player's, also after a Configure on top
+    let fx = installed(&[], "dxgi.dll", &[]);
+    run(&fx, &preset("d3d11", &[])).unwrap();
+    fs::write(fx.game.join("OptiScaler.ini"), PLAYER_INI).unwrap();
+    let key = Request::Configure { values: vec![IniSetting { section: "Menu".into(), key: "ShortcutKey".into(), value: "0x7B".into() }], proxy: "dxgi.dll".into() };
+    run(&fx, &key).unwrap();
+    remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(fx.game.join("OptiScaler.ini.f5kept").is_file());
+}
+
+#[test]
+fn a_read_only_ini_is_refused_in_plain_words_without_piling_up_backups() {
+    let fx = installed(&[], "dxgi.dll", &[]);
+    let ini = fx.game.join("OptiScaler.ini");
+    fs::write(&ini, PLAYER_INI).unwrap();
+    let mut perm = fs::metadata(&ini).unwrap().permissions();
+    perm.set_readonly(true);
+    fs::set_permissions(&ini, perm.clone()).unwrap();
+    let e = run(&fx, &preset("d3d11", &[])).unwrap_err();
+    assert!(e.to_string().contains("read-only"), "{}", e);
+    assert!(!fx.game.join("OptiScaler-F5 Backup").exists());
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    fs::set_permissions(&ini, perm).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_partial_remove_locks_out_changes_and_never_takes_the_players_identical_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    // the player already had the same dll by hand
+    let fx = installed(&[("dxgi.dll", b"MZ-ours")], "dxgi.dll", &[]);
+    let lock = fs::OpenOptions::new().read(true).share_mode(1).open(fx.game.join("OptiScaler/a.dll")).unwrap();
+    let r = remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(!r.failed.is_empty() && fx.game.join("dxgi.dll").is_file());
+    drop(lock);
+    assert!(settings::preview(&fx.manifest, &fx.app, None, &to_name("winmm.dll")).is_err());
+    assert!(remove_preview(&fx.manifest).unwrap().unfinished);
+    let r = remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(r.failed.is_empty());
+    assert_eq!(fs::read(fx.game.join("dxgi.dll")).unwrap(), b"MZ-ours");
+    assert_eq!(snapshot(&fx.game).unwrap().keys().collect::<Vec<_>>(), ["Game.exe", "dxgi.dll"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn remove_touches_nothing_behind_a_linked_backup_folder() {
+    let fx = installed(&[("dxgi.dll", b"own dxgi")], "dxgi.dll", &[]);
+    let root = fx.game.join("OptiScaler-F5 Backup");
+    let stamp = fs::read_dir(&root).unwrap().flatten().next().unwrap().path();
+    let outside = fx._tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("README.txt"), b"not yours").unwrap();
+    fs::remove_dir_all(&stamp).unwrap();
+    let st = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&stamp).arg(&outside).output().unwrap();
+    assert!(st.status.success());
+    let _ = remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new());
+    assert!(outside.join("README.txt").is_file());
+}
+
+#[test]
+fn a_release_folder_may_hold_other_things_but_not_be_the_game_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("OptiScaler")).unwrap();
+    fs::create_dir_all(dir.join("Other stuff")).unwrap();
+    for n in ["OptiScaler.dll", "OptiScaler.ini", "OptiScaler/a.dll", "Other stuff/x.bin", "Game.exe", "data.pak"] {
+        fs::write(dir.join(n), b"x").unwrap();
+    }
+    let names: Vec<String> = Package::open_folder(dir).unwrap().entries.iter().map(|e| e.name.clone()).collect();
+    assert_eq!(names, ["OptiScaler", "OptiScaler.dll", "OptiScaler.ini", "OptiScaler/a.dll"]);
+    assert!(release::refuse_game_folder(dir, &dir.join("Game.exe")).is_err());
+    assert!(release::refuse_game_folder(&dir.join("OptiScaler"), &dir.join("Game.exe")).is_ok());
+}
+
+#[test]
+fn a_missing_nvidia_file_is_named_and_one_in_a_subfolder_counts() {
+    let fx = installed(&[], "dxgi.dll", &[]);
+    let warned = |fx: &Fx| settings::preview(&fx.manifest, &fx.app, None, &preset("d3d11", &[])).unwrap().warnings.iter().any(|w| w.contains("nvngx_dlssnr.dll"));
+    assert!(warned(&fx));
+    fs::create_dir_all(fx.game.join("OptiScaler/sub")).unwrap();
+    fs::write(fx.game.join("OptiScaler/sub/nvngx_dlssnr.dll"), b"x").unwrap();
+    assert!(!warned(&fx));
+}
+
+#[test]
+fn the_list_knows_the_last_preset_and_a_folder_that_is_gone() {
+    let fx = installed(&[], "dxgi.dll", &[]);
+    run(&fx, &preset("vulkan", &[])).unwrap();
+    let rec = registry::list(&fx.app).unwrap().remove(0);
+    assert_eq!((rec.preset.as_str(), registry::state(&rec)), ("vulkan", "complete"));
+    let mut m = Manifest::load(&fx.manifest).unwrap();
+    m.status = "removing".into();
+    m.save(&fx.manifest).unwrap();
+    assert_eq!(registry::state(&rec), "unfinished");
+    assert!(registry::forget(&fx.app, &rec.manifest_path).is_err());
+    fs::write(&fx.manifest, b"{").unwrap();
+    assert_eq!(registry::state(&rec), "unreadable");
+    fs::remove_dir_all(&fx.game).unwrap();
+    assert_eq!(registry::state(&rec), "gone");
+    registry::forget(&fx.app, &rec.manifest_path).unwrap();
+    assert!(registry::list(&fx.app).unwrap().is_empty());
 }

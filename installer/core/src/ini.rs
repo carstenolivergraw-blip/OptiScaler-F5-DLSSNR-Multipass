@@ -27,18 +27,13 @@ fn lines(b: &[u8]) -> Vec<Line> {
     v
 }
 
-/// `[Name]` optionally followed by a ; or # comment.
+/// `[ Name ]`; anything after the bracket is ignored, as in the parser OptiScaler uses (SimpleIni).
 fn header_name(t: &[u8]) -> Option<&[u8]> {
     if !t.starts_with(b"[") {
         return None;
     }
     let close = t.iter().position(|&c| c == b']')?;
-    let rest = trim(&t[close + 1..]);
-    if rest.is_empty() || rest.starts_with(b";") || rest.starts_with(b"#") {
-        Some(&t[1..close])
-    } else {
-        None
-    }
+    Some(trim(&t[1..close]))
 }
 
 fn trim(s: &[u8]) -> &[u8] {
@@ -47,7 +42,8 @@ fn trim(s: &[u8]) -> &[u8] {
     &s[a..z]
 }
 
-/// Set `key=value` in `[section]`. Replaces only the text after `=` on the existing line; if the key is
+/// Set `key=value` in `[section]`. Replaces only the text after `=` on the existing line (the last one if the key is
+/// repeated: that is the one OptiScaler uses); if the key is
 /// missing it adds one line at the end of the section (or a new section at the end of the file).
 /// Line endings follow the file (CRLF if it has any CRLF).
 pub fn set_value(data: &[u8], section: &str, key: &str, value: &str) -> Result<Vec<u8>> {
@@ -64,6 +60,7 @@ pub fn set_value(data: &[u8], section: &str, key: &str, value: &str) -> Result<V
     let mut in_section = false;
     let mut sec_last_content: Option<usize> = None; // index of last non-blank line in the target section
     let mut sec_found = false;
+    let mut hit: Option<(usize, usize)> = None; // the value's bytes on the line that counts
     for (i, l) in ls.iter().enumerate() {
         // A UTF-8 byte order mark in front of the first line does not count as part of it.
         let ls_start = if i == 0 && data.starts_with(b"\xEF\xBB\xBF") { l.start + 3 } else { l.start };
@@ -93,13 +90,16 @@ pub fn set_value(data: &[u8], section: &str, key: &str, value: &str) -> Result<V
                 while vs < l.content_end && (data[vs] == b' ' || data[vs] == b'\t') {
                     vs += 1;
                 }
-                let mut out = Vec::with_capacity(data.len() + value.len());
-                out.extend_from_slice(&data[..vs]);
-                out.extend_from_slice(value.as_bytes());
-                out.extend_from_slice(&data[l.content_end..]);
-                return Ok(out);
+                hit = Some((vs, l.content_end));
             }
         }
+    }
+    if let Some((from, to)) = hit {
+        let mut out = Vec::with_capacity(data.len() + value.len());
+        out.extend_from_slice(&data[..from]);
+        out.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(&data[to..]);
+        return Ok(out);
     }
     let new_line = |out: &mut Vec<u8>| {
         out.extend_from_slice(key.as_bytes());
@@ -130,8 +130,8 @@ pub fn set_value(data: &[u8], section: &str, key: &str, value: &str) -> Result<V
     Ok(out)
 }
 
-/// Every `key=value` line as (section, key, value), in file order; the first one counts for a repeated key (the one
-/// `set_value` edits).
+/// Every `key=value` line as (section, key, value), in file order; the last one counts for a repeated key (the one
+/// OptiScaler uses and `set_value` edits).
 pub fn entries(data: &[u8]) -> Vec<(String, String, String)> {
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     let mut out: Vec<(String, String, String)> = Vec::new();
@@ -149,8 +149,10 @@ pub fn entries(data: &[u8]) -> Vec<(String, String, String)> {
         }
         let Some(eq) = t.iter().position(|&c| c == b'=') else { continue };
         let (k, v) = (text(trim(&t[..eq])), text(trim(&t[eq + 1..])));
-        if !k.is_empty() && !out.iter().any(|e| e.0.eq_ignore_ascii_case(sec) && e.1.eq_ignore_ascii_case(&k)) {
-            out.push((sec.clone(), k, v));
+        match out.iter_mut().find(|e| e.0.eq_ignore_ascii_case(sec) && e.1.eq_ignore_ascii_case(&k)) {
+            Some(e) => e.2 = v,
+            None if !k.is_empty() => out.push((sec.clone(), k, v)),
+            None => {}
         }
     }
     out
@@ -201,6 +203,15 @@ mod tests {
         assert_eq!(cr, lf);
         let o = set_value(SRC, "Upscalers", "Extra", "1").unwrap();
         assert!(String::from_utf8_lossy(&o).contains("Dx11Upscaler = fsr22\r\nExtra=1\r\n\r\n[Menu]"));
+    }
+
+    #[test]
+    fn a_repeated_key_or_section_counts_by_its_last_line() {
+        let src = b"[A]\r\nK=1\r\n[ B ] text\r\nK=5\r\n[a]\r\nK=2\r\n";
+        assert_eq!(get_value(src, "A", "K").as_deref(), Some("2"));
+        assert_eq!(get_value(src, "B", "K").as_deref(), Some("5"));
+        let o = set_value(src, "A", "K", "9").unwrap();
+        assert_eq!(&o[..], &b"[A]\r\nK=1\r\n[ B ] text\r\nK=5\r\n[a]\r\nK=9\r\n"[..]);
     }
 
     #[test]

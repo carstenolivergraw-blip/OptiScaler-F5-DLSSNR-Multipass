@@ -60,6 +60,15 @@ fn unsafe_entry(name: &str, reason: &str) -> Error {
     Error::UnsafeEntry { name: name.to_string(), reason: reason.to_string() }
 }
 
+/// Names at the top of an extracted release.
+fn belongs_to_release(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    ["optiscaler", "licenses", "docs", "redist", "optiscaler.dll", "optiscaler.ini", "nvngx.dll_dlssnr.dll", "license", "sha256sums.txt"].contains(&l.as_str())
+        || [".md", ".bat", ".sh", ".ps1"].iter().any(|e| l.ends_with(e))
+        || l.starts_with("!! extract")
+        || crate::mapping::is_setup_exe(name)
+}
+
 impl Package {
     /// Read the zip's directory and check every entry. Any unsafe entry rejects the whole zip.
     pub fn open(zip_path: &Path) -> Result<Package> {
@@ -110,7 +119,8 @@ impl Package {
     }
 
     /// Read an extracted release folder with the same checks as a zip: every name goes through `check_rel`, and a
-    /// junction, symlink or other reparse point anywhere inside is refused (never followed, never walked into).
+    /// junction, symlink or other reparse point among the files to install is refused (never followed, never walked
+    /// into). Only what a release holds is looked at; anything else beside the setup is somebody else's.
     pub fn open_folder(dir: &Path) -> Result<Package> {
         let mut entries = Vec::new();
         let mut total = 0u64;
@@ -123,6 +133,13 @@ impl Package {
             for item in rd {
                 let item = item.map_err(|e| Error::io("read release folder", &cur, e))?;
                 let os_name = item.file_name();
+                if prefix.is_empty() && !belongs_to_release(&os_name.to_string_lossy()) {
+                    continue;
+                }
+                let installable = {
+                    let first = prefix.split('/').next().unwrap_or_default().to_ascii_lowercase();
+                    first != "docs" && first != "redist"
+                };
                 let raw = match os_name.to_str() {
                     Some(n) => format!("{}{}", prefix, n),
                     None => return Err(unsafe_entry(&os_name.to_string_lossy(), "name is not valid text")),
@@ -133,13 +150,18 @@ impl Package {
                 })?;
                 let meta = fs::symlink_metadata(item.path()).map_err(|e| Error::io("read release folder", &item.path(), e))?;
                 if paths::is_reparse(&meta) {
+                    if !installable {
+                        continue;
+                    }
                     return Err(unsafe_entry(&raw, "junction or link"));
                 }
                 if meta.is_dir() {
                     entries.push(PackageEntry { name: name.clone(), size: 0, is_dir: true, index: 0 });
                     stack.push((item.path(), format!("{}/", name), depth + 1));
                 } else if meta.is_file() {
-                    total = total.saturating_add(meta.len());
+                    if installable {
+                        total = total.saturating_add(meta.len());
+                    }
                     if total > MAX_TOTAL {
                         return Err(unsafe_entry(&raw, "unpacked size is unreasonably large"));
                     }

@@ -620,13 +620,32 @@ fn s1_pending_add_with_part_file_and_with_landed_file_is_cleaned() {
 
 #[test]
 fn s1_pending_add_with_foreign_file_at_the_target_is_not_deleted() {
-    let fx = fixture();
-    let (plan, _st, mp) = crash_fixture(&fx, 2);
-    let Entry::Add { path, .. } = &plan.entries[2] else { panic!() };
-    fs::write(fx.game.join(path), b"not what we were writing").unwrap();
-    let rep = remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
-    assert_eq!(fs::read(fx.game.join(path)).unwrap(), b"not what we were writing");
-    assert!(rep.notes.iter().any(|n| n.contains("left alone")));
+    let steps = {
+        let fx = fixture();
+        crash_fixture(&fx, 2).0.entries
+    };
+    let mut seen = (false, false);
+    for (i, e) in steps.iter().enumerate() {
+        let Entry::Add { path, .. } = e else { continue };
+        let is_ini = path == "OptiScaler.ini";
+        if if is_ini { std::mem::replace(&mut seen.0, true) } else { std::mem::replace(&mut seen.1, true) } {
+            continue;
+        }
+        let fx = fixture();
+        let (_plan, _st, mp) = crash_fixture(&fx, i);
+        let full = fx.game.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(&full, b"not what we were writing").unwrap();
+        let rep = remove(&mp, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+        // an ini gets out of the way of the original, like any ini the player changed
+        let kept = if is_ini { fx.game.join("OptiScaler.ini.f5kept") } else { full.clone() };
+        assert_eq!(fs::read(kept).unwrap(), b"not what we were writing", "{}", path);
+        if is_ini {
+            assert_ne!(fs::read(&full).unwrap(), b"not what we were writing");
+        }
+        assert!(rep.notes.iter().any(|n| n.contains(if is_ini { ".f5kept" } else { "left alone" })), "{}: {:?}", path, rep.notes);
+    }
+    assert_eq!(seen, (true, true));
 }
 
 #[test]

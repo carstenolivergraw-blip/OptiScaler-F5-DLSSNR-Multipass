@@ -13,7 +13,7 @@ type Entry =
 type Skipped = { path: string; reason: string };
 type Existing = { path: string; choice: "replace" | "keep"; sha256: string; is_proxy: boolean };
 type Plan = { existing: Existing[]; warnings: string[]; game_dir: string; exe: string; proxy_name: string; release: string; entries: Entry[]; not_installed: Skipped[]; left_out: Skipped[] };
-type Install = { exe_path: string; game_dir: string; manifest_path: string; release: string; proxy_name: string; installed_at: string; status?: string };
+type Install = { exe_path: string; game_dir: string; manifest_path: string; release: string; proxy_name: string; installed_at: string; preset?: string; state?: "complete" | "unfinished" | "unreadable" | "gone" };
 type FileCheck = { path: string; state: "unchanged" | "modified" | "missing" | "blocked" };
 type Preview = { unfinished: boolean; game_running: boolean; foreign: string[]; manifest_path: string; release: string; files: FileCheck[]; backups: { path: string; backup_path: string; present: boolean }[]; needs_decision: string[] };
 type Report = { deleted: string[]; restored: string[]; kept: string[]; already_gone: string[]; dirs_removed: string[]; notes: string[]; failed: string[] };
@@ -53,12 +53,20 @@ function asErr(e: unknown): UiError {
   return { code: "error", message: typeof e === "string" ? e : (e as Error)?.message ?? String(e) };
 }
 
+/** Run a job that reads or changes a game folder. Every control is locked until it ends, so no second one can start. */
+async function working<T>(job: () => Promise<T>): Promise<T> {
+  const locked = Array.from(document.querySelectorAll<HTMLButtonElement | HTMLSelectElement | HTMLInputElement>("button, select, input")).filter((e) => !e.disabled);
+  for (const e of locked) e.disabled = true;
+  try { return await job(); } finally { for (const e of locked) e.disabled = false; }
+}
+
 // Windows virtual-key codes the menu key can be set to, by name.
 const KEY_NAMES: Record<number, string> = { 0x08: "Backspace", 0x09: "Tab", 0x13: "Pause", 0x14: "Caps Lock", 0x20: "Space", 0x21: "Page Up", 0x22: "Page Down", 0x23: "End", 0x24: "Home", 0x2d: "Insert", 0x2e: "Delete", 0x90: "Num Lock", 0x91: "Scroll Lock" };
 function keyName(v: string): string {
   const t = v.trim();
   if (t === "" || t.toLowerCase() === "auto") return "Insert"; // the default menu key
   const num = Number(t);
+  if (num < 0) return ""; // -1: no key
   if (!Number.isFinite(num)) return `key ${t}`;
   if (KEY_NAMES[num]) return KEY_NAMES[num];
   if (num >= 0x70 && num <= 0x87) return `F${num - 0x6f}`;
@@ -109,7 +117,7 @@ function show(nodes: Node[], actions: Node[] = [], page: "setup" | "installed" |
 
 // ---------- status texts ----------
 function bar(title: string, count?: number): HTMLElement {
-  return h("div", { class: "bar" }, title, h("span", { class: "grow" }), ...(count === undefined ? [] : [h("span", { class: "count" }, String(count))]));
+  return h("h2", { class: "bar" }, title, h("span", { class: "grow" }), ...(count === undefined ? [] : [h("span", { class: "count" }, String(count))]));
 }
 function readText(text: string, dim = false): HTMLElement {
   return h("p", { class: dim ? "read dim" : "read" }, text);
@@ -226,6 +234,8 @@ let zipPath = ""; // only set when the player chose a zip instead of the release
 let detected: Detected | null = null;
 let exePath = "";
 let proxy = "dxgi.dll";
+let defaultProxy = "dxgi.dll";
+let proxyPicked = false; // the player chose the file name, so a preset only changes it if it cannot work
 let proxies: string[] = [];
 let presetRules: Presets | null = null;
 let preset = "d3d12";
@@ -246,9 +256,9 @@ function tick(text: string, checked: boolean, onchange: (on: boolean) => void): 
 
 /** The preset list with its explanation and add-on ticks. `set` gets every change. */
 function presetPicker(rules: Presets, id: string, picked: string[], set: (id: string, addons: string[]) => void): Node[] {
-  const sel = h("select", { id: "preset" }, ...rules.presets.map((p) => h("option", { value: p.id }, p.name))) as HTMLSelectElement;
+  const sel = h("select", { id: "preset", "aria-describedby": "preset-about" }, ...rules.presets.map((p) => h("option", { value: p.id }, p.name))) as HTMLSelectElement;
   sel.value = id;
-  const about = h("p", { class: "read dim" });
+  const about = h("p", { class: "read dim", id: "preset-about" });
   const extra = h("div");
   let on = [...picked];
   const draw = () => {
@@ -267,10 +277,15 @@ async function pickFile(name: string, ext: string[]): Promise<string | null> {
 }
 
 async function screenStart(error = "") {
+  try { await drawStart(error); }
+  catch (e) { show([bar("Set up a game"), errorPanel(asErr(e).message)], [btn("Try again", "primary", () => void screenStart())], "setup"); }
+}
+
+async function drawStart(error: string) {
   if (!proxies.length) {
     const info = await invoke<{ names: string[]; default: string }>("proxy_names");
     proxies = info.names;
-    proxy = info.default;
+    proxy = defaultProxy = info.default;
   }
   const rules = await loadPresets();
   if (!detected) detected = await invoke<Detected>("detect_release");
@@ -285,7 +300,7 @@ async function screenStart(error = "") {
     next.disabled = true;
     show([stepStrip(2, 2), bar("Checking"), readText("Opening the release and checking the game folder. This can take a few seconds.")], []);
     try {
-      const plan = await invoke<Plan>("prepare", { zipPath: zipPath || null, exePath, proxy, preset, addons });
+      const plan = await working(() => invoke<Plan>("prepare", { zipPath: zipPath || null, exePath, proxy, preset, addons }));
       screenPlan(plan);
     } catch (e) {
       const err = asErr(e);
@@ -300,7 +315,7 @@ async function screenStart(error = "") {
     if (p === proxy) o.selected = true;
     sel.append(o);
   }
-  sel.onchange = () => (proxy = sel.value);
+  sel.onchange = () => { proxy = sel.value; proxyPicked = true; };
   const done = exePath ? 2 : 1;
   show(
     [
@@ -327,8 +342,8 @@ async function screenStart(error = "") {
       })),
       ...presetPicker(rules, preset, addons, (id, a) => {
         const p = rules.presets.find((x) => x.id === id)!;
-        // a name that cannot work for this kind of game is swapped for one that does
-        if (id !== preset && p.avoid_proxy.includes(proxy)) sel.value = proxy = p.proxy[0];
+        // the usual name for this kind of game; a name the player chose stays unless it cannot work
+        if (id !== preset && (!proxyPicked || p.avoid_proxy.includes(proxy))) sel.value = proxy = p.proxy[0] ?? defaultProxy;
         preset = id;
         addons = a;
       }),
@@ -370,10 +385,11 @@ function screenAlreadyInstalled(manifestPath: string) {
   show(
     [
       bar("Already set up"),
-      readText("This game folder already has an OptiScaler-F5 install, or one that was left unfinished. Remove it first, then set up again."),
+      readText("This game folder already has an OptiScaler-F5 install, or one that was left unfinished. To change its settings, open Installed games. To install another release, remove it first."),
     ],
     [
       btn("Back", "", () => void screenStart()),
+      btn("Installed games", "", () => void screenInstalled()),
       btn("Remove it...", "danger", () => void screenRemove({ exe_path: exePath, game_dir: "", manifest_path: manifestPath, release: "", proxy_name: "", installed_at: "" })),
     ],
     "setup",
@@ -393,11 +409,16 @@ function screenPlan(plan: Plan) {
   const keepProxy = plan.existing.some((e) => e.is_proxy && e.choice === "keep");
   const choose = async (next: Record<string, "replace" | "keep">) => {
     const top = view.scrollTop;
+    const label = (document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent) || "";
     try {
-      const p = await invoke<Plan>("replan", { choices: next });
+      const p = await working(() => invoke<Plan>("replan", { choices: next }));
       screenPlan(p);
       view.scrollTop = top;
-    } catch (e) { screenDone("", [], "", asErr(e).message); }
+      // keyboard users stay on the control they used
+      Array.from(view.querySelectorAll<HTMLElement>("select, button")).find((e) => (e.getAttribute("aria-label") ?? e.textContent) === label)?.focus({ preventScroll: true });
+    } catch (e) {
+      show([stepStrip(2, 2), errorPanel(asErr(e).message)], [btn("Back", "primary", () => screenPlan(plan))], "setup");
+    }
   };
   const current = () => Object.fromEntries(plan.existing.map((e) => [e.path, e.choice])) as Record<string, "replace" | "keep">;
   const nodes: Node[] = [
@@ -433,11 +454,12 @@ function screenPlan(plan: Plan) {
     }
   }
   const wanted = presetRules?.presets.find((p) => p.id === preset);
-  const presetLost = !!wanted && wanted.settings.length + addons.length > 0 && plan.existing.some((e) => e.path === "OptiScaler.ini" && e.choice === "keep");
+  const iniKept = plan.existing.some((e) => e.path === "OptiScaler.ini" && e.choice === "keep");
+  const presetLost = !!wanted && wanted.settings.length + addons.length > 0 && iniKept;
   nodes.push(
     bar("Settings in OptiScaler.ini", inis.length),
     ...(presetLost ? [statusWarn(`Your existing OptiScaler.ini is kept, so the settings for "${wanted.name}" are not applied. Choose Replace for it above to use them.`)] : []),
-    panel(inis.map((i) => ({ tag: "INI", color: "accent", text: `[${i.section}] ${i.key} = ${i.value}` })), presetLost ? "No settings are changed." : "No settings are changed. OptiScaler-F5 starts with its normal defaults."),
+    panel(inis.map((i) => ({ tag: "INI", color: "accent", text: `[${i.section}] ${i.key} = ${i.value}` })), iniKept ? "Your existing settings are used." : "No settings are changed. OptiScaler-F5 starts with its normal defaults."),
   );
   if (plan.left_out.length)
     nodes.push(
@@ -454,10 +476,16 @@ function screenPlan(plan: Plan) {
     go.disabled = true;
     const prog = progressScreen("Installing", 3, plan.entries.length);
     try {
-      const m = await invoke<{ entries: unknown[]; game_dir: string }>("apply_prepared");
+      const m = await working(() => invoke<{ entries: unknown[]; game_dir: string }>("apply_prepared"));
       prog.finish();
-      const sk = inis.find((i) => i.key.toLowerCase() === "shortcutkey");
-      screenDone("Installed", [h("span", {}, `${n(m.entries.length, "step")} done in ${m.game_dir}`)], keyName(sk ? sk.value : "auto"));
+      // the key in the ini that is really there (it may be the player's own)
+      let key = "";
+      try {
+        const info = await invoke<ConfigureInfo>("configure_info", { manifestPath: `${m.game_dir}\\OptiScaler-F5.install.json` });
+        key = keyName(info.values.find((v) => v.key === "ShortcutKey")!.value);
+      } catch { /* the install is fine, only the hint is left out */ }
+      if (keepProxy) key = "";
+      screenDone("Installed", [h("span", {}, `${n(m.entries.length, "step")} done in ${m.game_dir}`)], key);
     } catch (e) {
       prog.finish();
       const err = asErr(e);
@@ -482,11 +510,12 @@ function screenDone(title: string, lines: Node[], key = "", err = "") {
   show(nodes, [
     btn("Open log", "", () => void invoke("open_log")),
     btn("Installed games", "", () => void screenInstalled()),
-    btn("Set up another game", "primary", () => { zipPath = ""; exePath = ""; preset = "d3d12"; addons = []; void screenStart(); }),
+    btn("Set up another game", "primary", () => { zipPath = ""; exePath = ""; preset = "d3d12"; addons = []; proxy = defaultProxy; proxyPicked = false; void screenStart(); }),
   ], "setup");
 }
 
 // ---------- screen 4: installed games ----------
+const STATES = { complete: ["ok", "Complete"], unfinished: ["warn", "Unfinished"], unreadable: ["error", "Unreadable"], gone: ["dim", "Folder is gone"] };
 async function screenInstalled() {
   let list: Install[] = [];
   let error = "";
@@ -494,16 +523,18 @@ async function screenInstalled() {
   const rows = list.map((i) =>
     h("tr", {},
       h("td", { class: "path" }, i.exe_path),
-      h("td", {}, i.status === "applying"
-        ? h("span", { class: "tag t-warn" }, "Unfinished")
-        : h("span", { class: "tag t-ok" }, "Complete")),
+      h("td", {}, h("span", { class: `tag t-${STATES[i.state ?? "complete"][0]}` }, STATES[i.state ?? "complete"][1])),
       h("td", { class: "path" }, `${i.release} as ${i.proxy_name}`),
       h("td", {}, h("div", { class: "acts" },
-        ...(i.status === "applying" ? [] : [
+        ...(i.state !== "complete" ? [] : [
           btn("Configure...", "small", () => void screenConfigure(i)),
           btn("Reset to preset...", "small", () => void screenPreset(i)),
         ]),
-        btn("Remove...", "danger small", () => void screenRemove(i)))),
+        i.state === "gone"
+          ? btn("Forget this game", "small", async () => {
+              try { await invoke("forget_install", { manifestPath: i.manifest_path }); await screenInstalled(); } catch (e) { settingsError("Forget this game", i, e); }
+            })
+          : btn("Remove...", "danger small", () => void screenRemove(i)))),
     ),
   );
   show(
@@ -513,7 +544,9 @@ async function screenInstalled() {
       list.length
         ? h("div", { class: "panel" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "State"), h("th", {}, "Release"), h("th", {}))), h("tbody", {}, ...rows)))
         : readText("No game has been set up with this app yet."),
-      ...(list.some((i) => i.status === "applying") ? [readText("An unfinished setup was interrupted. Remove puts that game folder back as it was.", true)] : []),
+      ...(list.some((i) => i.state === "unfinished") ? [readText("Unfinished: a setup, change or removal was interrupted. Remove puts that game folder back as it was.", true)] : []),
+      ...(list.some((i) => i.state === "unreadable") ? [readText("Unreadable: the install record in the game folder is damaged or cannot be opened. Remove shows the reason.", true)] : []),
+      ...(list.some((i) => i.state === "gone") ? [readText("Folder is gone: the game was deleted or moved, or its drive is not connected. Forget only takes it off this list.", true)] : []),
     ],
     [],
     "installed",
@@ -525,10 +558,11 @@ function settingsError(title: string, i: Install, e: unknown) {
   show([bar(title), h("p", { class: "path" }, i.exe_path), errorPanel(asErr(e).message)], [btn("Back", "", () => void screenInstalled())], "installed");
 }
 
-async function screenPreset(i: Install, start = { id: "d3d12", addons: [] as string[], keep: null as string[] | null }) {
+async function screenPreset(i: Install, start = { id: i.preset ?? "", addons: [] as string[], keep: null as string[] | null }) {
   let rules: Presets;
   try { rules = await loadPresets(); } catch (e) { settingsError("Reset to preset", i, e); return; }
   let { id, addons: picked } = start;
+  if (!rules.presets.some((p) => p.id === id)) id = rules.presets[0].id;
   let keep = start.keep ?? rules.keep.map((k) => k.id);
   show(
     [
@@ -557,18 +591,20 @@ async function screenConfigure(i: Install, edited?: { values: IniSetting[]; prox
   const values = start.values.map((v) => ({ ...v }));
   let name = start.proxy;
   const field = (label: string, help: string, options: [string, string][], value: string, set: (v: string) => void): HTMLElement => {
-    const sel = h("select", { "aria-label": label }, ...options.map(([v, t]) => h("option", { value: v }, t))) as HTMLSelectElement;
+    const about = `about-${nodes.length}`;
+    const sel = h("select", { "aria-label": label, ...(help ? { "aria-describedby": about } : {}) }, ...options.map(([v, t]) => h("option", { value: v }, t))) as HTMLSelectElement;
     sel.value = value;
     sel.onchange = () => set(sel.value);
-    return h("div", { class: "setting" }, h("div", { class: "what" }, h("div", {}, label), ...(help ? [h("div", { class: "help" }, help)] : [])), sel);
+    return h("div", { class: "setting" }, h("div", { class: "what" }, h("div", {}, label), ...(help ? [h("div", { class: "help", id: about }, help)] : [])), sel);
   };
-  const nodes: Node[] = [
+  const nodes: Node[] = [];
+  nodes.push(
     bar("Configure"),
     h("p", { class: "path" }, i.exe_path),
     readText("Settings worth choosing before the game starts. Everything else is in the menu inside the game."),
     bar("Loading"),
     field("File name in the game folder", "The game loads OptiScaler-F5 under this name.", proxies.map((p) => [p, p]), name, (v) => (name = v)),
-  ];
+  );
   for (const g of info.rules.groups) {
     nodes.push(bar(g.name));
     for (const s of g.settings) {
@@ -579,7 +615,7 @@ async function screenConfigure(i: Install, edited?: { values: IniSetting[]; prox
       // (the menu in the game writes 0x7b where the list has 0x7B, so case does not count)
       const known = s.choices.map(([c, t]): [string, string] => [c.toLowerCase() === now.toLowerCase() ? now : c, t]);
       const own = s.key === "ShortcutKey" ? keyName(now) : now;
-      const options = known.some((c) => c[0] === now) ? known : [[now, now === "" ? "Not set" : `${own} (your own value)`] as [string, string], ...known];
+      const options = known.some((c) => c[0] === now) ? known : [[now, now === "" ? "Not set" : `${own || "No key"} (your own value)`] as [string, string], ...known];
       nodes.push(field(s.name, s.help, options, v.value, (x) => (v.value = x)));
     }
   }
@@ -615,7 +651,7 @@ async function screenSettingsPreview(i: Install, title: string, action: string, 
   const go = btn(action, "primary", async () => {
     go.disabled = true;
     try {
-      const r = await invoke<SettingsPreview>("settings_commit", { manifestPath: i.manifest_path, request, token: p.token });
+      const r = await working(() => invoke<SettingsPreview>("settings_commit", { manifestPath: i.manifest_path, request, token: p.token }));
       const notes = r.warnings.filter((w) => !p.warnings.includes(w));
       show(
         [h("div", { class: "big", role: "status" }, "Saved"), h("p", { class: "path" }, i.exe_path), ...notes.map(statusWarn), readText("The new settings are used the next time the game starts.")],
@@ -638,7 +674,7 @@ async function screenRemove(i: Install) {
   const changed = prev.files.filter((f) => f.state === "modified" && f.path !== "OptiScaler.ini");
   const nodes: Node[] = [bar("Remove OptiScaler-F5"), h("p", { class: "path" }, i.exe_path)];
   if (prev.game_running) nodes.push(errorPanel("The game is running. Close it first; Remove will not work while it runs.", "Game running"));
-  if (prev.unfinished) nodes.push(statusWarn("This setup was never finished. Remove puts the folder back as it was."));
+  if (prev.unfinished) nodes.push(statusWarn("The last setup, change or removal of this game did not finish. Remove puts the folder back as it was."));
   nodes.push(callout("Deletes", "orange", `${n(unchanged, "file")} OptiScaler-F5 added.`));
   if (putBack) nodes.push(callout("Puts back", "ok", `${n(putBack, "renamed file")} return${putBack === 1 ? "s" : ""} under the old name${putBack === 1 ? "" : "s"}.`));
   const iniChanged = prev.files.some((f) => f.path === "OptiScaler.ini" && f.state === "modified");
@@ -665,7 +701,7 @@ async function screenRemove(i: Install) {
     const total = prev.files.length + prev.backups.length;
     const prog = progressScreen("Removing", null, total);
     try {
-      const r = await invoke<Report>("remove_install", { manifestPath: i.manifest_path, decisions });
+      const r = await working(() => invoke<Report>("remove_install", { manifestPath: i.manifest_path, decisions }));
       prog.finish();
       screenRemoved(r);
     } catch (e) {

@@ -20,15 +20,18 @@ setup asks you to confirm that.
 Step 1 of the setup shows which release it found ("Release: v0.1.42, the folder this setup is in"). "Use a different
 release zip..." lets you install another zip instead. The setup itself is never copied into a game.
 
-"Kind of game" in step 2 picks a preset (DirectX 12, DirectX 11 with or without its own upscaler, dxvk, Vulkan): the
-settings that game needs, the same ones the `docs/SETUP-*.md` guides give.
+"Kind of game" in step 2 picks a preset (DirectX 12, DirectX 11 and Vulkan, each with or without an upscaler in the
+game, and dxvk): the settings that game needs, the same ones the guides give. Neural Rendering needs NVIDIA's
+`nvngx_dlssnr.dll`, which is not in the release (see `INSTALL-DLSSNR.md`); the setup says so when it is not there.
 
 Installed games has two more buttons per game, both with a change list first and only while the game is closed:
 
 - **Configure...**: settings worth choosing before the game starts (frame generation, plugins, HDR, menu key, log) and
   the file name OptiScaler-F5 runs under.
 - **Reset to preset...**: the release's own OptiScaler.ini plus a preset. Your menu key, LUTs and weights, language and
-  theme are kept unless you untick them. The old ini goes to the backup folder.
+  theme are kept unless you untick them. An ini you changed goes to the backup folder first.
+
+A game whose folder was deleted or moved shows "Folder is gone"; Forget this game takes it off the list.
 
 Not here yet: scanning the game to choose these for you, and updating older installs.
 
@@ -63,7 +66,7 @@ after. Use a fixture folder, never a real game.
     folder without them = "extract the zip first"; the pure decision is unit-tested) and reads the version from
     OptiScaler.dll.
   - `package` opens the zip, or the extracted release folder (`open_folder`: same name checks, a junction or link
-    anywhere inside is refused and never followed), rejects unsafe entries (`..`, absolute, drive letter, UNC, links, duplicates) before
+    among the files to install is refused and never followed; other things in the folder are not looked at), rejects unsafe entries (`..`, absolute, drive letter, UNC, links, duplicates) before
     anything is extracted, stages the needed files with their SHA-256.
   - `mapping` is the one table that says which release file goes where (documented at the top of the file); the setup exe itself is always skipped.
   - `plan` builds the ordered change list: `Backup` (an existing file is moved, never copied, to `OptiScaler-F5 Backup/<date_time>/<same path>` at the game root, with a README.txt; older installs used `<name>.f5bak_<CRC32>` beside the file and Remove still reads that), `Add`,
@@ -81,7 +84,9 @@ after. Use a fixture folder, never a real game.
   - `rules` reads `rules/presets.json` and `rules/configure.json` (built into the exe). Tests check every key against
     the shipped OptiScaler.ini and every preset against its guide in `docs/`.
   - `settings` is Reset to preset and Configure: `preview` lists the differences, `commit` writes them if nothing
-    changed since. Giving the dll another name records the new copy before the old one goes.
+    changed since. Giving the dll another name records the new copy before the old one goes. The manifest says
+    "changing" meanwhile (and "removing" once Remove has begun); after a crash there only Remove works. The tests stop
+    a change at every step and remove it.
   - `ini` edits OptiScaler.ini as bytes (CRLF kept, only the value text changes).
   - `registry` is `%LOCALAPPDATA%/OptiScaler-F5/installs.json`, `log` writes `%LOCALAPPDATA%/OptiScaler-F5/logs/<date>_<time>.log`
     (one file per app session, UTC times). Set `F5SETUP_DATA_DIR` to use another folder (tests and tools do).

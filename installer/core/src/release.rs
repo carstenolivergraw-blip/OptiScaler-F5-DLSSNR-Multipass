@@ -78,6 +78,18 @@ fn folder_name(dir: &Path) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// The release was unzipped into the game's own folder: the setup cannot tell its files from the game's there.
+pub fn refuse_game_folder(release_dir: &Path, exe: &Path) -> crate::Result<()> {
+    let canon = |p: &Path| std::fs::canonicalize(p).ok().map(|p| norm(&p));
+    let game = exe.parent().and_then(canon);
+    if game.is_some() && game == canon(release_dir) {
+        return Err(crate::Error::Plan(
+            "The release was extracted into the game's folder. Extract it to a folder of its own (not the game's) and start the setup from there.".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn release_dir(d: &Detected) -> PathBuf {
     PathBuf::from(&d.dir)
 }
