@@ -29,6 +29,8 @@ pub enum Error {
     AlreadyInstalled { manifest_path: String },
     #[error("{0}")]
     Refused(String),
+    #[error("Cancelled.")]
+    Cancelled,
     #[error("The game looks like it is running ({exe}). Close the game first, then try again.")]
     GameRunning { exe: String },
 }
@@ -44,6 +46,7 @@ impl Error {
             Error::AccessDenied { .. } => "access_denied",
             Error::UnsafeEntry { .. } => "unsafe_zip",
             Error::GameRunning { .. } => "game_running",
+            Error::Cancelled => "cancelled",
             Error::Refused(_) => "refused",
             _ => "error",
         }

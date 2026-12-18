@@ -5,7 +5,7 @@ use f5setup_core::mapping::{self, Mapped};
 use f5setup_core::registry::{self, InstallRecord};
 use f5setup_core::*;
 use serde::Serialize;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +38,9 @@ struct State {
     /// One log file per app session; "Open log" opens this one.
     log: Logger,
     busy: AtomicBool,
+    /// What GitHub offered last per channel. The window only names a channel, never an address.
+    offers: Mutex<Vec<fetch::Offer>>,
+    stop_download: AtomicBool,
 }
 
 /// One job at a time: held while a command reads or changes a game folder.
@@ -118,6 +121,59 @@ fn detect_release(state: tauri::State<'_, State>) -> release::Detected {
     let d = release::detect();
     state.log.line("RELEASE_FOLDER", &d.dir, &format!("{:?} {}", d.kind, d.version));
     d
+}
+
+/// Ask GitHub for the newest zip of a channel (the player chose it as the source). Downloads nothing yet.
+#[tauri::command]
+async fn look_up_release(state: tauri::State<'_, State>, channel: fetch::Channel) -> Res<fetch::Offer> {
+    let _busy = Busy::take(&state)?;
+    let app = dirs()?;
+    let res = tauri::async_runtime::spawn_blocking(move || fetch::look_up(&app, channel)).await.map_err(join_err)?;
+    match &res {
+        Ok(o) => {
+            state.log.line("LOOK_UP", &o.url, &format!("size={} sha256={}", o.size, o.sha256));
+            let mut offers = state.offers.lock().unwrap();
+            offers.retain(|x| x.channel != channel);
+            offers.push(o.clone());
+        }
+        Err(e) => state.log.line("LOOK_UP_FAILED", &format!("{:?}", channel), &e.to_string()),
+    }
+    Ok(res?)
+}
+
+#[derive(Serialize, Clone)]
+struct Bytes {
+    done: u64,
+    total: u64,
+}
+
+/// Download the zip `look_up_release` found. Returns the path of the checked file.
+#[tauri::command]
+async fn download_release(handle: tauri::AppHandle, state: tauri::State<'_, State>, channel: fetch::Channel) -> Res<String> {
+    let _busy = Busy::take(&state)?;
+    let offer = state.offers.lock().unwrap().iter().find(|o| o.channel == channel).cloned().ok_or_else(|| ui_error("error", "Look for the release first."))?;
+    let app = dirs()?;
+    state.stop_download.store(false, Ordering::SeqCst);
+    state.log.line("DOWNLOAD", &offer.url, "");
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state: tauri::State<'_, State> = handle.state();
+        fetch::download(&app, &offer, &mut |done| {
+            let _ = handle.emit("download", Bytes { done, total: offer.size });
+            !state.stop_download.load(Ordering::SeqCst)
+        })
+    })
+    .await
+    .map_err(join_err)?;
+    match &res {
+        Ok(p) => state.log.line("DOWNLOADED", &p.display().to_string(), "size and SHA-256 match"),
+        Err(e) => state.log.line("DOWNLOAD_FAILED", &format!("{:?}", channel), &e.to_string()),
+    }
+    Ok(res?.display().to_string())
+}
+
+#[tauri::command]
+fn cancel_download(state: tauri::State<'_, State>) {
+    state.stop_download.store(true, Ordering::SeqCst);
 }
 
 /// Open the release (the folder the setup is in, or a zip the player chose), unpack what is needed, build the
@@ -339,10 +395,10 @@ fn main() {
     log.line("APP_START", env!("CARGO_PKG_VERSION"), "");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(State { pending: Mutex::new(None), log, busy: AtomicBool::new(false) })
+        .manage(State { pending: Mutex::new(None), log, busy: AtomicBool::new(false), offers: Mutex::new(Vec::new()), stop_download: AtomicBool::new(false) })
         .invoke_handler(tauri::generate_handler![
             proxy_names, detect_release, prepare, replan, apply_prepared, cancel_prepared, list_installs, forget_install, remove_check, remove_install, open_log,
-            preset_rules, configure_info, settings_preview, settings_commit
+            preset_rules, configure_info, settings_preview, settings_commit, look_up_release, download_release, cancel_download
         ])
         .run(tauri::generate_context!())
         .expect("OptiScaler-F5 Setup could not start");

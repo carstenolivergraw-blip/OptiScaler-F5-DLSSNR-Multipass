@@ -7,6 +7,7 @@
 
 pub mod apply;
 pub mod error;
+pub mod fetch;
 pub mod hashing;
 pub mod ini;
 pub mod log;

@@ -32,6 +32,10 @@ impl AppDirs {
     pub fn staging(&self) -> PathBuf {
         self.root.join("staging")
     }
+    /// Release zips the player downloaded here: one per channel.
+    pub fn downloads(&self) -> PathBuf {
+        self.root.join("downloads")
+    }
     /// Delete leftovers of earlier runs (unpacked releases of changes that were never applied).
     pub fn clear_staging(&self) {
         let _ = std::fs::remove_dir_all(self.staging());

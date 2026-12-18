@@ -27,6 +27,8 @@ type ConfigSetting = { section: string; key: string; name: string; help: string;
 type ConfigureInfo = { rules: { groups: { name: string; settings: ConfigSetting[] }[] }; proxy: string; values: IniSetting[] };
 type SettingsRequest = { kind: "preset"; preset: string; addons: string[]; keep: string[] } | { kind: "configure"; values: IniSetting[]; proxy: string };
 type SettingsPreview = { changes: { section: string; key: string; from: string | null; to: string | null }[]; proxy_from: string; proxy_to: string; proxy_replaces: boolean; proxy_restores: boolean; backs_up_ini: boolean; warnings: string[]; game_running: boolean; token: string };
+type Channel = "latest" | "nightly";
+type Offer = { channel: Channel; name: string; date: string; size: number; sha256: string; url: string; file: string | null };
 type Progress = { done: number; total: number; tag: string; path: string };
 
 const view = document.getElementById("view")!;
@@ -204,6 +206,8 @@ function groupLines(paths: string[], tag: string, color: string): Line[] {
 }
 
 // ---------- progress (events from the core) ----------
+let onDownload: ((done: number) => void) | null = null;
+void listen<{ done: number }>("download", (ev) => onDownload?.(ev.payload.done));
 let onProgress: ((p: Progress) => void) | null = null;
 void listen<Progress>("progress", (ev) => onProgress?.(ev.payload));
 
@@ -230,7 +234,10 @@ function progressScreen(title: string, step: number | null, total: number): { fi
 }
 
 // ---------- screen 1: pick the release zip and the game ----------
-let zipPath = ""; // only set when the player chose a zip instead of the release this setup is in
+type Source = "folder" | Channel | "zip";
+let source: Source | "" = ""; // "" until the setup has looked beside itself, or if there is no release there
+let zipPath = ""; // the zip on this PC the player chose
+const offers: Partial<Record<Channel, Offer>> = {}; // what GitHub has, asked only when the player picks a download
 let detected: Detected | null = null;
 let exePath = "";
 let proxy = "dxgi.dll";
@@ -276,6 +283,57 @@ async function pickFile(name: string, ext: string[]): Promise<string | null> {
   return typeof r === "string" ? r : null;
 }
 
+/** The release zip for `prepare`: null = the folder the setup is in, "" = nothing to install yet. */
+function releaseZip(): string | null {
+  if (source === "folder") return null;
+  if (source === "zip") return zipPath;
+  return source ? offers[source]?.file ?? "" : "";
+}
+
+function mb(bytes: number): string {
+  return `${(bytes / 1048576).toFixed(0)} MB`;
+}
+
+/** Switch to another source. A download source asks GitHub what it has; nothing is downloaded yet. */
+async function chooseSource(s: Source) {
+  if (s === "zip") {
+    const p = await pickFile("Release zip", ["zip"]);
+    if (!p) return screenStart();
+    zipPath = p;
+  } else if (s !== "folder" && !offers[s]) {
+    show([stepStrip(0, 0), bar("Looking"), readText("Asking GitHub for the newest release.")], [], "setup");
+    try { offers[s] = await working(() => invoke<Offer>("look_up_release", { channel: s })); }
+    catch (e) { return screenStart(asErr(e).message); }
+  }
+  source = s;
+  await screenStart();
+}
+
+async function downloadRelease(o: Offer) {
+  const fill = h("div", { class: "fill" });
+  const num = h("span", { class: "num", "aria-hidden": "true" }, `0 / ${mb(o.size)}`);
+  const track = h("div", { class: "track", role: "progressbar", "aria-label": "Download", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, h("div", { class: "plates" }, fill));
+  onDownload = (done) => {
+    const pct = Math.min(100, (done / o.size) * 100);
+    fill.style.width = `${pct}%`;
+    num.textContent = `${mb(done)} / ${mb(o.size)}`;
+    track.setAttribute("aria-valuenow", pct.toFixed(0));
+  };
+  const stop = btn("Cancel", "", () => { stop.disabled = true; void invoke("cancel_download"); });
+  let error = "";
+  try {
+    o.file = await working(() => {
+      show([stepStrip(0, 0), bar("Downloading"), h("p", { class: "path" }, o.name), h("div", { class: "reactor" }, track, num), readText("Nothing in a game folder changes.", true)], [stop], "setup");
+      return invoke<string>("download_release", { channel: o.channel });
+    });
+  } catch (e) {
+    const err = asErr(e);
+    if (err.code !== "cancelled") { error = err.message; delete offers[o.channel]; source = detected?.kind === "release" ? "folder" : ""; }
+  }
+  onDownload = null;
+  await screenStart(error);
+}
+
 async function screenStart(error = "") {
   try { await drawStart(error); }
   catch (e) { show([bar("Set up a game"), errorPanel(asErr(e).message)], [btn("Try again", "primary", () => void screenStart())], "setup"); }
@@ -289,18 +347,26 @@ async function drawStart(error: string) {
   }
   const rules = await loadPresets();
   if (!detected) detected = await invoke<Detected>("detect_release");
-  const fromFolder = detected.kind === "release" && !zipPath;
-  if (!fromFolder && !zipPath) return screenNoRelease(detected, error);
-  const pickZip = async () => {
-    const p = await pickFile("Release zip", ["zip"]);
-    if (p) { zipPath = p; await screenStart(); }
-  };
+  const here = detected.kind === "release";
+  if (!source && here) source = "folder";
+  if (!source) return screenNoRelease(detected, error);
+  const src = source;
+  const offer = src === "latest" || src === "nightly" ? offers[src]! : null;
+  const sources: [Source, string][] = [
+    ...(here ? [["folder", "The release this setup came in"] as [Source, string]] : []),
+    ["latest", "Latest release (download)"],
+    ["nightly", "Nightly build (download)"],
+    ["zip", "A release zip on this PC..."],
+  ];
+  const from = h("select", { id: "source" }, ...sources.map(([v, t]) => h("option", { value: v }, t))) as HTMLSelectElement;
+  from.value = src;
+  from.onchange = () => void chooseSource(from.value as Source);
   const exeBox = h("div", { class: exePath ? "path" : "path empty" }, exePath || "No game chosen");
   const next = btn("Show what will change", "primary", async () => {
     next.disabled = true;
     show([stepStrip(2, 2), bar("Checking"), readText("Opening the release and checking the game folder. This can take a few seconds.")], []);
     try {
-      const plan = await working(() => invoke<Plan>("prepare", { zipPath: zipPath || null, exePath, proxy, preset, addons }));
+      const plan = await working(() => invoke<Plan>("prepare", { zipPath: releaseZip(), exePath, proxy, preset, addons }));
       screenPlan(plan);
     } catch (e) {
       const err = asErr(e);
@@ -308,7 +374,7 @@ async function drawStart(error: string) {
       else await screenStart(err.message);
     }
   }) as HTMLButtonElement;
-  next.disabled = !exePath;
+  next.disabled = !exePath || releaseZip() === "";
   const sel = h("select", { id: "proxy", "aria-label": "File name in the game folder" }) as HTMLSelectElement;
   for (const p of proxies) {
     const o = h("option", { value: p }, p) as HTMLOptionElement;
@@ -316,24 +382,30 @@ async function drawStart(error: string) {
     sel.append(o);
   }
   sel.onchange = () => { proxy = sel.value; proxyPicked = true; };
-  const done = exePath ? 2 : 1;
+  const ready = releaseZip() !== "";
+  const done = !ready ? 0 : exePath ? 2 : 1;
   show(
     [
       stepStrip(done, done < 2 ? done : null),
       ...(error ? [errorPanel(error)] : []),
       bar("01 Release"),
-      ...(fromFolder
+      h("label", { class: "field-label", for: "source" }, "Where the release comes from"),
+      h("div", { class: "row" }, from),
+      ...(src === "folder"
         ? [
-            readText("This setup installs the release it came in, so nothing to choose here."),
             h("div", { class: "row" }, h("div", { class: "path" }, `Release: ${detected.version || "this folder"} (the folder this setup is in)`)),
             h("p", { class: "path dim" }, detected.dir),
-            h("div", { class: "row" }, btn("Use a different release zip...", "small", pickZip)),
           ]
-        : [
-            readText("A release zip you chose instead of the folder this setup is in."),
-            h("div", { class: "row" }, h("div", { class: "path" }, zipPath), btn("Choose file...", "", pickZip)),
-            ...(detected.kind === "release" ? [h("div", { class: "row" }, btn("Use the release this setup is in", "small", () => { zipPath = ""; void screenStart(); }))] : []),
-          ]),
+        : src === "zip"
+          ? [h("div", { class: "row" }, h("div", { class: "path" }, zipPath), btn("Choose file...", "", () => void chooseSource("zip")))]
+          : [
+              h("div", { class: "row" },
+                h("div", { class: "path" }, `${offer!.name}   ${offer!.date}   ${mb(offer!.size)}`),
+                ...(offer!.file ? [] : [btn("Download", "primary", () => void downloadRelease(offer!))]),
+                btn("Check again", "", () => { delete offers[offer!.channel]; void chooseSource(offer!.channel); })),
+              offer!.file ? statusOk("Downloaded and checked") : readText(`From ${offer!.url}`, true),
+              ...(src === "nightly" ? [readText("Built every night from the newest changes. It has had less testing than a release.", true)] : []),
+            ]),
       bar("02 Game"),
       readText("The game's .exe file. OptiScaler-F5 goes into the folder this exe is in."),
       h("div", { class: "row" }, exeBox, btn("Choose game...", "", async () => {
@@ -366,16 +438,15 @@ function screenNoRelease(d: Detected, error = "") {
       bar(first ? "Extract the zip first" : "No release files next to the setup"),
       readText(first
         ? "Extract the whole zip first, then run OptiScaler-F5 Setup from the extracted folder."
-        : "OptiScaler-F5 Setup installs the release it came in. Put it back in the extracted release folder (the one with OptiScaler.dll and OptiScaler.ini), or choose a release zip."),
+        : "OptiScaler-F5 Setup installs the release it came in. Put it back in the extracted release folder (the one with OptiScaler.dll and OptiScaler.ini), or get a release another way:"),
       ...(first ? [readText("It looks like it was started from inside the zip in Windows Explorer. Explorer copies only the setup to a temporary folder, without the release files.", true)] : []),
       h("p", { class: "path" }, "Ran from: " + d.dir),
     ],
     [
       btn("Check again", "", () => { detected = null; void screenStart(); }),
-      btn("Choose a release zip...", "primary", async () => {
-        const p = await pickFile("Release zip", ["zip"]);
-        if (p) { zipPath = p; await screenStart(); }
-      }),
+      btn("Choose a release zip...", "", () => void chooseSource("zip")),
+      btn("Get the nightly build", "", () => void chooseSource("nightly")),
+      btn("Get the latest release", "primary", () => void chooseSource("latest")),
     ],
     "setup",
   );
@@ -510,7 +581,7 @@ function screenDone(title: string, lines: Node[], key = "", err = "") {
   show(nodes, [
     btn("Open log", "", () => void invoke("open_log")),
     btn("Installed games", "", () => void screenInstalled()),
-    btn("Set up another game", "primary", () => { zipPath = ""; exePath = ""; preset = "d3d12"; addons = []; proxy = defaultProxy; proxyPicked = false; void screenStart(); }),
+    btn("Set up another game", "primary", () => { exePath = ""; preset = "d3d12"; addons = []; proxy = defaultProxy; proxyPicked = false; void screenStart(); }),
   ], "setup");
 }
 

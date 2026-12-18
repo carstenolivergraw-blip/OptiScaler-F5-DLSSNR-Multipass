@@ -17,8 +17,10 @@ choose per file: Replace (the original goes to the backup folder) or Keep (ours 
 touches it). Your OptiScaler.ini is kept by default; keeping the proxy dll means OptiScaler-F5 will not load, and the
 setup asks you to confirm that.
 
-Step 1 of the setup shows which release it found ("Release: v0.1.42, the folder this setup is in"). "Use a different
-release zip..." lets you install another zip instead. The setup itself is never copied into a game.
+Step 1 of the setup shows which release it found ("Release: v0.1.42, the folder this setup is in"). "Where the release
+comes from" can be changed to the latest release or the nightly build, which the setup downloads from our GitHub page,
+or to a release zip you already have. The setup goes online only when you pick one of the two downloads, and checks the
+size and SHA-256 GitHub lists before it uses the file. The setup itself is never copied into a game.
 
 "Kind of game" in step 2 picks a preset (DirectX 12, DirectX 11 and Vulkan, each with or without an upscaler in the
 game, and dxvk): the settings that game needs, the same ones the guides give. Neural Rendering needs NVIDIA's
@@ -68,6 +70,9 @@ after. Use a fixture folder, never a real game.
   - `package` opens the zip, or the extracted release folder (`open_folder`: same name checks, a junction or link
     among the files to install is refused and never followed; other things in the folder are not looked at), rejects unsafe entries (`..`, absolute, drive letter, UNC, links, duplicates) before
     anything is extracted, stages the needed files with their SHA-256.
+  - `fetch` asks GitHub for the latest release or the nightly and downloads the release zip with Windows' curl.exe: https
+    and GitHub's hosts only (every redirect is checked), size and SHA-256 compared before the file gets its name. One zip
+    per channel stays in `%LOCALAPPDATA%/OptiScaler-F5/downloads`.
   - `mapping` is the one table that says which release file goes where (documented at the top of the file); the setup exe itself is always skipped.
   - `plan` builds the ordered change list: `Backup` (an existing file is moved, never copied, to `OptiScaler-F5 Backup/<date_time>/<same path>` at the game root, with a README.txt; older installs used `<name>.f5bak_<CRC32>` beside the file and Remove still reads that), `Add`,
     `IniSet`; each entry carries the hash it expects.
