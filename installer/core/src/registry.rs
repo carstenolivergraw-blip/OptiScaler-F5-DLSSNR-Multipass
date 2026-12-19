@@ -53,9 +53,19 @@ pub fn list(dirs: &AppDirs) -> Result<Vec<InstallRecord>> {
     Ok(load(dirs)?.installs)
 }
 
+/// The same record file, however its path is written (short 8.3 names, "..", letter case)?
+pub(crate) fn same_place(a: &str, b: &str) -> bool {
+    let full = |p: &str| {
+        let p = std::path::Path::new(p);
+        let dir = p.parent().and_then(|d| std::fs::canonicalize(d).ok());
+        dir.and_then(|d| p.file_name().map(|n| d.join(n))).map(|p| p.to_string_lossy().to_lowercase())
+    };
+    a.eq_ignore_ascii_case(b) || matches!((full(a), full(b)), (Some(x), Some(y)) if x == y)
+}
+
 pub fn add(dirs: &AppDirs, rec: InstallRecord) -> Result<()> {
     let mut f = load(dirs)?;
-    f.installs.retain(|r| !r.manifest_path.eq_ignore_ascii_case(&rec.manifest_path));
+    f.installs.retain(|r| !same_place(&r.manifest_path, &rec.manifest_path));
     f.installs.push(rec);
     save(dirs, &f)
 }
@@ -77,7 +87,7 @@ pub fn state(r: &InstallRecord) -> &'static str {
 /// Take a game off the list whose folder or record is gone. Nothing on disk but the list changes.
 pub fn forget(dirs: &AppDirs, manifest_path: &str) -> Result<()> {
     let f = load(dirs)?;
-    if f.installs.iter().any(|r| r.manifest_path.eq_ignore_ascii_case(manifest_path) && state(r) != "gone") {
+    if f.installs.iter().any(|r| same_place(&r.manifest_path, manifest_path) && state(r) != "gone") {
         return Err(Error::Plan("OptiScaler-F5 is still in that folder. Use Remove.".into()));
     }
     remove(dirs, manifest_path)
@@ -85,7 +95,7 @@ pub fn forget(dirs: &AppDirs, manifest_path: &str) -> Result<()> {
 
 pub fn set_preset(dirs: &AppDirs, manifest_path: &str, preset: &str) -> Result<()> {
     let mut f = load(dirs)?;
-    for r in f.installs.iter_mut().filter(|r| r.manifest_path.eq_ignore_ascii_case(manifest_path)) {
+    for r in f.installs.iter_mut().filter(|r| same_place(&r.manifest_path, manifest_path)) {
         r.preset = preset.to_string();
     }
     save(dirs, &f)
@@ -93,6 +103,6 @@ pub fn set_preset(dirs: &AppDirs, manifest_path: &str, preset: &str) -> Result<(
 
 pub fn remove(dirs: &AppDirs, manifest_path: &str) -> Result<()> {
     let mut f = load(dirs)?;
-    f.installs.retain(|r| !r.manifest_path.eq_ignore_ascii_case(manifest_path));
+    f.installs.retain(|r| !same_place(&r.manifest_path, manifest_path));
     save(dirs, &f)
 }

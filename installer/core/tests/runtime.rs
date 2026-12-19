@@ -225,3 +225,12 @@ fn a_copy_in_the_backup_folder_is_not_found_and_only_one_setup_runs() {
     drop(one);
     assert!(app.lock().is_some());
 }
+
+#[test]
+fn a_game_leaves_the_list_however_its_path_is_written() {
+    let fx = game(None, None);
+    assert_eq!(registry::list(&fx.app).unwrap().len(), 1);
+    let other = fx.game.join("..").join("GAME").join(MANIFEST_NAME);
+    remove(&other, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert!(registry::list(&fx.app).unwrap().is_empty());
+}

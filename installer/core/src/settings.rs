@@ -407,7 +407,7 @@ pub fn commit(manifest_path: &Path, app: &AppDirs, beside: Option<&Path>, req: &
         let note = rename_proxy(&mut w, manifest_path, log)?;
         w.preview.warnings.extend(note);
         let path = manifest_path.display().to_string();
-        let rec = registry::list(app).ok().and_then(|l| l.into_iter().find(|r| r.manifest_path.eq_ignore_ascii_case(&path)));
+        let rec = registry::list(app).ok().and_then(|l| l.into_iter().find(|r| registry::same_place(&r.manifest_path, &path)));
         if let Some(mut r) = rec {
             r.proxy_name = w.m.proxy_name.clone();
             if let Err(e) = registry::add(app, r) {
