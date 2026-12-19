@@ -34,7 +34,7 @@ on:
         default: false
         type: boolean
       attach_to_draft:
-        description: 'Finish the zip for players (F5Low defaults, short name) and attach it to this draft release (its tag). Empty: artifact only'
+        description: 'Finish the zip for players (F5Low defaults, short name) and attach it and the setup to this draft release (its tag). Empty: artifact only'
         required: false
         default: ''
         type: string
@@ -43,7 +43,15 @@ permissions:
   contents: write
 
 jobs:
+  setup:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/setup_build.yml
+    with:
+      ref: ${{ github.sha }}
+
   package:
+    needs: setup
     runs-on: windows-latest
 
     steps:
@@ -115,6 +123,13 @@ jobs:
             exit $LASTEXITCODE
         }
 
+    - name: Fetch the setup
+      if: needs.setup.outputs.built == 'true'
+      uses: actions/download-artifact@v7
+      with:
+        name: OptiScaler-F5-Setup
+        path: ${{ runner.temp }}/setup
+
     # Sets the F5Low defaults package_release.ps1 refuses to ship, and the short name. Only ever attaches to a draft:
     # a published release's files stay as they are.
     - name: Finish the zip and attach it to the draft
@@ -135,9 +150,13 @@ jobs:
         python tools\finish_release_zip.py $package[0].FullName $finished
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Remove-Item $package[0].FullName
-        gh release upload $env:DRAFT_TAG $finished --clobber
+        $files = @($finished)
+        if ('${{ needs.setup.outputs.built }}' -eq 'true') {
+            $files += (Get-Item "${{ runner.temp }}/setup/OptiScaler-F5-Setup.exe").FullName
+        }
+        gh release upload $env:DRAFT_TAG $files --clobber
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        Get-FileHash $finished -Algorithm SHA256 | Format-List Hash, Path
+        Get-FileHash $files -Algorithm SHA256 | Format-List Hash, Path
 
     - name: Upload Release Archive
       uses: actions/upload-artifact@v4
