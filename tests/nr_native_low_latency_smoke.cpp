@@ -1034,6 +1034,27 @@ int main()
         for (auto input : { Input::Game, Input::OptiScaler, Input::Off })
             CHECK(EffectiveInput(input, true) == input && EffectiveInput(input, false) == input);
 
+        // ...but only while something makes the latency calls itself: the game's Reflex (any call ever made) or the UE
+        // Low Latency mod. A game that makes none gets OptiScaler's (Auto stays Auto)
+        CHECK(EffectiveInput(Input::Auto, true, true, false) == Input::Game);
+        CHECK(EffectiveInput(Input::Auto, true, false, true) == Input::Game);
+        CHECK(EffectiveInput(Input::Auto, true, false, false) == Input::Auto);
+        CHECK(EffectiveInput(Input::Auto, false, true, true) == Input::Auto);
+        for (auto input : { Input::Game, Input::OptiScaler, Input::Off })
+            CHECK(EffectiveInput(input, true, false, false) == input);
+
+        // Auto staying Auto runs ours in NR + frame generation; Game keeps standing aside
+        {
+            Inputs a;
+            a.f5lowRunning = true;
+            a.xefgRunning = true;
+            a.setting = RuleForInput(EffectiveInput(Input::Auto, true, false, false)).setting;
+            CHECK(Decide(a) == Decision::Run);
+            a.gameCallsReflex = true;
+            a.setting = RuleForInput(EffectiveInput(Input::Auto, true, true, false)).setting;
+            CHECK(Decide(a) == Decision::SettingOff);
+        }
+
         // Ini words: the new key, and the old [DlssNr] NativeLowLatency one
         for (auto input : { Input::Auto, Input::Game, Input::OptiScaler, Input::Off })
         {

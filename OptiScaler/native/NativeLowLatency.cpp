@@ -202,7 +202,10 @@ Inputs GatherInputs()
           config->DlssNrNativeInput.value_or_default(), config->DlssNrNativeUpscaler.value_or_default() });
     const bool gameUpscaler = GameUpscalerCalledRecently();
     const bool virtualUpscaler = shown == DlssNrNativeMode::Shown::NrAndFrameGeneration && !gameUpscaler;
-    const auto input = EffectiveInput(config->FramerateLowLatencyInput.value_or_default(), virtualUpscaler);
+    // Auto stands aside in NR + frame generation only for someone who makes the calls: the game's Reflex (the latch: it
+    // has called) or the UE Low Latency mod. A game with neither gets ours.
+    const auto input = EffectiveInput(config->FramerateLowLatencyInput.value_or_default(), virtualUpscaler,
+                                      ReflexHooks::gameCalledReflex(), InputCommon::ue_mod_calls());
     const auto rule = RuleForInput(input);
     in.setting = rule.setting;
     in.blockGameLowLatency = rule.blockGameLowLatency && !FrameGenerationNeedsReflex();

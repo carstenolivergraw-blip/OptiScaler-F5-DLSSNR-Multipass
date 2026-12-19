@@ -53,12 +53,14 @@ inline InputRule RuleForInput(Input input)
     }
 }
 
-// Auto is Game while Optical F5Low's virtual upscaler (the NR + frame generation mode) runs: only the game's own Reflex,
-// OptiScaler makes no latency calls next to it, even for XeFG or FSR FG (which then lower nothing in a game without
-// Reflex). OptiScaler, picked by hand, still starts ours. Standing aside for a game upscaler, Auto is Auto again.
-inline Input EffectiveInput(Input input, bool virtualUpscaler)
+// Auto is Game while Optical F5Low's virtual upscaler (the NR + frame generation mode) runs and something else makes
+// the latency calls: the game's own Reflex (it has called Reflex) or the UE Low Latency mod. OptiScaler makes none next
+// to it, even for XeFG or FSR FG. A game that makes no Reflex call and has no such mod gets OptiScaler's (Auto stays
+// Auto): with nothing sleeping, XeFG's XeLL lowers nothing. OptiScaler, picked by hand, still starts ours. Standing
+// aside for a game upscaler, Auto is Auto again. The defaults are the old rule.
+inline Input EffectiveInput(Input input, bool virtualUpscaler, bool gameCalledReflex = true, bool ueModCalls = false)
 {
-    return input == Input::Auto && virtualUpscaler ? Input::Game : input;
+    return input == Input::Auto && virtualUpscaler && (gameCalledReflex || ueModCalls) ? Input::Game : input;
 }
 
 // DLSS frame generation cannot run without Reflex low latency on: Off leaves the game's Reflex alone then
@@ -833,8 +835,9 @@ inline const char* StatusLabel(Decision decision)
     }
 }
 
-// The decision both pages show. With the Input on Game (or Auto acting as Game with NR + frame generation) Decide stops
-// at SettingOff before it looks at the game, so a game making its own Reflex calls read as "[Off]" next to "Active: Game
+// The decision both pages show. With the Input on Game (or Auto standing aside for the game's Reflex with NR + frame
+// generation) Decide stops at SettingOff before it looks at the game, so a game making its own Reflex calls read as
+// "[Off]" next to "Active: Game
 // -> XeLL". For the menu that is the game's Reflex at work, and we stand aside for it. Off keeps its own wording (the
 // game's Reflex may be kept on for DLSS FG, which has its own line). The code runs on Decide's answer, not this one.
 inline Decision ShownDecision(Decision decision, Input input, bool gameCallsReflex)
@@ -883,8 +886,8 @@ inline const char* DecisionText(Decision decision, bool gameReflexFeedsXell = fa
     switch (decision)
     {
     case Decision::SettingOff:
-        return "OptiScaler makes no latency calls: the Input is Game (Auto acts as Game with NR + frame generation) "
-               "or Off";
+        return "OptiScaler makes no latency calls: the Input is Game or Off, or Auto stands aside for the game's own "
+               "Reflex (with NR + frame generation)";
     case Decision::LowLatencyOff:
         return "Input is Off: no low latency, the game's Reflex is sent with it off";
     case Decision::NoF5Low:
