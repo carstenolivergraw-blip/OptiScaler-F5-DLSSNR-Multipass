@@ -105,6 +105,66 @@ int main()
         Check(c.atInput + c.atSim == 100, "frame ids that start over still get one sleep each");
     }
 
+    {
+        // One thread: the input of frame N + 1 is marked before frame N is presented
+        XellFallbackSleep rule;
+        int atInput = 0, atSim = 0;
+        for (uint64_t id = 100; id < 200; ++id)
+        {
+            atInput += rule.OnInputSample(id, 1);
+            rule.OnPresentStart(id - 1, 1);
+            atSim += rule.OnSimulationStart(id, 1);
+        }
+        Check(atInput == 0 && atSim == 100, "input before the last frame's present on its thread: sleeps at the start");
+    }
+    {
+        // One thread: presented first
+        XellFallbackSleep rule;
+        int atInput = 0, atSim = 0;
+        for (uint64_t id = 100; id < 200; ++id)
+        {
+            rule.OnPresentStart(id - 1, 1);
+            atInput += rule.OnInputSample(id, 1);
+            atSim += rule.OnSimulationStart(id, 1);
+            rule.OnSimulationEnd(id);
+        }
+        Check(atInput == 97 && atSim == 3, "input after the last frame's present: sleeps at the input");
+    }
+    {
+        // Pipelined like Red Dead Redemption 2: presents two frames behind, on another thread
+        XellFallbackSleep rule;
+        int atInput = 0, atSim = 0;
+        for (uint64_t id = 100; id < 200; ++id)
+        {
+            atInput += rule.OnInputSample(id, 1);
+            atSim += rule.OnSimulationStart(id, 1);
+            rule.OnSimulationEnd(id);
+            rule.OnPresentStart(id - 2, 2);
+        }
+        Check(atInput == 97 && atSim == 3, "presents on another thread: sleeps at the input");
+    }
+    {
+        // The next frame's input is marked inside this frame's simulation
+        XellFallbackSleep rule;
+        int atInput = 0, atSim = 0;
+        for (uint64_t id = 100; id < 200; ++id)
+        {
+            atSim += rule.OnSimulationStart(id, 1);
+            atInput += rule.OnInputSample(id + 1, 1);
+            rule.OnSimulationEnd(id);
+        }
+        Check(atInput == 0 && atSim == 100, "input inside the frame before: sleeps at the start");
+    }
+    {
+        // The game starts to sleep between its input and its simulation start
+        XellFallbackSleep rule;
+        Run(rule, 100, 199, true);
+        Check(rule.OnInputSample(200, 1), "the marker sleeps");
+        Check(!rule.OnSleep(200), "the game's first sleep for the same frame is not a second one");
+        Check(!rule.OnSimulationStart(200, 1), "nor is the simulation start");
+        Check(rule.OnSleep(201) && rule.OnSleep(201), "later sleeps all run");
+    }
+
     if (g_failed == 0)
         std::printf("xell_fallback_sleep_smoke: OK\n");
 

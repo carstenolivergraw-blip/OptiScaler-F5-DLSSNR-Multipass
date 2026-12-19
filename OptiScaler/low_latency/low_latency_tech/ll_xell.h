@@ -12,6 +12,7 @@ class XeLL : public LowLatencyTech
     bool sent_sleep_frame_ids[64] {};
     // Sleeps from the markers of a game that never calls Sleep
     native::lowlatency::XellFallbackSleep fallback_sleep;
+    bool input_sleep_logged = false;
 
     xell_context_handle_t xell_context {};
     // The device the context was made on, referenced while it lives (the context keeps the pointer)
@@ -37,7 +38,8 @@ class XeLL : public LowLatencyTech
     decltype(&xellGetFramesReports) o_xellGetFramesReports = nullptr;
     decltype(&xellD3D12CreateContext) o_xellD3D12CreateContext = nullptr;
 
-    void xell_sleep(uint32_t frame_id);
+    // True when XeLL was really asked to sleep
+    bool xell_sleep(uint32_t frame_id);
     void add_marker(uint32_t frame_id, xell_latency_marker_type_t marker);
 
   public:
