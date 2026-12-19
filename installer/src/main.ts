@@ -29,6 +29,8 @@ type SettingsRequest = { kind: "preset"; preset: string; addons: string[]; keep:
 type SettingsPreview = { changes: { section: string; key: string; from: string | null; to: string | null }[]; proxy_from: string; proxy_to: string; proxy_replaces: boolean; proxy_restores: boolean; backs_up_ini: boolean; warnings: string[]; game_running: boolean; token: string };
 type Channel = "latest" | "nightly";
 type Offer = { channel: Channel; name: string; date: string; size: number; sha256: string; url: string; file: string | null };
+type Runtime = { id: string; name: string; about: string; kind: "original" | "modified" | "test"; gpus: string[]; zip: string; zip_size: number; url: string; downloaded: boolean };
+type RuntimeInfo = { items: Runtime[]; card: string | null; recommended: string | null };
 type Progress = { done: number; total: number; tag: string; path: string };
 
 const view = document.getElementById("view")!;
@@ -309,29 +311,103 @@ async function chooseSource(s: Source) {
   await screenStart();
 }
 
-async function downloadRelease(o: Offer) {
+/** Show a download with a Cancel button while `job` runs. Returns "" or what went wrong ("cancelled" for Cancel). */
+async function downloading(name: string, size: number, job: () => Promise<void>, page: "setup" | "installed"): Promise<string> {
   const fill = h("div", { class: "fill" });
-  const num = h("span", { class: "num", "aria-hidden": "true" }, `0 / ${mb(o.size)}`);
+  const num = h("span", { class: "num", "aria-hidden": "true" }, `0 / ${mb(size)}`);
   const track = h("div", { class: "track", role: "progressbar", "aria-label": "Download", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, h("div", { class: "plates" }, fill));
   onDownload = (done) => {
-    const pct = Math.min(100, (done / o.size) * 100);
+    const pct = Math.min(100, (done / size) * 100);
     fill.style.width = `${pct}%`;
-    num.textContent = `${mb(done)} / ${mb(o.size)}`;
+    num.textContent = `${mb(done)} / ${mb(size)}`;
     track.setAttribute("aria-valuenow", pct.toFixed(0));
   };
   const stop = btn("Cancel", "", () => { stop.disabled = true; void invoke("cancel_download"); });
   let error = "";
   try {
-    o.file = await working(() => {
-      show([stepStrip(0, 0), bar("Downloading"), h("p", { class: "path" }, o.name), h("div", { class: "reactor" }, track, num), readText("Nothing in a game folder changes.", true)], [stop], "setup");
-      return invoke<string>("download_release", { channel: o.channel });
+    await working(() => {
+      show([bar("Downloading"), h("p", { class: "path" }, name), h("div", { class: "reactor" }, track, num), readText("Nothing in a game folder changes.", true)], [stop], page);
+      return job();
     });
   } catch (e) {
     const err = asErr(e);
-    if (err.code !== "cancelled") { error = err.message; delete offers[o.channel]; source = detected?.kind === "release" ? "folder" : ""; }
+    error = err.code === "cancelled" ? "cancelled" : err.message;
   }
   onDownload = null;
-  await screenStart(error);
+  return error;
+}
+
+async function downloadRelease(o: Offer) {
+  const error = await downloading(o.name, o.size, async () => { o.file = await invoke<string>("download_release", { channel: o.channel }); }, "setup");
+  if (error && error !== "cancelled") { delete offers[o.channel]; source = detected?.kind === "release" ? "folder" : ""; }
+  await screenStart(error === "cancelled" ? "" : error);
+}
+
+// ---------- the Neural Rendering file (nvngx_dlssnr.dll) ----------
+const KEEP_RUNTIME = "Keep the one the game has";
+let runtimes: RuntimeInfo | null = null;
+let runtimePick: string | null = null; // null = not chosen yet, "" = do not add one
+let runtimeFound = false; // the chosen game has the file already
+
+async function loadRuntimes(): Promise<RuntimeInfo> {
+  runtimes ??= await invoke<RuntimeInfo>("runtime_info");
+  return runtimes;
+}
+
+/** Whether the pick still has to be downloaded. */
+function runtimeMissing(): boolean {
+  return !!runtimePick && !runtimes?.items.find((r) => r.id === runtimePick)?.downloaded;
+}
+
+/** The version list with what the chosen one is. `none` is the label for not adding one. */
+function runtimePicker(info: RuntimeInfo, id: string, none: string | null, set: (id: string) => void, download: (r: Runtime) => void): Node[] {
+  const sel = h("select", { id: "runtime", "aria-describedby": "runtime-about" },
+    ...(none === null ? [] : [h("option", { value: "" }, none)]),
+    ...info.items.map((r) => h("option", { value: r.id }, `${r.name}   (${r.gpus.map((g, i) => (i ? g.replace("RTX ", "") : g)).join(" / ")})${r.id === info.recommended ? "   for your card" : ""}`))) as HTMLSelectElement;
+  sel.value = id;
+  sel.onchange = () => set(sel.value);
+  const r = info.items.find((x) => x.id === id);
+  const out: Node[] = [h("label", { class: "field-label", for: "runtime" }, "Version"), h("div", { class: "row" }, sel, ...(r && !r.downloaded ? [btn(`Download (${mb(r.zip_size)})`, "primary", () => download(r))] : []))];
+  out.push(h("p", { class: "read dim", id: "runtime-about" }, r ? r.about + (r.kind === "original" ? "" : " It is modified, so Windows shows no valid NVIDIA signature.") : none === KEEP_RUNTIME ? "This game has nvngx_dlssnr.dll already. It stays as it is." : "Neural Rendering does not run without nvngx_dlssnr.dll. Everything else in OptiScaler-F5 does."));
+  if (r && info.card && !r.gpus.includes(info.card)) out.push(statusWarn(`This version is not made for your ${info.card} card.`));
+  if (r) out.push(r.downloaded ? statusOk("Downloaded") : readText(`From ${r.url}`, true));
+  if (r && !r.downloaded) out.push(readText(none === null ? "Download it to go on." : `Download it to go on, or choose "${none}".`));
+  return out;
+}
+
+async function downloadRuntime(r: Runtime, page: "setup" | "installed"): Promise<string> {
+  const error = await downloading(`${r.name}: ${r.zip}`, r.zip_size, () => invoke<void>("download_runtime", { id: r.id }), page);
+  if (!error) r.downloaded = true;
+  return error === "cancelled" ? "" : error;
+}
+
+/** Change the Neural Rendering file of a game that is set up. */
+async function screenRuntime(i: Install, id?: string, error = "") {
+  let info: RuntimeInfo;
+  let now: { present: boolean; id: string | null; elsewhere: boolean };
+  try {
+    info = await loadRuntimes();
+    now = await invoke("runtime_current", { manifestPath: i.manifest_path });
+  } catch (e) { settingsError("Neural Rendering file", i, e); return; }
+  const pick = id ?? info.recommended ?? info.items[0].id;
+  const r = info.items.find((x) => x.id === pick)!;
+  const is = now.id ? info.items.find((x) => x.id === now.id)!.name : now.present ? "a version this setup does not know" : now.elsewhere ? "in another folder of the game" : "none";
+  const go = btn("Use this version", "primary", async () => {
+    try {
+      await working(() => invoke("set_runtime", { manifestPath: i.manifest_path, id: r.id }));
+      show([h("div", { class: "big", role: "status" }, "Saved"), h("p", { class: "path" }, i.exe_path), readText(`The game uses ${r.name} the next time it starts.`)],
+        [btn("Open log", "", () => void invoke("open_log")), btn("Installed games", "primary", () => void screenInstalled())], "installed");
+    } catch (e) { runtimes = null; await screenRuntime(i, pick, asErr(e).message); }
+  });
+  go.disabled = !r.downloaded || now.id === r.id;
+  show([
+    ...(error ? [errorPanel(error)] : []),
+    bar("Neural Rendering file"),
+    h("p", { class: "path" }, i.exe_path),
+    readText(`In the game now: ${is}.`),
+    ...runtimePicker(info, pick, null, (x) => void screenRuntime(i, x), async (x) => { const er = await downloadRuntime(x, "installed"); await screenRuntime(i, x.id, er); }),
+    ...(now.present && !now.id ? [readText("The file that is there goes to the OptiScaler-F5 Backup folder, and Remove puts it back.", true)] : []),
+  ], [btn("Back", "", () => void screenConfigure(i)), go], "installed");
 }
 
 async function screenStart(error = "") {
@@ -347,6 +423,8 @@ async function drawStart(error: string) {
   }
   const rules = await loadPresets();
   if (!detected) detected = await invoke<Detected>("detect_release");
+  const rt = await loadRuntimes();
+  runtimePick ??= exePath ? (runtimeFound ? "" : rt.recommended ?? "") : null;
   const here = detected.kind === "release";
   if (!source && here) source = "folder";
   if (!source) return screenNoRelease(detected, error);
@@ -366,15 +444,15 @@ async function drawStart(error: string) {
     next.disabled = true;
     show([stepStrip(2, 2), bar("Checking"), readText("Opening the release and checking the game folder. This can take a few seconds.")], []);
     try {
-      const plan = await working(() => invoke<Plan>("prepare", { zipPath: releaseZip(), exePath, proxy, preset, addons }));
+      const plan = await working(() => invoke<Plan>("prepare", { zipPath: releaseZip(), exePath, proxy, preset, addons, runtime: runtimePick || null }));
       screenPlan(plan);
     } catch (e) {
       const err = asErr(e);
       if (err.code === "already_installed" && err.manifest_path) screenAlreadyInstalled(err.manifest_path);
-      else await screenStart(err.message);
+      else { runtimes = null; await screenStart(err.message); } // a damaged download is gone from the list
     }
   }) as HTMLButtonElement;
-  next.disabled = !exePath || releaseZip() === "";
+  next.disabled = !exePath || releaseZip() === "" || runtimeMissing();
   const sel = h("select", { id: "proxy", "aria-label": "File name in the game folder" }) as HTMLSelectElement;
   for (const p of proxies) {
     const o = h("option", { value: p }, p) as HTMLOptionElement;
@@ -410,7 +488,12 @@ async function drawStart(error: string) {
       readText("The game's .exe file. OptiScaler-F5 goes into the folder this exe is in."),
       h("div", { class: "row" }, exeBox, btn("Choose game...", "", async () => {
         const p = await pickFile("Game program", ["exe"]);
-        if (p) { exePath = p; await screenStart(); }
+        if (p) {
+          exePath = p;
+          runtimeFound = await working(() => invoke<boolean>("runtime_found", { exePath: p })).catch(() => false);
+          runtimePick = null;
+          await screenStart();
+        }
       })),
       ...presetPicker(rules, preset, addons, (id, a) => {
         const p = rules.presets.find((x) => x.id === id)!;
@@ -422,6 +505,13 @@ async function drawStart(error: string) {
       h("label", { class: "field-label", for: "proxy" }, "File name in the game folder"),
       h("div", { class: "row" }, sel),
       readText("The game loads OptiScaler-F5 under this name. dxgi.dll is right for most DirectX games, winmm.dll for Vulkan and dxvk.", true),
+      ...(exePath
+        ? [
+            bar("Neural Rendering file"),
+            ...runtimePicker(rt, runtimePick ?? "", runtimeFound ? KEEP_RUNTIME : "Do not add it", (x) => { runtimePick = x; const top = view.scrollTop; void screenStart().then(() => { view.scrollTop = top; document.getElementById("runtime")?.focus({ preventScroll: true }); }); },
+              async (x) => screenStart(await downloadRuntime(x, "setup"))),
+          ]
+        : []),
     ],
     [next],
     "setup",
@@ -581,7 +671,7 @@ function screenDone(title: string, lines: Node[], key = "", err = "") {
   show(nodes, [
     btn("Open log", "", () => void invoke("open_log")),
     btn("Installed games", "", () => void screenInstalled()),
-    btn("Set up another game", "primary", () => { exePath = ""; preset = "d3d12"; addons = []; proxy = defaultProxy; proxyPicked = false; void screenStart(); }),
+    btn("Set up another game", "primary", () => { exePath = ""; runtimePick = null; preset = "d3d12"; addons = []; proxy = defaultProxy; proxyPicked = false; void screenStart(); }),
   ], "setup");
 }
 
@@ -673,6 +763,8 @@ async function screenConfigure(i: Install, edited?: { values: IniSetting[]; prox
     bar("Configure"),
     h("p", { class: "path" }, i.exe_path),
     readText("Settings worth choosing before the game starts. Everything else is in the menu inside the game."),
+    bar("Neural Rendering file"),
+    h("div", { class: "row" }, readText("nvngx_dlssnr.dll: add it or switch to another version."), btn("Choose version...", "", () => void screenRuntime(i))),
     bar("Loading"),
     field("File name in the game folder", "The game loads OptiScaler-F5 under this name.", proxies.map((p) => [p, p]), name, (v) => (name = v)),
   );

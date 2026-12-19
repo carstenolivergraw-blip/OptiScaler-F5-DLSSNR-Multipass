@@ -9,6 +9,7 @@
 //! | `OptiScaler/**` (dlls, plugins, streamline, LUTs, nr_kernels, ...) | same path | runtime files OptiScaler looks for here |
 //! | `nvngx.dll_dlssnr.dll`                     | same                      | Neural Rendering forwarder, loaded by name |
 //! | `Licenses/**`, `LICENSE`                   | `OptiScaler/Licenses/**`  | legal notices travel with the files; kept inside our own folder so they cannot mix with a game's own Licenses folder |
+//! | `dlssnr-runtime/nvngx_dlssnr.dll` (not in the zip: the version the player picked, see `runtime`) | `nvngx_dlssnr.dll` | NVIDIA's Neural Rendering file |
 //! | everything else (`docs/`, `*.md`, `setup_windows.bat`, `setup_linux.sh`, `get_*.ps1`, `SHA256SUMS.txt`, `redist/`, the "EXTRACT ALL FILES" marker) | not installed | documentation, the old scripts this app replaces, and manifests only those scripts read |
 //!
 //! Existing files that would be overwritten are moved to `OptiScaler-F5 Backup/<stamp>/` (see `plan`), or kept, per the player.
@@ -30,6 +31,9 @@ pub const PROXY_NAMES: [&str; 8] = [
 // TODO(Story 2): OptiScaler.asi is only usable when the game has an ASI loader, and a game that already has a manual
 // OptiScaler install should be detected; both come from the scanner. Story 1 lets the player pick any name.
 pub const DEFAULT_PROXY: &str = "dxgi.dll";
+
+/// Where the downloaded Neural Rendering file is put among the unpacked release files.
+pub const RUNTIME_SOURCE: &str = "dlssnr-runtime/nvngx_dlssnr.dll";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Mapped {
@@ -60,6 +64,9 @@ pub fn map_entry(zip_path: &str, proxy: &str) -> Mapped {
     }
     if zip_path.len() > 11 && zip_path.get(..11).map_or(false, |h| h.eq_ignore_ascii_case("OptiScaler/")) {
         return Mapped::Install(zip_path.to_string());
+    }
+    if zip_path == RUNTIME_SOURCE {
+        return Mapped::Install(crate::runtime::FILE.to_string());
     }
     let lower = zip_path.to_ascii_lowercase();
     if lower.starts_with("licenses/") && lower.len() > 9 {
@@ -95,6 +102,7 @@ pub fn is_install_path(path: &str, proxy: &str) -> bool {
         && (p == proxy.to_ascii_lowercase()
             || p == "optiscaler.ini"
             || p == "nvngx.dll_dlssnr.dll"
+            || p == crate::runtime::FILE
             || p.starts_with("optiscaler/"))
 }
 

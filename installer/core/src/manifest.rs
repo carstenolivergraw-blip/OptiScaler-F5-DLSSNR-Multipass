@@ -192,6 +192,12 @@ impl Manifest {
                 Entry::Backup { .. } => {}
             }
         }
+        // One of our files was being replaced by another of ours: either may be there.
+        if let Some(Entry::Add { path, sha256, .. }) = &self.pending {
+            if let Some(v) = map.get_mut(path) {
+                v.1 = Some(sha256.clone());
+            }
+        }
         if let Some(Entry::IniSet { path, after_sha256, .. }) = &self.pending {
             if let Some(v) = map.get_mut(path) {
                 v.1 = Some(after_sha256.clone());

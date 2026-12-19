@@ -24,7 +24,9 @@ size and SHA-256 GitHub lists before it uses the file. The setup itself is never
 
 "Kind of game" in step 2 picks a preset (DirectX 12, DirectX 11 and Vulkan, each with or without an upscaler in the
 game, and dxvk): the settings that game needs, the same ones the guides give. Neural Rendering needs NVIDIA's
-`nvngx_dlssnr.dll`, which is not in the release (see `INSTALL-DLSSNR.md`); the setup says so when it is not there.
+`nvngx_dlssnr.dll`, which is not in the release. Under "Neural Rendering file" the setup suggests the version for your
+card and downloads it from [dlssnr-runtimes](https://github.com/janblade/dlssnr-runtimes) when you press Download.
+Configure has the same list to switch versions later.
 
 Installed games has two more buttons per game, both with a change list first and only while the game is closed:
 
@@ -73,6 +75,8 @@ after. Use a fixture folder, never a real game.
   - `fetch` asks GitHub for the latest release or the nightly and downloads the release zip with Windows' curl.exe: https
     and GitHub's hosts only (every redirect is checked), size and SHA-256 compared before the file gets its name. One zip
     per channel stays in `%LOCALAPPDATA%/OptiScaler-F5/downloads`.
+  - `runtime` is the Neural Rendering file: the built-in list `rules/runtimes.json` (a copy of the one in the
+    dlssnr-runtimes repo; sizes and SHA-256 are fixed here), the card's generation, and switching it in a game.
   - `mapping` is the one table that says which release file goes where (documented at the top of the file); the setup exe itself is always skipped.
   - `plan` builds the ordered change list: `Backup` (an existing file is moved, never copied, to `OptiScaler-F5 Backup/<date_time>/<same path>` at the game root, with a README.txt; older installs used `<name>.f5bak_<CRC32>` beside the file and Remove still reads that), `Add`,
     `IniSet`; each entry carries the hash it expects.

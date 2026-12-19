@@ -25,19 +25,24 @@ const MAX_REDIRECTS: usize = 5;
 pub enum Channel {
     Latest,
     Nightly,
+    /// The Neural Rendering files: fixed versions from a built-in list, never looked up.
+    #[serde(skip_deserializing)]
+    Runtime,
 }
 
 impl Channel {
-    fn dir(self) -> &'static str {
+    pub(crate) fn dir(self) -> &'static str {
         match self {
             Channel::Latest => "latest",
             Channel::Nightly => "nightly",
+            Channel::Runtime => "runtimes",
         }
     }
-    fn api(self) -> String {
+    fn api(self) -> Result<String> {
         match self {
-            Channel::Latest => format!("https://api.github.com/repos/{}/releases/latest", REPO),
-            Channel::Nightly => format!("https://api.github.com/repos/{}/releases/tags/nightly", REPO),
+            Channel::Latest => Ok(format!("https://api.github.com/repos/{}/releases/latest", REPO)),
+            Channel::Nightly => Ok(format!("https://api.github.com/repos/{}/releases/tags/nightly", REPO)),
+            Channel::Runtime => Err(Error::Plan("these files are not looked up".into())),
         }
     }
 }
@@ -102,10 +107,11 @@ pub fn read_offer(channel: Channel, json: &[u8]) -> Result<Offer> {
 
 /// Ask GitHub what is there now.
 pub fn look_up(app: &AppDirs, channel: Channel) -> Result<Offer> {
+    let api = channel.api()?;
     let dir = app.downloads().join(channel.dir());
     fs::create_dir_all(&dir).map_err(|e| Error::io("create download folder", &dir, e))?;
     let answer = dir.join("release.json.part");
-    let res = get(&channel.api(), &answer, MAX_ANSWER, github, &mut |_| true)
+    let res = get(&api, &answer, MAX_ANSWER, github, &mut |_| true)
         .and_then(|_| fs::read(&answer).map_err(|e| Error::io("read", &answer, e)));
     let _ = fs::remove_file(&answer);
     let mut offer = read_offer(channel, &res?)?;
@@ -141,6 +147,9 @@ pub fn download_from(app: &AppDirs, offer: &Offer, allowed: fn(&str) -> bool, pr
         let _ = fs::remove_file(&part);
     }
     res?;
+    if offer.channel == Channel::Runtime {
+        return Ok(to); // players go back and forth between these
+    }
     // One zip per channel is kept; the one before it goes.
     for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let old = e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".zip") && e.path() != to;

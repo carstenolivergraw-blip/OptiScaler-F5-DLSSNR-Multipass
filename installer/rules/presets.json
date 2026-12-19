@@ -20,7 +20,7 @@
       "proxy": [],
       "needs_files": [],
       "finds": [
-        {"file": "nvngx_dlssnr.dll", "missing": "nvngx_dlssnr.dll was not found. Neural Rendering does not run without it, and it does not come with the release. INSTALL-DLSSNR.md in the release folder explains where to put it."}
+        {"file": "nvngx_dlssnr.dll", "missing": "nvngx_dlssnr.dll was not found. Neural Rendering does not run without it, and it does not come with the release. Choose a version under Neural Rendering file in this setup."}
       ],
       "settings": [
         ["FrameGen", "Enabled", "true"],
@@ -58,7 +58,7 @@
       "proxy": ["dxgi.dll", "winmm.dll", "version.dll"],
       "needs_files": [],
       "finds": [
-        {"file": "nvngx_dlssnr.dll", "missing": "nvngx_dlssnr.dll was not found. Neural Rendering does not run without it, and it does not come with the release. INSTALL-DLSSNR.md in the release folder explains where to put it."}
+        {"file": "nvngx_dlssnr.dll", "missing": "nvngx_dlssnr.dll was not found. Neural Rendering does not run without it, and it does not come with the release. Choose a version under Neural Rendering file in this setup."}
       ],
       "settings": [
         ["FrameGen", "Enabled", "true"],
@@ -81,7 +81,7 @@
       "proxy": ["winmm.dll", "version.dll"],
       "needs_files": [["d3d11.dll"], ["dxgi.dll"]],
       "finds": [
-        {"file": "nvngx_dlssnr.dll", "missing": "nvngx_dlssnr.dll was not found. Neural Rendering does not run without it, and it does not come with the release. INSTALL-DLSSNR.md in the release folder explains where to put it."}
+        {"file": "nvngx_dlssnr.dll", "missing": "nvngx_dlssnr.dll was not found. Neural Rendering does not run without it, and it does not come with the release. Choose a version under Neural Rendering file in this setup."}
       ],
       "settings": [
         ["FrameGen", "Enabled", "true"],
@@ -121,7 +121,7 @@
       "proxy": ["winmm.dll", "version.dll"],
       "needs_files": [],
       "finds": [
-        {"file": "nvngx_dlssnr.dll", "missing": "nvngx_dlssnr.dll was not found. Neural Rendering does not run without it, and it does not come with the release. INSTALL-DLSSNR.md in the release folder explains where to put it."}
+        {"file": "nvngx_dlssnr.dll", "missing": "nvngx_dlssnr.dll was not found. Neural Rendering does not run without it, and it does not come with the release. Choose a version under Neural Rendering file in this setup."}
       ],
       "settings": [
         ["FrameGen", "Enabled", "true"],

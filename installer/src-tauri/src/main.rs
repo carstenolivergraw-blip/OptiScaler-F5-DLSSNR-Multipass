@@ -28,7 +28,8 @@ impl Pending {
     fn build(exe: &Path, staged: &StagedPackage, proxy: &str, release: &str, preset: &str, addons: &[String], choices: &HashMap<String, Choice>) -> Result<Plan> {
         let ini = settings::preset_settings(preset, addons)?;
         let mut plan = Plan::build_with(exe, staged, proxy, &ini, release, choices)?;
-        plan.warnings.extend(settings::install_warnings(&plan.game_dir, preset, addons, proxy)?);
+        let brings: &[&str] = if staged.find(mapping::RUNTIME_SOURCE).is_some() { &[runtime::FILE] } else { &[] };
+        plan.warnings.extend(settings::install_warnings(&plan.game_dir, preset, addons, proxy, brings)?);
         Ok(plan)
     }
 }
@@ -171,6 +172,80 @@ async fn download_release(handle: tauri::AppHandle, state: tauri::State<'_, Stat
     Ok(res?.display().to_string())
 }
 
+#[derive(Serialize)]
+struct RuntimeItem {
+    #[serde(flatten)]
+    item: &'static runtime::Runtime,
+    downloaded: bool,
+}
+
+#[derive(Serialize)]
+struct RuntimeInfo {
+    items: Vec<RuntimeItem>,
+    /// "RTX 30", or null if Windows lists no GeForce RTX card.
+    card: Option<String>,
+    recommended: Option<&'static str>,
+}
+
+/// The Neural Rendering files there are, and the one for this PC's card.
+#[tauri::command]
+async fn runtime_info() -> Res<RuntimeInfo> {
+    let app = dirs()?;
+    let series = runtime::gpu_series();
+    Ok(RuntimeInfo {
+        items: runtime::list().iter().map(|r| RuntimeItem { item: r, downloaded: runtime::have(&app, r) }).collect(),
+        card: series.map(|s| format!("RTX {}", s)),
+        recommended: runtime::recommended(series).map(|r| r.id.as_str()),
+    })
+}
+
+/// Does this game have the file already?
+#[tauri::command]
+async fn runtime_found(exe_path: String) -> Res<bool> {
+    tauri::async_runtime::spawn_blocking(move || runtime::found_for(Path::new(&exe_path))).await.map_err(join_err)
+}
+
+#[tauri::command]
+async fn runtime_current(manifest_path: String) -> Res<runtime::Current> {
+    tauri::async_runtime::spawn_blocking(move || runtime::current(Path::new(&manifest_path))).await.map_err(join_err)?.map_err(UiError::from)
+}
+
+#[tauri::command]
+async fn download_runtime(handle: tauri::AppHandle, state: tauri::State<'_, State>, id: String) -> Res<()> {
+    let _busy = Busy::take(&state)?;
+    let r = runtime::by_id(&id)?;
+    let app = dirs()?;
+    state.stop_download.store(false, Ordering::SeqCst);
+    state.log.line("DOWNLOAD", &r.url, "");
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state: tauri::State<'_, State> = handle.state();
+        runtime::download(&app, r, &mut |done| {
+            let _ = handle.emit("download", Bytes { done, total: r.zip_size });
+            !state.stop_download.load(Ordering::SeqCst)
+        })
+    })
+    .await
+    .map_err(join_err)?;
+    match &res {
+        Ok(()) => state.log.line("DOWNLOADED", &r.zip, "size and SHA-256 match"),
+        Err(e) => state.log.line("DOWNLOAD_FAILED", &r.zip, &e.to_string()),
+    }
+    res.map_err(UiError::from)
+}
+
+/// Put a downloaded Neural Rendering file into a game that is set up.
+#[tauri::command]
+async fn set_runtime(state: tauri::State<'_, State>, manifest_path: String, id: String) -> Res<()> {
+    let _busy = Busy::take(&state)?;
+    let r = runtime::by_id(&id)?;
+    let app = dirs()?;
+    let log_path = state.log.path().map(|p| p.to_path_buf());
+    tauri::async_runtime::spawn_blocking(move || runtime::change(Path::new(&manifest_path), &app, r, &Logger::at(log_path)))
+        .await
+        .map_err(join_err)?
+        .map_err(UiError::from)
+}
+
 #[tauri::command]
 fn cancel_download(state: tauri::State<'_, State>) {
     state.stop_download.store(true, Ordering::SeqCst);
@@ -179,7 +254,7 @@ fn cancel_download(state: tauri::State<'_, State>) {
 /// Open the release (the folder the setup is in, or a zip the player chose), unpack what is needed, build the
 /// change list. Nothing in the game folder changes.
 #[tauri::command]
-async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_path: String, proxy: String, preset: String, addons: Vec<String>) -> Res<Plan> {
+async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_path: String, proxy: String, preset: String, addons: Vec<String>, runtime: Option<String>) -> Res<Plan> {
     let _busy = Busy::take(&state)?;
     let choices: HashMap<String, Choice> = HashMap::new(); // defaults; the player changes them on the review screen
     clear_pending(&state);
@@ -209,7 +284,13 @@ async fn prepare(state: tauri::State<'_, State>, zip_path: Option<String>, exe_p
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let staging = app.staging().join(format!("s{}", stamp));
         // stage() removes its folder itself when it fails
-        let staged = pkg.stage(&staging, |n| matches!(mapping::map_entry(n, &proxy_name), Mapped::Install(_)))?;
+        let mut staged = pkg.stage(&staging, |n| matches!(mapping::map_entry(n, &proxy_name), Mapped::Install(_)))?;
+        if let Some(id) = &runtime {
+            if let Err(e) = runtime::by_id(id).and_then(|r| runtime::add_to_stage(&app, r, &mut staged)) {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(e);
+            }
+        }
         match Pending::build(Path::new(&exe_path), &staged, &proxy_name, &release, &preset, &addons, &choices) {
             Ok(plan) => Ok(Pending { plan, staged, exe: PathBuf::from(&exe_path), proxy: proxy_name.clone(), release, preset, addons }),
             Err(e) => {
@@ -398,7 +479,8 @@ fn main() {
         .manage(State { pending: Mutex::new(None), log, busy: AtomicBool::new(false), offers: Mutex::new(Vec::new()), stop_download: AtomicBool::new(false) })
         .invoke_handler(tauri::generate_handler![
             proxy_names, detect_release, prepare, replan, apply_prepared, cancel_prepared, list_installs, forget_install, remove_check, remove_install, open_log,
-            preset_rules, configure_info, settings_preview, settings_commit, look_up_release, download_release, cancel_download
+            preset_rules, configure_info, settings_preview, settings_commit, look_up_release, download_release, cancel_download,
+            runtime_info, runtime_found, runtime_current, download_runtime, set_runtime
         ])
         .run(tauri::generate_context!())
         .expect("OptiScaler-F5 Setup could not start");

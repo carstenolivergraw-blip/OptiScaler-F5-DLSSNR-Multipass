@@ -81,7 +81,7 @@ pub mod faults {
     pub fn disarm() -> bool {
         AT.with(|a| a.replace((0, false)).0 > 0)
     }
-    pub(super) fn point() -> Result<()> {
+    pub(crate) fn point() -> Result<()> {
         let (n, crash) = AT.with(|a| a.get());
         if n == 0 {
             return Ok(());
@@ -140,7 +140,7 @@ fn warnings_for(game_dir: &Path, preset: &str, addons: &[String], proxy: &str, o
 
 /// Could OptiScaler find this file? It searches all folders below the exe's, and for Unreal games from the game's
 /// root. Links are not followed and a very large tree is not searched to the end: then the answer is yes (no warning).
-fn may_have(game_dir: &Path, file: &str) -> bool {
+pub(crate) fn may_have(game_dir: &Path, file: &str) -> bool {
     let unreal = game_dir.file_name().and_then(|n| n.to_str()).map_or(false, |n| n.eq_ignore_ascii_case("Win64") || n.eq_ignore_ascii_case("WinGDK"));
     let root = if unreal { game_dir.ancestors().nth(3).filter(|p| p.parent().is_some()) } else { None };
     let mut dirs = std::collections::VecDeque::from([root.unwrap_or(game_dir).to_path_buf()]);
@@ -162,9 +162,13 @@ fn may_have(game_dir: &Path, file: &str) -> bool {
     false
 }
 
-/// Warnings for a preset chosen at install, before anything of ours is in the folder.
-pub fn install_warnings(game_dir: &Path, preset: &str, addons: &[String], proxy: &str) -> Result<Vec<String>> {
-    warnings_for(game_dir, preset, addons, proxy, &[], None)
+/// Warnings for a preset chosen at install, before anything of ours is in the folder. `brings`: files this install
+/// adds itself, so they are not missing.
+pub fn install_warnings(game_dir: &Path, preset: &str, addons: &[String], proxy: &str, brings: &[&str]) -> Result<Vec<String>> {
+    let mut w = warnings_for(game_dir, preset, addons, proxy, &[], None)?;
+    let (p, _) = find(preset, addons)?;
+    w.retain(|t| !p.finds.iter().any(|f| f.missing == *t && brings.iter().any(|b| b.eq_ignore_ascii_case(&f.file))));
+    Ok(w)
 }
 
 /// Keep a copy of the release's own OptiScaler.ini in the app folder, so a reset works without the release.
@@ -229,12 +233,12 @@ fn read_plain(path: &Path) -> Result<Option<Vec<u8>>> {
     fs::read(path).map(Some).map_err(|e| Error::io("read", path, e))
 }
 
-fn add_index(m: &Manifest, path: &str) -> Option<usize> {
+pub(crate) fn add_index(m: &Manifest, path: &str) -> Option<usize> {
     m.entries.iter().position(|e| matches!(e, Entry::Add { path: p, .. } if p.eq_ignore_ascii_case(path)))
 }
 
 /// The latest backup of `path`: what was there right before our file.
-fn backup_index(m: &Manifest, path: &str) -> Option<usize> {
+pub(crate) fn backup_index(m: &Manifest, path: &str) -> Option<usize> {
     m.entries.iter().rposition(|e| matches!(e, Entry::Backup { path: p, .. } if p.eq_ignore_ascii_case(path)))
 }
 
@@ -428,7 +432,7 @@ pub fn commit(manifest_path: &Path, app: &AppDirs, beside: Option<&Path>, req: &
 }
 
 /// Back to the record from before a failed change, except for folders created meanwhile (still ours to remove).
-fn restore_record(m: &mut Manifest, before: Manifest) {
+pub(crate) fn restore_record(m: &mut Manifest, before: Manifest) {
     let dirs = std::mem::take(&mut m.created_dirs);
     *m = before;
     m.created_dirs = dirs;
@@ -520,7 +524,7 @@ fn write_ini(w: &mut Work, manifest_path: &Path, log: &Logger) -> Result<()> {
 }
 
 /// Write-ahead: save the step as pending, run it, record it.
-fn step(m: &mut Manifest, manifest_path: &Path, e: Entry, run: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(crate) fn step(m: &mut Manifest, manifest_path: &Path, e: Entry, run: impl FnOnce() -> Result<()>) -> Result<()> {
     m.pending = Some(e.clone());
     m.save(manifest_path)?;
     faults::point()?;
