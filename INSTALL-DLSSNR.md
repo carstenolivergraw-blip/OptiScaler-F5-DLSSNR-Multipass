@@ -52,15 +52,18 @@ the file actually loaded is the port build and not the forwarder.
 | RTX 50 | Original NVIDIA-signed 310.9.16 | `2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F` |
 | RTX 20 / 30 / 40 | ShortFuse cross-generation 310.9.16 | `CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED` |
 
-NVIDIA's original 310.9.16 runs only on RTX 50. For RTX 20/30/40, obtain the compatibility runtime
-from [ShortFuse's pinned RenoDX thread](https://discord.com/channels/1408098019194310818/1543976771920330884).
+All versions are on our [dlssnr-runtimes](https://github.com/janblade/dlssnr-runtimes) page. The "OptiScaler-F5 Setup"
+program can download the right one and put it in place.
+
+NVIDIA's original 310.9.16 runs only on RTX 50. For RTX 20/30/40, use the compatibility runtime made by ShortFuse
+(also in [ShortFuse's pinned RenoDX thread](https://discord.com/channels/1408098019194310818/1543976771920330884)).
 The compatibility DLL keeps NVIDIA's model and adds GPU programs that RTX 20, 30 and 40 cards can
 run; on RTX 50 it behaves like the original.
 
 For RTX 20 and 30 there are also patched builds made by this project's community, **V7 / V7B** and
-**V8 / V8B**, pinned in [our Discord channel](https://discord.com/channels/1557798064339689617/1557812873445642260).
-They are optional and modified in the same way, so the same caution applies: take them only from
-the pinned posts and compare the SHA-256 with the one given there.
+**V8 / V8B**, on the same page (also pinned in [our Discord channel](https://discord.com/channels/1557798064339689617/1557812873445642260)).
+They are optional and modified in the same way, so the same caution applies: compare the SHA-256 with
+the one given there.
 
 The older 310.8 runtimes still work: NVIDIA-signed 310.8 (RTX 50)
 `E16BCF15E16E13F527491CDF7845B2FE6521A738D8F7C9C721866A8496E1FC8E` and ShortFuse cross-generation
@@ -69,8 +72,8 @@ no small network, so every preset uses the main one there.
 
 The compatibility runtime is modified, so Windows reports no valid NVIDIA signature for it (310.8:
 invalid, 310.9.16: not signed). That is expected for these exact hashes, but it removes the
-assurance provided by Authenticode. Keep security protection enabled, use only the pinned developer
-attachment, and verify the SHA-256 value:
+assurance provided by Authenticode. Keep security protection enabled, use only the places
+named here, and verify the SHA-256 value:
 
 ```powershell
 Get-FileHash .\nvngx_dlssnr.dll -Algorithm SHA256
