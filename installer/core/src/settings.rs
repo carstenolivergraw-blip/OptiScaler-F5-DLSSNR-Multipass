@@ -134,13 +134,13 @@ fn warnings_for(game_dir: &Path, preset: &str, addons: &[String], proxy: &str, o
             w.push(format!("{} is not in the game folder. This preset needs it.", need.join(" or ")));
         }
     }
-    w.extend(p.finds.iter().filter(|f| !may_have(game_dir, &f.file)).map(|f| f.missing.clone()));
+    w.extend(p.finds.iter().filter(|f| may_have(game_dir, &f.file) == Some(false)).map(|f| f.missing.clone()));
     Ok(w)
 }
 
 /// Could OptiScaler find this file? It searches all folders below the exe's, and for Unreal games from the game's
-/// root. Links are not followed and a very large tree is not searched to the end: then the answer is yes (no warning).
-pub(crate) fn may_have(game_dir: &Path, file: &str) -> bool {
+/// root. Links and our backup folder are not searched. None = the tree is too large to search to the end.
+pub(crate) fn may_have(game_dir: &Path, file: &str) -> Option<bool> {
     let unreal = game_dir.file_name().and_then(|n| n.to_str()).map_or(false, |n| n.eq_ignore_ascii_case("Win64") || n.eq_ignore_ascii_case("WinGDK"));
     let root = if unreal { game_dir.ancestors().nth(3).filter(|p| p.parent().is_some()) } else { None };
     let mut dirs = std::collections::VecDeque::from([root.unwrap_or(game_dir).to_path_buf()]);
@@ -149,17 +149,19 @@ pub(crate) fn may_have(game_dir: &Path, file: &str) -> bool {
         for e in fs::read_dir(&d).into_iter().flatten().flatten() {
             seen += 1;
             if seen > 50_000 {
-                return true;
+                return None;
             }
             let Ok(t) = e.file_type() else { continue };
             if t.is_dir() {
-                dirs.push_back(e.path());
+                if !e.file_name().eq_ignore_ascii_case(BACKUP_DIR) {
+                    dirs.push_back(e.path());
+                }
             } else if e.file_name().to_string_lossy().eq_ignore_ascii_case(file) {
-                return true;
+                return Some(true);
             }
         }
     }
-    false
+    Some(false)
 }
 
 /// Warnings for a preset chosen at install, before anything of ours is in the folder. `brings`: files this install

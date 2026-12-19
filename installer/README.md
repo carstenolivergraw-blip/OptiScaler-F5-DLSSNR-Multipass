@@ -3,9 +3,12 @@
 A small Windows app that puts an OptiScaler-F5 release zip into a game folder, shows every change first, and takes
 it out again exactly. Tauri 2 (Rust core + WebView2 window), GPL-3.0 like the rest of the repository.
 
-The setup ships inside every release zip and installs the release it came in.
+The setup ships inside the release zip and installs the release it came in. It is also a separate download on the
+release page: run alone, it downloads the release you pick.
 
 ## For players
+
+With the setup alone: run it, press "Get the latest release", and go on with step 3. With the release zip:
 
 1. Download the release zip and extract the whole zip to a folder (right-click, Extract All).
 2. Run `OptiScaler-F5 Setup.exe` from the extracted folder. Do not run it from inside the zip: Windows then copies only
@@ -19,8 +22,9 @@ setup asks you to confirm that.
 
 Step 1 of the setup shows which release it found ("Release: v0.1.42, the folder this setup is in"). "Where the release
 comes from" can be changed to the latest release or the nightly build, which the setup downloads from our GitHub page,
-or to a release zip you already have. The setup goes online only when you pick one of the two downloads, and checks the
-size and SHA-256 GitHub lists before it uses the file. The setup itself is never copied into a game.
+or to a release zip you already have. The setup goes online only when you pick a download, and checks the
+size and SHA-256 GitHub lists before it uses the file. Downloads stay in `%LOCALAPPDATA%\OptiScaler-F5\downloads`
+(about 200 MB per release or Neural Rendering file); you can delete that folder any time. The setup itself is never copied into a game.
 
 "Kind of game" in step 2 picks a preset (DirectX 12, DirectX 11 and Vulkan, each with or without an upscaler in the
 game, and dxvk): the settings that game needs, the same ones the guides give. Neural Rendering needs NVIDIA's

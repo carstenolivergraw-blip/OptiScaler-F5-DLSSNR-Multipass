@@ -134,6 +134,16 @@ fn switching_stopped_at_any_step_can_always_be_removed() {
                     break;
                 }
                 stops += 1;
+                if !crash {
+                    // an error (not a crash) puts things back, or leaves the new file with a record Remove can finish
+                    let e = res.unwrap().unwrap_err().to_string();
+                    let now = fs::read(fx.game.join(FILE)).ok();
+                    if Manifest::load(&fx.manifest).unwrap().unfinished() {
+                        assert_eq!(now.as_deref(), Some(&b"second dll"[..]), "{}", what);
+                    } else if !e.contains("already gone") {
+                        assert_eq!(now.as_deref(), with.or(own), "{}: {}", what, e);
+                    }
+                }
                 take_out(&fx, &what);
             }
         }
@@ -150,9 +160,7 @@ fn a_damaged_download_changes_nothing_and_is_thrown_away() {
     let e = runtime::change(&fx.manifest, &fx.app, &r, &Logger::null()).unwrap_err();
     assert!(e.to_string().contains("damaged"), "{}", e);
     assert!(!runtime::have(&fx.app, &r));
-    let mut after = snapshot(&fx.game).unwrap();
-    after.insert(MANIFEST_NAME.into(), before[MANIFEST_NAME].clone()); // saved again, same content apart from order
-    assert_eq!(after, before);
+    assert_eq!(snapshot(&fx.game).unwrap(), before); // the record included
     take_out(&fx, "after a damaged download");
 }
 
@@ -164,4 +172,56 @@ fn a_file_the_player_swapped_in_is_backed_up_not_lost() {
     runtime::change(&fx.manifest, &fx.app, &r, &Logger::null()).unwrap();
     remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
     assert_eq!(fs::read(fx.game.join(FILE)).unwrap(), b"the player's pick");
+}
+
+#[test]
+fn a_swapped_in_file_survives_a_stop_at_any_step() {
+    for crash in [true, false] {
+        for n in 1.. {
+            let fx = game(None, Some(b"first"));
+            fs::write(fx.game.join(FILE), b"the player's pick").unwrap();
+            let want = hashing::sha256_bytes(b"the player's pick");
+            let r = fake(&fx.app, "second", b"second dll");
+            settings::faults::arm(n, crash);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime::change(&fx.manifest, &fx.app, &r, &Logger::null())));
+            let done = settings::faults::disarm();
+            assert!(snapshot(&fx.game).unwrap().values().any(|v| v.contains(&want)), "stop {} crash {}", n, crash);
+            if done {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn the_original_moved_back_by_hand_is_backed_up_again() {
+    let fx = game(Some(b"own"), Some(b"first"));
+    let m = Manifest::load(&fx.manifest).unwrap();
+    let b = m.entries.iter().find_map(|e| match e { Entry::Backup { backup_path, .. } => Some(backup_path.clone()), _ => None }).unwrap();
+    fs::remove_file(fx.game.join(FILE)).unwrap();
+    fs::rename(fx.game.join(b), fx.game.join(FILE)).unwrap();
+    let c = runtime::current(&fx.manifest).unwrap();
+    assert!(c.present && !c.ours);
+    let r = fake(&fx.app, "second", b"second dll");
+    runtime::change(&fx.manifest, &fx.app, &r, &Logger::null()).unwrap();
+    assert!(runtime::current(&fx.manifest).unwrap().ours);
+    remove(&fx.manifest, &fx.app, &Logger::null(), &HashMap::new()).unwrap();
+    assert_eq!(fs::read(fx.game.join(FILE)).unwrap(), b"own");
+}
+
+#[test]
+fn a_copy_in_the_backup_folder_is_not_found_and_only_one_setup_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = tmp.path().join("Game.exe");
+    fs::create_dir_all(tmp.path().join("OptiScaler-F5 Backup/x")).unwrap();
+    fs::write(tmp.path().join("OptiScaler-F5 Backup/x").join(FILE), b"x").unwrap();
+    assert!(!runtime::found_for(&exe));
+    fs::create_dir_all(tmp.path().join("bin")).unwrap();
+    fs::write(tmp.path().join("bin").join(FILE), b"x").unwrap();
+    assert!(runtime::found_for(&exe));
+    let app = AppDirs::new(tmp.path().join("app"));
+    let one = app.lock();
+    assert!(one.is_some() && app.lock().is_none());
+    drop(one);
+    assert!(app.lock().is_some());
 }

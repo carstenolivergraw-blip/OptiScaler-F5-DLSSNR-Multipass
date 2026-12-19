@@ -68,8 +68,41 @@ pub fn series_of(name: &str) -> Option<u32> {
     (digits.len() == 4 && [20, 30, 40, 50].contains(&s)).then_some(s)
 }
 
-/// The newest GeForce RTX generation among the cards Windows knows.
+/// The newest GeForce RTX generation in this PC.
 pub fn gpu_series() -> Option<u32> {
+    // The driver list also has cards that were taken out, so it is only asked when no RTX card drives a screen
+    // (many laptops).
+    adapters().iter().filter_map(|n| series_of(n)).max().or_else(installed_series)
+}
+
+/// Names of the display adapters that are there now.
+fn adapters() -> Vec<String> {
+    #[repr(C)]
+    struct DisplayDevice {
+        cb: u32,
+        name: [u16; 32],
+        text: [u16; 128],
+        flags: u32,
+        id: [u16; 128],
+        key: [u16; 128],
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumDisplayDevicesW(device: *const u16, index: u32, out: *mut DisplayDevice, flags: u32) -> i32;
+    }
+    let mut names = Vec::new();
+    for i in 0..64 {
+        let mut d = DisplayDevice { cb: std::mem::size_of::<DisplayDevice>() as u32, name: [0; 32], text: [0; 128], flags: 0, id: [0; 128], key: [0; 128] };
+        // SAFETY: `d` is the struct the call fills, with its size set.
+        if unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut d, 0) } == 0 {
+            break;
+        }
+        names.push(String::from_utf16_lossy(&d.text).trim_end_matches('\0').to_string());
+    }
+    names
+}
+
+fn installed_series() -> Option<u32> {
     let windows = std::env::var_os("SystemRoot")?;
     let mut cmd = Command::new(PathBuf::from(windows).join("System32").join("reg.exe"));
     cmd.args(["query", r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", "/s", "/v", "DriverDesc"]);
@@ -117,14 +150,18 @@ pub fn download(app: &AppDirs, r: &Runtime, progress: &mut dyn FnMut(u64) -> boo
 fn unpack(app: &AppDirs, r: &Runtime, to: &Path) -> Result<()> {
     let zp = zip_path(app, r);
     let f = fs::File::open(&zp).map_err(|_| Error::Plan(format!("{} is not downloaded yet.", r.name)))?;
+    let _ = fs::remove_file(to); // a leftover; create_new below never writes through a link
     let mut damaged = false;
+    // A failing disk or a locked file is not a damaged download.
+    let io_bad = |e: &std::io::Error| e.raw_os_error().is_none();
+    let zip_bad = |e: &zip::result::ZipError| !matches!(e, zip::result::ZipError::Io(i) if i.raw_os_error().is_some());
     let res = (|| -> Result<()> {
-        let mut zip = zip::ZipArchive::new(f).map_err(|e| { damaged = true; Error::Zip(e.to_string()) })?;
-        let mut src = zip.by_name(FILE).map_err(|e| { damaged = true; Error::Zip(e.to_string()) })?;
-        let mut out = fs::File::create(to).map_err(|e| Error::io("write", to, e))?;
+        let mut zip = zip::ZipArchive::new(f).map_err(|e| { damaged = zip_bad(&e); Error::Zip(e.to_string()) })?;
+        let mut src = zip.by_name(FILE).map_err(|e| { damaged = zip_bad(&e); Error::Zip(e.to_string()) })?;
+        let mut out = fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| Error::io("write", to, e))?;
         let (mut sha, mut size, mut buf) = (Sha256::new(), 0u64, vec![0u8; 1 << 20]);
         loop {
-            let n = src.read(&mut buf).map_err(|e| { damaged = true; Error::Zip(e.to_string()) })?;
+            let n = src.read(&mut buf).map_err(|e| { damaged = io_bad(&e); Error::Zip(e.to_string()) })?;
             size += n as u64;
             if n == 0 || size > r.dll_size {
                 break;
@@ -163,7 +200,7 @@ pub fn add_to_stage(app: &AppDirs, r: &Runtime, staged: &mut StagedPackage) -> R
 
 /// Can OptiScaler find the file for this game already?
 pub fn found_for(exe: &Path) -> bool {
-    exe.parent().map_or(false, |d| may_have(d, FILE))
+    exe.parent().map_or(false, |d| may_have(d, FILE) == Some(true))
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -172,6 +209,8 @@ pub struct Current {
     pub present: bool,
     /// The list's id for it, if it is one of them.
     pub id: Option<String>,
+    /// The setup put it there (it is not backed up when another one replaces it).
+    pub ours: bool,
     /// Not beside the exe, but somewhere OptiScaler searches.
     pub elsewhere: bool,
 }
@@ -180,8 +219,19 @@ pub fn current(manifest_path: &Path) -> Result<Current> {
     let dir = Manifest::game_dir_of(manifest_path)?;
     let p = dir.join(FILE);
     let present = p.is_file();
-    let id = if present { named(&hash_file(&p)?.0).map(|r| r.id.clone()) } else { None };
-    Ok(Current { present, id, elsewhere: !present && may_have(&dir, FILE) })
+    let sha = if present { hash_file(&p)?.0 } else { String::new() };
+    let m = Manifest::load(manifest_path)?;
+    let ours = present && recorded(&m).as_deref() == Some(sha.as_str());
+    let id = named(&sha).map(|r| r.id.clone());
+    Ok(Current { present, id, ours, elsewhere: !present && may_have(&dir, FILE) == Some(true) })
+}
+
+/// The hash of the file we put there, if we did.
+fn recorded(m: &Manifest) -> Option<String> {
+    add_index(m, FILE).and_then(|i| match &m.entries[i] {
+        Entry::Add { sha256, .. } => Some(sha256.clone()),
+        _ => None,
+    })
 }
 
 /// Put `r` into an installed game, in place of the one there. A file that is not ours goes to the backup folder and
@@ -208,12 +258,13 @@ pub fn change(manifest_path: &Path, app: &AppDirs, r: &Runtime, log: &Logger) ->
     if now.as_ref().map_or(false, |n| n.0 == sha) {
         return Ok(());
     }
-    let recorded = add_index(&m, FILE).map(|i| match &m.entries[i] {
-        Entry::Add { sha256, .. } => sha256.clone(),
-        _ => String::new(),
-    });
-    let ours = now.is_some() && now.as_ref().map(|n| &n.0) == recorded.as_ref();
-    if now.is_some() && !ours && backup_index(&m, FILE).is_some() {
+    let ours = now.is_some() && now.as_ref().map(|n| &n.0) == recorded(&m).as_ref();
+    // The player moved the game's own file back from the backup folder by hand: its old backup entry is void, and it
+    // is backed up again below.
+    let put_back = !ours
+        && backup_index(&m, FILE).map_or(false, |i| matches!(&m.entries[i], Entry::Backup { sha256, backup_path, .. }
+            if now.as_ref().map_or(false, |n| n.0 == *sha256) && fs::symlink_metadata(paths::join(&dir, backup_path)).is_err()));
+    if now.is_some() && !ours && !put_back && backup_index(&m, FILE).is_some() {
         return Err(Error::Plan(format!("{} was changed after the setup put it there, and the game's own one is in the backup folder. Move yours out of the game folder first, then try again.", FILE)));
     }
     log.line("RUNTIME", FILE, &format!("-> {}", r.id));
@@ -221,6 +272,9 @@ pub fn change(manifest_path: &Path, app: &AppDirs, r: &Runtime, log: &Logger) ->
     m.status = "changing".into();
     if !ours {
         m.entries.retain(|e| !matches!(e, Entry::Add { path, .. } if path.eq_ignore_ascii_case(FILE))); // gone or replaced by the player
+    }
+    if put_back {
+        m.entries.retain(|e| !matches!(e, Entry::Backup { path, .. } if path.eq_ignore_ascii_case(FILE)));
     }
     let mut backup: Option<PathBuf> = None;
     let mut old_gone = false;

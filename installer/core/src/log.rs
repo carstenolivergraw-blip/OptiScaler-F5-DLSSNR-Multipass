@@ -36,6 +36,13 @@ impl AppDirs {
     pub fn downloads(&self) -> PathBuf {
         self.root.join("downloads")
     }
+    /// Held open by the one setup that runs: None if another one has it. Windows lets go of it however that one ends.
+    #[cfg(windows)]
+    pub fn lock(&self) -> Option<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _ = std::fs::create_dir_all(&self.root);
+        OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(self.root.join("running.lock")).ok()
+    }
     /// Delete leftovers of earlier runs (unpacked releases of changes that were never applied).
     pub fn clear_staging(&self) {
         let _ = std::fs::remove_dir_all(self.staging());

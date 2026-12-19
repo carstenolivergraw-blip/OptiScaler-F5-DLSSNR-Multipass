@@ -31,6 +31,7 @@ type Channel = "latest" | "nightly";
 type Offer = { channel: Channel; name: string; date: string; size: number; sha256: string; url: string; file: string | null };
 type Runtime = { id: string; name: string; about: string; kind: "original" | "modified" | "test"; gpus: string[]; zip: string; zip_size: number; url: string; downloaded: boolean };
 type RuntimeInfo = { items: Runtime[]; card: string | null; recommended: string | null };
+type RuntimeNow = { present: boolean; ours: boolean; id: string | null; elsewhere: boolean };
 type Progress = { done: number; total: number; tag: string; path: string };
 
 const view = document.getElementById("view")!;
@@ -296,16 +297,25 @@ function mb(bytes: number): string {
   return `${(bytes / 1048576).toFixed(0)} MB`;
 }
 
-/** Switch to another source. A download source asks GitHub what it has; nothing is downloaded yet. */
-async function chooseSource(s: Source) {
+/** Switch to another source. A download source asks GitHub what it has; nothing is downloaded yet. `again`: ask even
+ * if it was asked before. After a failure everything is as it was. */
+async function chooseSource(s: Source, again = false) {
   if (s === "zip") {
     const p = await pickFile("Release zip", ["zip"]);
     if (!p) return screenStart();
     zipPath = p;
-  } else if (s !== "folder" && !offers[s]) {
+  } else if (s !== "folder" && (again || !offers[s])) {
     show([stepStrip(0, 0), bar("Looking"), readText("Asking GitHub for the newest release.")], [], "setup");
-    try { offers[s] = await working(() => invoke<Offer>("look_up_release", { channel: s })); }
-    catch (e) { return screenStart(asErr(e).message); }
+    const stop = btn("Cancel", "", () => { stop.disabled = true; void invoke("cancel_download"); });
+    try {
+      offers[s] = await working(() => {
+        bottom.replaceChildren(stop);
+        return invoke<Offer>("look_up_release", { channel: s });
+      });
+    } catch (e) {
+      const err = asErr(e);
+      return screenStart(err.code === "cancelled" ? "" : err.message);
+    }
   }
   source = s;
   await screenStart();
@@ -348,6 +358,7 @@ const KEEP_RUNTIME = "Keep the one the game has";
 let runtimes: RuntimeInfo | null = null;
 let runtimePick: string | null = null; // null = not chosen yet, "" = do not add one
 let runtimeFound = false; // the chosen game has the file already
+let runtimeFor = ""; // the game runtimeFound is about; "" = look again (something was installed or removed)
 
 async function loadRuntimes(): Promise<RuntimeInfo> {
   runtimes ??= await invoke<RuntimeInfo>("runtime_info");
@@ -382,22 +393,28 @@ async function downloadRuntime(r: Runtime, page: "setup" | "installed"): Promise
 }
 
 /** Change the Neural Rendering file of a game that is set up. */
-async function screenRuntime(i: Install, id?: string, error = "") {
+async function screenRuntime(i: Install, back: () => void, error = "", id?: string) {
   let info: RuntimeInfo;
-  let now: { present: boolean; id: string | null; elsewhere: boolean };
+  let now: RuntimeNow;
+  show([bar("Neural Rendering file"), h("p", { class: "path" }, i.exe_path), readText("Looking at the one the game has.")], [], "installed");
   try {
     info = await loadRuntimes();
-    now = await invoke("runtime_current", { manifestPath: i.manifest_path });
+    now = await working(() => invoke<RuntimeNow>("runtime_current", { manifestPath: i.manifest_path }));
   } catch (e) { settingsError("Neural Rendering file", i, e); return; }
-  const pick = id ?? info.recommended ?? info.items[0].id;
+  drawRuntime(i, back, info, now, id ?? info.recommended ?? info.items[0].id, error);
+}
+
+function drawRuntime(i: Install, back: () => void, info: RuntimeInfo, now: RuntimeNow, pick: string, error = "") {
+  const again = (x: string, er = "") => drawRuntime(i, back, info, now, x, er);
   const r = info.items.find((x) => x.id === pick)!;
   const is = now.id ? info.items.find((x) => x.id === now.id)!.name : now.present ? "a version this setup does not know" : now.elsewhere ? "in another folder of the game" : "none";
   const go = btn("Use this version", "primary", async () => {
     try {
       await working(() => invoke("set_runtime", { manifestPath: i.manifest_path, id: r.id }));
+      runtimeFor = "";
       show([h("div", { class: "big", role: "status" }, "Saved"), h("p", { class: "path" }, i.exe_path), readText(`The game uses ${r.name} the next time it starts.`)],
         [btn("Open log", "", () => void invoke("open_log")), btn("Installed games", "primary", () => void screenInstalled())], "installed");
-    } catch (e) { runtimes = null; await screenRuntime(i, pick, asErr(e).message); }
+    } catch (e) { runtimes = null; await screenRuntime(i, back, asErr(e).message, pick); }
   });
   go.disabled = !r.downloaded || now.id === r.id;
   show([
@@ -405,9 +422,9 @@ async function screenRuntime(i: Install, id?: string, error = "") {
     bar("Neural Rendering file"),
     h("p", { class: "path" }, i.exe_path),
     readText(`In the game now: ${is}.`),
-    ...runtimePicker(info, pick, null, (x) => void screenRuntime(i, x), async (x) => { const er = await downloadRuntime(x, "installed"); await screenRuntime(i, x.id, er); }),
-    ...(now.present && !now.id ? [readText("The file that is there goes to the OptiScaler-F5 Backup folder, and Remove puts it back.", true)] : []),
-  ], [btn("Back", "", () => void screenConfigure(i)), go], "installed");
+    ...runtimePicker(info, pick, null, (x) => { again(x); document.getElementById("runtime")?.focus({ preventScroll: true }); }, async (x) => again(x.id, await downloadRuntime(x, "installed"))),
+    ...(now.present && !now.ours && now.id !== pick ? [readText("The file that is there goes to the OptiScaler-F5 Backup folder, and Remove puts it back.", true)] : []),
+  ], [btn("Back", "", back), go], "installed");
 }
 
 async function screenStart(error = "") {
@@ -424,6 +441,13 @@ async function drawStart(error: string) {
   const rules = await loadPresets();
   if (!detected) detected = await invoke<Detected>("detect_release");
   const rt = await loadRuntimes();
+  if (exePath && runtimeFor !== exePath) {
+    show([stepStrip(1, 1), bar("Looking"), readText("Looking for nvngx_dlssnr.dll in the game folder.")], [], "setup");
+    const exe = exePath;
+    runtimeFound = await working(() => invoke<boolean>("runtime_found", { exePath: exe })).catch(() => false);
+    runtimeFor = exe;
+    runtimePick = null;
+  }
   runtimePick ??= exePath ? (runtimeFound ? "" : rt.recommended ?? "") : null;
   const here = detected.kind === "release";
   if (!source && here) source = "folder";
@@ -480,7 +504,7 @@ async function drawStart(error: string) {
               h("div", { class: "row" },
                 h("div", { class: "path" }, `${offer!.name}   ${offer!.date}   ${mb(offer!.size)}`),
                 ...(offer!.file ? [] : [btn("Download", "primary", () => void downloadRelease(offer!))]),
-                btn("Check again", "", () => { delete offers[offer!.channel]; void chooseSource(offer!.channel); })),
+                btn("Check again", "", () => void chooseSource(offer!.channel, true))),
               offer!.file ? statusOk("Downloaded and checked") : readText(`From ${offer!.url}`, true),
               ...(src === "nightly" ? [readText("Built every night from the newest changes. It has had less testing than a release.", true)] : []),
             ]),
@@ -490,8 +514,6 @@ async function drawStart(error: string) {
         const p = await pickFile("Game program", ["exe"]);
         if (p) {
           exePath = p;
-          runtimeFound = await working(() => invoke<boolean>("runtime_found", { exePath: p })).catch(() => false);
-          runtimePick = null;
           await screenStart();
         }
       })),
@@ -518,18 +540,18 @@ async function drawStart(error: string) {
   );
 }
 
-/** No release beside the setup: say what to do. The usual cause is starting the exe from inside the zip. */
+/** No release beside the setup (it was downloaded alone, or started from inside the zip): pick one. */
 function screenNoRelease(d: Detected, error = "") {
   const first = d.kind === "extract_first";
   show(
     [
       stepStrip(0, 0),
       ...(error ? [errorPanel(error)] : []),
-      bar(first ? "Extract the zip first" : "No release files next to the setup"),
+      bar("01 Release"),
+      readText("Choose the OptiScaler-F5 release to install. The setup can download it for you."),
       readText(first
-        ? "Extract the whole zip first, then run OptiScaler-F5 Setup from the extracted folder."
-        : "OptiScaler-F5 Setup installs the release it came in. Put it back in the extracted release folder (the one with OptiScaler.dll and OptiScaler.ini), or get a release another way:"),
-      ...(first ? [readText("It looks like it was started from inside the zip in Windows Explorer. Explorer copies only the setup to a temporary folder, without the release files.", true)] : []),
+        ? "Started from inside a release zip? Windows copies only the setup out of it. To use that release, extract the whole zip and run the setup from the extracted folder."
+        : "Have an extracted release already? Put the setup in that folder (the one with OptiScaler.dll) and press Check again.", true),
       h("p", { class: "path" }, "Ran from: " + d.dir),
     ],
     [
@@ -671,7 +693,7 @@ function screenDone(title: string, lines: Node[], key = "", err = "") {
   show(nodes, [
     btn("Open log", "", () => void invoke("open_log")),
     btn("Installed games", "", () => void screenInstalled()),
-    btn("Set up another game", "primary", () => { exePath = ""; runtimePick = null; preset = "d3d12"; addons = []; proxy = defaultProxy; proxyPicked = false; void screenStart(); }),
+    btn("Set up another game", "primary", () => { exePath = ""; runtimeFor = ""; runtimePick = null; preset = "d3d12"; addons = []; proxy = defaultProxy; proxyPicked = false; void screenStart(); }),
   ], "setup");
 }
 
@@ -764,7 +786,7 @@ async function screenConfigure(i: Install, edited?: { values: IniSetting[]; prox
     h("p", { class: "path" }, i.exe_path),
     readText("Settings worth choosing before the game starts. Everything else is in the menu inside the game."),
     bar("Neural Rendering file"),
-    h("div", { class: "row" }, readText("nvngx_dlssnr.dll: add it or switch to another version."), btn("Choose version...", "", () => void screenRuntime(i))),
+    h("div", { class: "row" }, readText("nvngx_dlssnr.dll: add it or switch to another version."), btn("Choose version...", "", () => void screenRuntime(i, () => void screenConfigure(i, { values, proxy: name })))),
     bar("Loading"),
     field("File name in the game folder", "The game loads OptiScaler-F5 under this name.", proxies.map((p) => [p, p]), name, (v) => (name = v)),
   );
@@ -790,7 +812,7 @@ async function screenConfigure(i: Install, edited?: { values: IniSetting[]; prox
 
 async function screenSettingsPreview(i: Install, title: string, action: string, request: SettingsRequest, back: () => void) {
   let p: SettingsPreview;
-  try { p = await invoke<SettingsPreview>("settings_preview", { manifestPath: i.manifest_path, request }); }
+  try { p = await working(() => invoke<SettingsPreview>("settings_preview", { manifestPath: i.manifest_path, request })); }
   catch (e) { show([bar(title), h("p", { class: "path" }, i.exe_path), errorPanel(asErr(e).message)], [btn("Back", "", back)], "installed"); return; }
   const renamed = p.proxy_from !== p.proxy_to;
   const nothing = !p.changes.length && !renamed;
@@ -829,7 +851,7 @@ async function screenSettingsPreview(i: Install, title: string, action: string, 
 
 async function screenRemove(i: Install) {
   let prev: Preview;
-  try { prev = await invoke<Preview>("remove_check", { manifestPath: i.manifest_path }); }
+  try { prev = await working(() => invoke<Preview>("remove_check", { manifestPath: i.manifest_path })); }
   catch (e) { show([bar("Remove"), errorPanel(asErr(e).message)], [btn("Back", "", () => void screenInstalled())], "installed"); return; }
   const decisions: Record<string, "keep" | "delete"> = {};
   const unchanged = prev.files.filter((f) => f.state === "unchanged").length;
@@ -861,6 +883,7 @@ async function screenRemove(i: Install) {
   }
   const go = btn("Remove", "danger", async () => {
     go.disabled = true;
+    runtimeFor = "";
     const total = prev.files.length + prev.backups.length;
     const prog = progressScreen("Removing", null, total);
     try {
@@ -891,4 +914,8 @@ function screenRemoved(r: Report) {
 document.getElementById("nav-setup")!.onclick = () => void screenStart();
 document.getElementById("nav-installed")!.onclick = () => void screenInstalled();
 document.getElementById("nav-log")!.onclick = () => void invoke("open_log");
-void screenStart();
+void (async () => {
+  if (await invoke<boolean>("first_window").catch(() => true)) return screenStart();
+  for (const id of ["nav-setup", "nav-installed"]) (document.getElementById(id) as HTMLButtonElement).disabled = true;
+  show([bar("Already open"), readText("OptiScaler-F5 Setup is already open in another window. Use that one, or close both and start it again.")]);
+})();

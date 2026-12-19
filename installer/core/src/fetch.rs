@@ -77,13 +77,13 @@ struct ApiAsset {
     browser_download_url: String,
 }
 
-/// Find the release zip in GitHub's answer. The optional packs beside it are never taken.
+/// Find the release zip in GitHub's answer. The optional packs and the setup beside it are never taken.
 pub fn read_offer(channel: Channel, json: &[u8]) -> Result<Offer> {
     let bad = |why: &str| Error::Plan(format!("The release on GitHub cannot be used: {}.", why));
     let r: ApiRelease = serde_json::from_slice(json).map_err(|_| bad("its description could not be read"))?;
     let mut zips = r.assets.into_iter().filter(|a| {
         let l = a.name.to_ascii_lowercase();
-        l.ends_with(".zip") && !l.starts_with("optional") && l.contains("optiscaler")
+        l.ends_with(".zip") && !l.starts_with("optional") && l.contains("optiscaler") && !l.contains("setup")
     });
     let a = match (zips.next(), zips.next()) {
         (Some(a), None) => a,
@@ -105,13 +105,13 @@ pub fn read_offer(channel: Channel, json: &[u8]) -> Result<Offer> {
     Ok(Offer { channel, name, date, size: a.size, sha256, url: a.browser_download_url, file: None })
 }
 
-/// Ask GitHub what is there now.
-pub fn look_up(app: &AppDirs, channel: Channel) -> Result<Offer> {
+/// Ask GitHub what is there now. `progress` returns false to stop.
+pub fn look_up(app: &AppDirs, channel: Channel, progress: &mut dyn FnMut(u64) -> bool) -> Result<Offer> {
     let api = channel.api()?;
     let dir = app.downloads().join(channel.dir());
     fs::create_dir_all(&dir).map_err(|e| Error::io("create download folder", &dir, e))?;
     let answer = dir.join("release.json.part");
-    let res = get(&api, &answer, MAX_ANSWER, github, &mut |_| true)
+    let res = get(&api, &answer, MAX_ANSWER, github, progress)
         .and_then(|_| fs::read(&answer).map_err(|e| Error::io("read", &answer, e)));
     let _ = fs::remove_file(&answer);
     let mut offer = read_offer(channel, &res?)?;
@@ -135,7 +135,13 @@ pub fn download_from(app: &AppDirs, offer: &Offer, allowed: fn(&str) -> bool, pr
     if is_whole(&to, offer) {
         return Ok(to);
     }
-    let part = dir.join("download.part");
+    // A download of a setup that was killed may still be writing: never share a name with it. Finished leftovers go.
+    for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().ends_with(".part") {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+    let part = dir.join(format!("download-{}.part", std::process::id()));
     let res = get(&offer.url, &part, offer.size, allowed, progress).and_then(|_| {
         if !is_whole(&part, offer) {
             return Err(Error::Plan("The download is damaged: it is not the file GitHub lists. Try again.".into()));

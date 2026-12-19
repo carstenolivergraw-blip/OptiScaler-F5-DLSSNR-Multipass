@@ -20,7 +20,7 @@ const URL: &str = "https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/re
 #[test]
 fn the_release_zip_is_found_between_the_optional_files() {
     let sha = format!("\"sha256:{}\"", "ab".repeat(32));
-    let extras = [asset("Optional-Model-Weights.zip", &sha, URL), asset("Optional-OptiScaler-thing.zip", &sha, URL), asset("OptiScaler-Troubleshooting.md", &sha, URL)];
+    let extras = [asset("Optional-Model-Weights.zip", &sha, URL), asset("Optional-OptiScaler-thing.zip", &sha, URL), asset("OptiScaler-Troubleshooting.md", &sha, URL), asset("OptiScaler-F5-Setup.exe", &sha, URL), asset("OptiScaler-F5-Setup.zip", &sha, URL)];
     for name in ["v0.1.42-Optiscaler-F5.zip", "OptiScaler-DLSSNR-F5-v0.1.42-nightly-20261218.zip"] {
         let o = fetch::read_offer(Channel::Latest, &answer(&format!("{},{}", extras.join(","), asset(name, &sha, URL)))).unwrap();
         assert_eq!((o.name.as_str(), o.date.as_str(), o.size, o.sha256), (name, "2026-12-18", 100, "ab".repeat(32)));

@@ -42,6 +42,8 @@ struct State {
     /// What GitHub offered last per channel. The window only names a channel, never an address.
     offers: Mutex<Vec<fetch::Offer>>,
     stop_download: AtomicBool,
+    /// Held while the setup runs, so a second one can tell. None = this is the second one: it stays "busy" and does nothing.
+    only: Option<std::fs::File>,
 }
 
 /// One job at a time: held while a command reads or changes a game folder.
@@ -111,6 +113,12 @@ struct ProxyInfo {
     default: &'static str,
 }
 
+/// False if another setup window is open already.
+#[tauri::command]
+fn first_window(state: tauri::State<'_, State>) -> bool {
+    state.only.is_some()
+}
+
 #[tauri::command]
 fn proxy_names() -> ProxyInfo {
     ProxyInfo { names: mapping::PROXY_NAMES.to_vec(), default: mapping::DEFAULT_PROXY }
@@ -126,10 +134,16 @@ fn detect_release(state: tauri::State<'_, State>) -> release::Detected {
 
 /// Ask GitHub for the newest zip of a channel (the player chose it as the source). Downloads nothing yet.
 #[tauri::command]
-async fn look_up_release(state: tauri::State<'_, State>, channel: fetch::Channel) -> Res<fetch::Offer> {
+async fn look_up_release(handle: tauri::AppHandle, state: tauri::State<'_, State>, channel: fetch::Channel) -> Res<fetch::Offer> {
     let _busy = Busy::take(&state)?;
     let app = dirs()?;
-    let res = tauri::async_runtime::spawn_blocking(move || fetch::look_up(&app, channel)).await.map_err(join_err)?;
+    state.stop_download.store(false, Ordering::SeqCst);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state: tauri::State<'_, State> = handle.state();
+        fetch::look_up(&app, channel, &mut |_| !state.stop_download.load(Ordering::SeqCst))
+    })
+    .await
+    .map_err(join_err)?;
     match &res {
         Ok(o) => {
             state.log.line("LOOK_UP", &o.url, &format!("size={} sha256={}", o.size, o.sha256));
@@ -470,18 +484,34 @@ fn open_log(state: tauri::State<'_, State>) -> Res<String> {
 
 fn main() {
     let app = AppDirs::from_env().expect("no app data folder");
-    // Unpacked releases of changes that were never applied (a closed window, a crash) are not kept.
-    app.clear_staging();
+    let only = app.lock();
+    if only.is_some() {
+        // Unpacked releases of changes that were never applied (a closed window, a crash) are not kept.
+        app.clear_staging();
+    }
     let log = Logger::to_app_dir(&app);
     log.line("APP_START", env!("CARGO_PKG_VERSION"), "");
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(State { pending: Mutex::new(None), log, busy: AtomicBool::new(false), offers: Mutex::new(Vec::new()), stop_download: AtomicBool::new(false) })
+        .manage(State { pending: Mutex::new(None), log, busy: AtomicBool::new(only.is_none()), offers: Mutex::new(Vec::new()), stop_download: AtomicBool::new(false), only })
         .invoke_handler(tauri::generate_handler![
-            proxy_names, detect_release, prepare, replan, apply_prepared, cancel_prepared, list_installs, forget_install, remove_check, remove_install, open_log,
+            first_window, proxy_names, detect_release, prepare, replan, apply_prepared, cancel_prepared, list_installs, forget_install, remove_check, remove_install, open_log,
             preset_rules, configure_info, settings_preview, settings_commit, look_up_release, download_release, cancel_download,
             runtime_info, runtime_found, runtime_current, download_runtime, set_runtime
         ])
-        .run(tauri::generate_context!())
-        .expect("OptiScaler-F5 Setup could not start");
+        .build(tauri::generate_context!())
+        .expect("OptiScaler-F5 Setup could not start")
+        .run(|app, event| {
+            // A closed window ends a download too: without this, Windows' curl would go on alone.
+            if let tauri::RunEvent::Exit = event {
+                let state: tauri::State<'_, State> = app.state();
+                state.stop_download.store(true, Ordering::SeqCst);
+                for _ in 0..20 {
+                    if state.only.is_none() || !state.busy.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        });
 }
