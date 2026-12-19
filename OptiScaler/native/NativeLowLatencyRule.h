@@ -3,7 +3,10 @@
 // When Optical F5Low's own low latency (native/NativeLowLatency.cpp) runs, and what the menu says when it does not. No
 // D3D, no ImGui, no Config: a host test can include it.
 
+#include <atomic>
 #include <cstdint>
+#include <format>
+#include <string>
 
 namespace native::lowlatency
 {
@@ -193,6 +196,151 @@ inline bool XefgLatencyFromIniText(const char* text, XefgLatency* out)
     }
 
     return false;
+}
+
+// ---- The notice "Low latency is off": nothing waited while our frame generation generated ----
+// What the outputs really did, not what the hooks saw: a game with Reflex Off still calls Sleep, and XeLL skips it.
+// Each output notes a sleep when it ran one (low_latency/low_latency_tech/SleepRecord.h), with the time it waited. Game
+// frames are counted once per game present, never the generated frames' presents.
+struct SleepRecord
+{
+    std::atomic<double> lastAtMs = 0.0;         // when the last sleep ran, 0: none yet
+    std::atomic<uint64_t> gamePresents = 0;     // the game's presents so far
+    std::atomic<uint64_t> lastSleepPresent = 0; // gamePresents when the last sleep ran
+    std::atomic<double> waitedMs = 0.0;         // all the time sleeps waited
+    std::atomic<uint64_t> sleeps = 0;
+
+    void Ran(double nowMs, double waited)
+    {
+        lastAtMs.store(nowMs, std::memory_order_relaxed);
+        lastSleepPresent.store(gamePresents.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        waitedMs.store(waitedMs.load(std::memory_order_relaxed) + (waited > 0.0 ? waited : 0.0),
+                       std::memory_order_relaxed);
+        sleeps.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void GamePresent() { gamePresents.fetch_add(1, std::memory_order_relaxed); }
+
+    // Negative: no sleep ran yet
+    double MsSinceSleep(double nowMs) const
+    {
+        const double at = lastAtMs.load(std::memory_order_relaxed);
+        return at > 0.0 ? nowMs - at : -1.0;
+    }
+
+    uint64_t PresentsSinceSleep() const
+    {
+        return gamePresents.load(std::memory_order_relaxed) - lastSleepPresent.load(std::memory_order_relaxed);
+    }
+};
+
+inline constexpr double kNoWaitMs = 500.0;
+inline constexpr uint64_t kNoWaitGamePresents = 20;
+
+// No output slept for 500 ms and for 20 of the game's presents (both: a low frame rate and a high one are judged alike)
+inline bool NoSleepRan(double msSinceSleep, uint64_t presentsSinceSleep)
+{
+    return (msSinceSleep < 0.0 || msSinceSleep >= kNoWaitMs) && presentsSinceSleep >= kNoWaitGamePresents;
+}
+
+enum class NoWaitReason
+{
+    None, // no notice
+    ReflexOffInGame,
+    InputGame,
+    InputOff,
+    ForceDisable,
+    NoLatencyCalls
+};
+
+struct NoWaitInputs
+{
+    bool ownFrameGenerationGenerates = false; // XeFG, F5Low or FSR FG generating frames
+    bool otherOwnsReflex = false;             // DLSS FG output or an external owner: it has its own Reflex
+    double msSinceSleep = -1.0;
+    uint64_t presentsSinceSleep = 0;
+    Input input = Input::Auto;  // the Framerate page's Input as set
+    bool forceDisable = false;  // fakenvapi's Force Disable
+    bool gameReflexOff = false; // the game set its Reflex mode with low latency off
+};
+
+// One rule for the overlay's line and the log: shown only while our own frame generation generates and no sleep ran
+inline NoWaitReason NoWaitNotice(const NoWaitInputs& in)
+{
+    if (!in.ownFrameGenerationGenerates || in.otherOwnsReflex || !NoSleepRan(in.msSinceSleep, in.presentsSinceSleep))
+        return NoWaitReason::None;
+
+    if (in.input == Input::Off)
+        return NoWaitReason::InputOff;
+
+    if (in.forceDisable)
+        return NoWaitReason::ForceDisable;
+
+    if (in.gameReflexOff)
+        return NoWaitReason::ReflexOffInGame;
+
+    if (in.input == Input::Game)
+        return NoWaitReason::InputGame;
+
+    return NoWaitReason::NoLatencyCalls;
+}
+
+inline const char* NoWaitText(NoWaitReason reason)
+{
+    switch (reason)
+    {
+    case NoWaitReason::ReflexOffInGame:
+        return "Reflex is off in the game";
+    case NoWaitReason::InputGame:
+        return "Input is Game";
+    case NoWaitReason::InputOff:
+        return "Input is Off";
+    case NoWaitReason::ForceDisable:
+        return "Force Disable is set in the fakenvapi settings";
+    case NoWaitReason::NoLatencyCalls:
+        return "no latency calls are made";
+    default:
+        return "";
+    }
+}
+
+// The average wait per game frame between two looks at the record (the log line's): frames and ms since the last one
+struct WaitWindow
+{
+    uint64_t presents = 0;
+    double waitedMs = 0.0;
+
+    struct Result
+    {
+        uint64_t frames = 0;
+        double avgMs = 0.0;
+    };
+
+    Result Take(const SleepRecord& record)
+    {
+        const uint64_t nowPresents = record.gamePresents.load(std::memory_order_relaxed);
+        const double nowWaited = record.waitedMs.load(std::memory_order_relaxed);
+        Result r;
+        r.frames = nowPresents - presents;
+        r.avgMs = r.frames > 0 ? (nowWaited - waitedMs) / (double) r.frames : 0.0;
+        presents = nowPresents;
+        waitedMs = nowWaited;
+        return r;
+    }
+};
+
+// The part of the frame rate log line (native::LogFpsAfterChange) about low latency: on or off, and what a game frame
+// waited on average since the last line. `ranRecently`: a sleep ran within the notice's window.
+inline std::string LowLatencyLogText(bool ranRecently, NoWaitReason reason, const WaitWindow::Result& waited)
+{
+    if (!ranRecently)
+    {
+        return reason != NoWaitReason::None ? std::format(", low latency off ({})", NoWaitText(reason))
+                                            : std::string(", low latency off (nothing slept)");
+    }
+
+    return std::format(", low latency on (waited {:.2f} ms per game frame on average, over {} game frames)",
+                       waited.avgMs, waited.frames);
 }
 
 struct Inputs

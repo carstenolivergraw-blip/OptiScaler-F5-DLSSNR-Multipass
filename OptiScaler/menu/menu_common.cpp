@@ -3097,6 +3097,12 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
 
             if (config->FpsOverlayType.value_or_default() >= FpsOverlay_ReflexTimings)
             {
+                // Our frame generation generates and no output slept for 500 ms and 20 game frames: say so, with the
+                // reason. Not tied to the timing data below: with nothing sleeping there may be none.
+                if (const auto notice = native::lowlatency::NoWaitNow();
+                    notice != native::lowlatency::NoWaitReason::None)
+                    ImGui::Text("Low latency is off (%s)", native::lowlatency::NoWaitText(notice));
+
                 constexpr auto delayBetweenPollsMs = 500;
                 static auto previousPoll = 0.0;
                 static bool gotData = false;

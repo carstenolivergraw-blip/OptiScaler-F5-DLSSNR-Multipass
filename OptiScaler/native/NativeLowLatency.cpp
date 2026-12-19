@@ -14,6 +14,7 @@
 #include <hooks/Vulkan_Hooks.h>
 #include <hooks/Xell_Hooks.h>
 #include <low_latency/input/input_common.h>
+#include <low_latency/low_latency_tech/SleepRecord.h>
 #include <misc/FrameLimit.h>
 #include <misc/IdentifyGpu.h>
 #include <nvapi/NvApiHooks.h>
@@ -470,6 +471,10 @@ void PresentEnd(Api api, IUnknown* device, PresentSource source, bool movesOn)
 {
     if (device == nullptr || State::Instance().isShuttingDown || Ignored(source))
         return;
+
+    // One game frame (frame generation's own presents are Ignored above): the count the notice reads
+    if (movesOn)
+        g_sleepRecord.GamePresent();
 
     const auto decision = Evaluate(api, device);
     const auto previousDecision = g_decision.exchange(decision);
@@ -1075,6 +1080,33 @@ uint32_t XefgShownPerRendered()
 
     const auto fg = State::Instance().currentFG;
     return ShownPerRendered(XefgGenerating() && fg != nullptr, fg != nullptr ? fg->GetInterpolatedFrameCount() : 0);
+}
+
+NoWaitReason NoWaitNow()
+{
+    auto& state = State::Instance();
+    const auto output = state.activeFgOutput;
+    auto* fg = state.CurrentFG();
+
+    NoWaitInputs in;
+    in.ownFrameGenerationGenerates =
+        (UsesXeFGApi(output) || output == FGOutput::FSRFG) && fg != nullptr && fg->IsGenerating();
+    in.otherOwnsReflex = FrameGenerationNeedsReflex();
+    in.msSinceSleep = g_sleepRecord.MsSinceSleep(Util::MillisecondsNow());
+    in.presentsSinceSleep = g_sleepRecord.PresentsSinceSleep();
+    in.input = Config::Instance()->FramerateLowLatencyInput.value_or_default();
+    in.forceDisable = ForceReflexDisabled();
+    in.gameReflexOff = InputCommon::game_turned_low_latency_off();
+    return NoWaitNotice(in);
+}
+
+std::string LowLatencyLogText()
+{
+    static WaitWindow window;
+    const auto waited = window.Take(g_sleepRecord);
+    const bool ran =
+        !NoSleepRan(g_sleepRecord.MsSinceSleep(Util::MillisecondsNow()), g_sleepRecord.PresentsSinceSleep());
+    return native::lowlatency::LowLatencyLogText(ran, NoWaitNow(), waited);
 }
 
 Status GetStatus()

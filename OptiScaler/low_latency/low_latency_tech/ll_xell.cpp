@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "ll_xell.h"
+#include "SleepRecord.h"
 
 #include <Util.h>
 #include <magic_enum.hpp>
@@ -26,6 +27,7 @@ void XeLL::xell_sleep(uint32_t frame_id)
 
     if (sleeps)
     {
+        native::lowlatency::SleepRan ran; // a sleep that ran (the notice reads it)
         LOG_TRACE_LOWLATENCY("Sleeping with frame_id: {}", frame_id);
         o_xellSleep(xell_context, frame_id);
     }

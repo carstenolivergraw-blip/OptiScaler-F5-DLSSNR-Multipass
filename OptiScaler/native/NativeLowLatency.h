@@ -20,6 +20,7 @@
 #include "NativeLowLatencyRule.h"
 
 #include <Unknwn.h>
+#include <string>
 #include <vulkan/vulkan.h>
 
 namespace native::lowlatency
@@ -155,6 +156,14 @@ bool XellCountsShown();
 bool XellCountShort();
 // XeFG frames from DLSS-G (xefg_cuda Generator=dlssg): the driver multiplies a Reflex interval itself
 bool DriverMultipliesReflexCap();
+
+// The notice "Low latency is off (<reason>)": our own frame generation generates and no output slept for 500 ms and 20
+// of the game's presents (NativeLowLatencyRule.h NoWaitNotice). None: no notice. Any thread, cheap.
+NoWaitReason NoWaitNow();
+
+// What the frame rate log line adds about low latency (on or off, the average wait per game frame since the last line).
+// One thread: the line's.
+std::string LowLatencyLogText();
 
 // The menu's line. Cheap; GetLatency is asked at most twice a second.
 Status GetStatus();
