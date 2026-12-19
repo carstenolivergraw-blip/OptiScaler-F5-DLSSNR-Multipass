@@ -174,3 +174,4 @@ nr_skin_mask_shader_smoke -- OptiScaler\shaders\dlssnr\precompile\dlssnr.hlsl --
 # - Tests that need extra OptiScaler sources (most *_gpu tests, nr_native_producer_gpu, mfgunlock_core_smoke,
 #   nr_residual_*): add their sources from the build line at the top of each file.
 # - Tools, not tests: mfgunlock_*_probe/_survey/_refs, streamline_*_stress, streamline_dual_runtime_smoke.
+xell_fallback_sleep_smoke

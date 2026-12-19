@@ -1,6 +1,7 @@
 #pragma once
 
 #include "low_latency_tech.h"
+#include "XellFallbackSleep.h"
 
 #include <xell_d3d12.h>
 #include "low_latency/input/input_xell.h"
@@ -9,8 +10,8 @@
 class XeLL : public LowLatencyTech
 {
     bool sent_sleep_frame_ids[64] {};
-    uint64_t simulation_start_last_id {};
-    uint64_t sleep_last_id {};
+    // Sleeps from the markers of a game that never calls Sleep
+    native::lowlatency::XellFallbackSleep fallback_sleep;
 
     xell_context_handle_t xell_context {};
     // The device the context was made on, referenced while it lives (the context keeps the pointer)
