@@ -1,0 +1,81 @@
+name: Build the setup
+
+# Builds OptiScaler-F5 Setup (installer/) and runs its tests. The nightly and Package Release call this and attach
+# the exe; pull requests that change the setup run it as a check.
+# Its own job with read-only rights: npm and cargo run code of the packages they fetch, and that must never happen next to
+# a token that can publish releases.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Commit to build'
+        required: true
+        type: string
+    outputs:
+      built:
+        description: '"true" if the exe is in the artifact OptiScaler-F5-Setup; empty for a tree without installer/'
+        value: ${{ jobs.setup.outputs.built }}
+  pull_request:
+    branches: [ 'main', 'release/**' ]
+    paths: [ 'installer/**', '.github/workflows/setup_build.yml' ]
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: Build and test the setup
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      built: ${{ steps.build.outputs.built }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        ref: ${{ inputs.ref || github.sha }}
+        persist-credentials: false
+
+    - name: Look for the setup
+      id: look
+      shell: pwsh
+      run: |
+        $there = Test-Path installer/src-tauri/tauri.conf.json
+        if (-not $there) { Write-Host 'installer/ is not in this tree, skipped' }
+        "there=$("$there".ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+    - uses: actions/setup-node@v6
+      if: steps.look.outputs.there == 'true'
+      with:
+        node-version: 24
+
+    # --locked / npm ci: exactly the versions in the lock files
+    - name: Tests
+      if: steps.look.outputs.there == 'true'
+      shell: pwsh
+      working-directory: installer
+      run: |
+        cargo test --locked -p f5setup-core
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Build
+      id: build
+      if: steps.look.outputs.there == 'true'
+      shell: pwsh
+      working-directory: installer
+      run: |
+        npm ci
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        npx tauri build --no-bundle
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # An .exe, never a .zip: the setup itself looks for the one release zip among the files of a release.
+        Copy-Item target/release/optiscaler-f5-setup.exe OptiScaler-F5-Setup.exe
+        Get-FileHash OptiScaler-F5-Setup.exe -Algorithm SHA256 | Format-List Hash, Path
+        "built=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+    - uses: actions/upload-artifact@v7.0.0
+      if: steps.build.outputs.built == 'true'
+      with:
+        name: OptiScaler-F5-Setup
+        path: installer/OptiScaler-F5-Setup.exe
+        retention-days: 14
+        if-no-files-found: error
