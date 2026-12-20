@@ -31,15 +31,20 @@ env:
 
   # f5low kit the nightly ships, pinned by its SHA-256 (the f5low-fg release asset, public). Repository variables
   # NIGHTLY_F5LOW_KIT_URL / NIGHTLY_F5LOW_KIT_SHA256 override the pin; an empty URL packages without F5Low.
-  F5LOW_KIT_URL: ${{ vars.NIGHTLY_F5LOW_KIT_URL || 'https://github.com/janblade/f5low-fg/releases/download/v1.1.0.210/f5low-kit-1.1.0.210%2B411fa03.zip' }}
-  F5LOW_KIT_SHA256: ${{ vars.NIGHTLY_F5LOW_KIT_SHA256 || 'd382e42ab71d56b9bb9a23029e7e81e87073e6d8833e399c05c4dd98b3f76d86' }}
+  F5LOW_KIT_URL: ${{ vars.NIGHTLY_F5LOW_KIT_URL || 'https://github.com/janblade/f5low-fg/releases/download/v1.1.0.221/f5low-kit-1.1.0.221%2B3184039.zip' }}
+  F5LOW_KIT_SHA256: ${{ vars.NIGHTLY_F5LOW_KIT_SHA256 || '711469207c6258978eb4d119afcd0265cb90f163dd802c9802f8d322b321a8fa' }}
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  pick:
     runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      branch: ${{ steps.pick_branch.outputs.branch }}
+      sha: ${{ steps.pick_branch.outputs.sha }}
 
     steps:
     # New work lands in the current release/X.Y.Z branch; main only gets a release after it is published. The
@@ -61,11 +66,28 @@ jobs:
         }
         if ($branch -notmatch '^[A-Za-z0-9._/-]+$') { throw "Not a branch name: $branch" }
         Write-Output "Building $branch"
+        # The commit is fixed here, so OptiScaler and the setup come from the same one
+        $sha = ((git ls-remote --heads $env:REPO_URL "refs/heads/$branch") -split "`t")[0]
+        if ($sha -notmatch '^[0-9a-f]{40}$') { throw "No such branch: $branch" }
         "branch=$branch" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+        "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+  setup:
+    needs: pick
+    permissions:
+      contents: read
+    uses: ./.github/workflows/setup_build.yml
+    with:
+      ref: ${{ needs.pick.outputs.sha }}
+
+  build:
+    needs: [pick, setup]
+    runs-on: windows-latest
+
+    steps:
     - uses: actions/checkout@v6
       with:
-        ref: ${{ steps.pick_branch.outputs.branch }}
+        ref: ${{ needs.pick.outputs.sha }}
         fetch-depth: 0
         submodules: 'true'
         
@@ -137,6 +159,18 @@ jobs:
       # See https://docs.microsoft.com/visualstudio/msbuild/msbuild-command-line-reference
       run: msbuild /m /p:Configuration=${{env.BUILD_CONFIGURATION}} ${{env.SOLUTION_FILE_PATH}} /verbosity:minimal
 
+    # The Kernels kit (nr_kernels_kit.exe) goes into the package: package_release.ps1 -SkipBuild stages the exe built here.
+    # Not part of the solution. A tree without the project skips the step.
+    - name: Build the Kernels kit
+      shell: pwsh
+      run: |
+        if (Test-Path tools/nr_kernels_kit/nr_kernels_kit.vcxproj) {
+            msbuild /m /p:Configuration=Release /p:Platform=x64 tools/nr_kernels_kit/nr_kernels_kit.vcxproj /verbosity:minimal
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path tools/nr_kernels_kit/x64/Release/nr_kernels_kit.exe)) { throw 'nr_kernels_kit.exe was not built' }
+        }
+        else { Write-Host 'tools/nr_kernels_kit is not in this tree, skipped' }
+
     # Same host tests every PR runs (tests/host_tests.txt). Before anything is uploaded: a failing night keeps
     # yesterday's nightly on the release.
     - name: Host tests
@@ -185,6 +219,13 @@ jobs:
         archive: false
         if-no-files-found: error
 
+    - name: Fetch the setup
+      if: needs.setup.outputs.built == 'true'
+      uses: actions/download-artifact@v7
+      with:
+        name: OptiScaler-F5-Setup
+        path: ${{ runner.temp }}/setup
+
     # The nightly release is made again every night on the commit just built: the "nightly" tag and the release's
     # source downloads match the zip, and the release sorts first on the Releases page (GitHub sorts by creation;
     # the one release made in 2026-09 was sitting below all later versions with its tag on a 2026-09 commit). It
@@ -198,6 +239,10 @@ jobs:
         $sha = git rev-parse HEAD
         $zips = @(Get-ChildItem "${{ github.workspace }}/release/*.zip")
         if ($zips.Count -eq 0) { throw 'No zip to publish' }
+        $files = @($zips.FullName)
+        if ('${{ needs.setup.outputs.built }}' -eq 'true') {
+            $files += (Get-Item "${{ runner.temp }}/setup/OptiScaler-F5-Setup.exe" -ErrorAction Stop).FullName
+        }
 
         gh release view nightly *> $null
         if ($LASTEXITCODE -eq 0) {
@@ -210,7 +255,7 @@ jobs:
         }
         $global:LASTEXITCODE = 0
 
-        gh release create nightly $zips.FullName --target $sha --prerelease --title "Nightly Builds" --notes "Nightly build, notes follow."
+        gh release create nightly $files --target $sha --prerelease --title "Nightly Builds" --notes "Nightly build, notes follow."
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the nightly release' }
 
     - name: Write the nightly release notes
@@ -220,7 +265,7 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       shell: powershell
       run: |
-        $branch = "${{ steps.pick_branch.outputs.branch }}"
+        $branch = "${{ needs.pick.outputs.branch }}"
         $builtFrom = "Built from ``$branch`` at $(git rev-parse --short HEAD)"
 
         # Work reaches the release branch as merged PRs: list the branch's own first-parent commits (merges included;
@@ -263,6 +308,10 @@ jobs:
             if ($all.Count -gt 0) {
                 $notes += "`n`n### Everything in $version So Far (since $lastTag)`n`n$($all -join "`n")"
             }
+        }
+
+        if ('${{ needs.setup.outputs.built }}' -eq 'true') {
+            $notes = "**New here?** Run ``OptiScaler-F5-Setup.exe`` and choose Get the nightly build. It downloads this build and sets up your game.`n`n$notes"
         }
 
         Write-Output $notes

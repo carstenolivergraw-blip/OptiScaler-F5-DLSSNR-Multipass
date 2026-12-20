@@ -3,6 +3,8 @@
 #include "Config.h"
 #include <misc/GpuMemTally.h>
 #include <misc/RelativePathRule.h>
+#include <imgui/imgui_i18n.h>
+#include <menu/i18n_tr.h>
 
 #include "Util.h"
 
@@ -707,6 +709,9 @@ bool Config::Reload(std::filesystem::path iniPath)
             ThemeFullMenu.set_from_config(readBool("Menu", "ThemeFullMenu"));
 
             MenuPage.set_from_config(readString("Menu", "MenuPage", true));
+            Language.set_from_config(readString("Menu", "Language", true));
+            ImGuiI18n_SetEnabled(LanguageIsChinese(Language.value_or_default()));
+            LogMissingText.set_from_config(readBool("Menu", "LogMissingText"));
 
             // Don't enable again if set false because of Linux issue
             OverlayMenu.set_from_config(readBool("Menu", "OverlayMenu"));
@@ -1711,6 +1716,7 @@ void Config::ReadDlssNr()
     DlssNrWeightsSetA.set_from_config(readString("DlssNr", "WeightsSetA"));
     DlssNrWeightsSetB.set_from_config(readString("DlssNr", "WeightsSetB"));
     DlssNrKernelSet.set_from_config(readString("DlssNr", "KernelSet"));
+    DlssNrKernelRegEditing.set_from_config(readBool("DlssNr", "KernelRegEditing"));
     DlssNrIntensity.set_from_config(readFloat("DlssNr", "Intensity"));
     DlssNrStyle.set_from_config(readUInt("DlssNr", "Style"));
     DlssNrPass2Preset.set_from_config(readUInt("DlssNr", "Pass2Preset"));
@@ -2260,6 +2266,7 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
     out.SetValue("DlssNr", "WeightsSetA", c.DlssNrWeightsSetA.value_for_config_or("").c_str());
     out.SetValue("DlssNr", "WeightsSetB", c.DlssNrWeightsSetB.value_for_config_or("").c_str());
     out.SetValue("DlssNr", "KernelSet", c.DlssNrKernelSet.value_for_config_or("").c_str());
+    out.SetValue("DlssNr", "KernelRegEditing", GetBoolValue(c.DlssNrKernelRegEditing.value_for_config()).c_str());
     out.SetValue("DlssNr", "Intensity", GetFloatValue(c.DlssNrIntensity.value_for_config()).c_str());
     out.SetValue("DlssNr", "Style", GetIntValue(c.DlssNrStyle.value_for_config()).c_str());
     out.SetValue("DlssNr", "Pass2Preset",
@@ -3903,6 +3910,9 @@ bool Config::SaveIni()
         ini.SetValue("Menu", "CompactTheme", Instance()->CompactTheme.value_for_config_or("auto").c_str());
         ini.SetValue("Menu", "ThemeFullMenu", GetBoolValue(Instance()->ThemeFullMenu.value_for_config()).c_str());
         ini.SetValue("Menu", "MenuPage", Instance()->MenuPage.value_for_config_or("auto").c_str());
+        ini.SetValue("Menu", "Language", Instance()->Language.value_for_config_or("auto").c_str());
+        ImGuiI18n_SetEnabled(LanguageIsChinese(Instance()->Language.value_or_default()));
+        ini.SetValue("Menu", "LogMissingText", GetBoolValue(Instance()->LogMissingText.value_for_config()).c_str());
         ini.SetValue("Menu", "OverlayMenu", GetBoolValue(Instance()->OverlayMenu.value_for_config()).c_str());
 
         auto setting = Instance()->ShortcutKey.value_for_config();
