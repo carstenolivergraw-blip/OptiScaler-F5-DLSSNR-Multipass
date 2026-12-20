@@ -159,7 +159,7 @@ The sharpening network, its trained weights (Natural-D10 and Crisp-D10-p50) and 
 
 ## Upstream port Story 6
 
-A round of fixes is ported from [upstream OptiScaler](https://github.com/optiscaler/OptiScaler) (GPL-3.0) and adapted to this fork, by cdozdil, TheRazerMD, FakeMichau, Michael Robles (dashdogy), kedaitinh12 and TheAutomatic: `03ef7fe87`, `ce7aba6e9`, `436483f5d`, `52b8b06ca`, `27b43125c`, `b790ac53b` (one window keeps the menu), `d5d0bb916`, `4b87faaa6`, `e2cce0c86`, `406632e97`, `a50c3d8b8`, the game settings `42b208b82`, `ab0b5685f` and `dd64cee64`, and the DLSS memory release and Streamline allocator fixes `5d1b3f484` and `dfea6a4de`. Each commit message of the port carries a `Ported-from` line with the upstream commit.
+A round of fixes is ported from [upstream OptiScaler](https://github.com/optiscaler/OptiScaler) (GPL-3.0) and adapted to this fork, by cdozdil, TheRazerMD, FakeMichau, Michael Robles (dashdogy), kedaitinh12 and TheAutomatic: `03ef7fe87`, `ce7aba6e9`, `436483f5d`, `52b8b06ca`, `27b43125c`, `b790ac53b` (one window keeps the menu), `d5d0bb916`, `4b87faaa6`, `e2cce0c86`, `406632e97`, `a50c3d8b8`, the game settings `42b208b82`, `ab0b5685f` and `dd64cee64`, the DLSS memory release and Streamline allocator fixes `5d1b3f484` and `dfea6a4de`, and waiting for the frame generation queues before a swap chain is released or resized (`2ce5b3ba1`, in part). Each commit message of the port carries a `Ported-from` line with the upstream commit.
 
 ## Chinese UI font
 

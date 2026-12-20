@@ -1100,6 +1100,7 @@ NoWaitReason NoWaitNow()
     in.input = Config::Instance()->FramerateLowLatencyInput.value_or_default();
     in.forceDisable = ForceReflexDisabled();
     in.gameReflexOff = InputCommon::game_turned_low_latency_off();
+    in.frameCapOnly = InputCommon::active_output() == LowLatencyMode::FpsLimiter;
     return NoWaitNotice(in);
 }
 

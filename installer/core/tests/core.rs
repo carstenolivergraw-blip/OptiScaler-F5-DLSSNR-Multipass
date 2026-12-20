@@ -977,7 +977,13 @@ fn plan_json(fx: &Fx, pkg: &Package, name: &str) -> (String, StagedPackage) {
     // the zip lists files in its own order, a folder alphabetically: compare the skipped list sorted
     let mut v = serde_json::to_value(&plan).unwrap();
     v["not_installed"].as_array_mut().unwrap().sort_by_key(|x| x["path"].as_str().unwrap().to_string());
-    (v.to_string(), st)
+    // the backup folder is named after the second the plan was made in: two plans may straddle one
+    let mut s = v.to_string();
+    for (i, _) in v.to_string().match_indices("OptiScaler-F5 Backup/") {
+        let at = i + "OptiScaler-F5 Backup/".len();
+        s.replace_range(at..at + "2026-01-01_000000".len(), "2026-01-01_000000");
+    }
+    (s, st)
 }
 
 #[test]

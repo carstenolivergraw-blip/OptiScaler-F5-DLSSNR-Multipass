@@ -1835,6 +1835,8 @@ int main()
 
         // Reasons, in order
         auto r = n;
+        r.frameCapOnly = true; // Frame cap only, below the cap: calls are made, they do not wait
+        CHECK(NoWaitNotice(r) == NoWaitReason::FrameCapOnly);
         r.input = Input::Game;
         CHECK(NoWaitNotice(r) == NoWaitReason::InputGame);
         r.gameReflexOff = true;
@@ -1844,7 +1846,7 @@ int main()
         r.input = Input::Off;
         CHECK(NoWaitNotice(r) == NoWaitReason::InputOff);
         for (auto reason : { NoWaitReason::ReflexOffInGame, NoWaitReason::InputGame, NoWaitReason::InputOff,
-                             NoWaitReason::ForceDisable, NoWaitReason::NoLatencyCalls })
+                             NoWaitReason::ForceDisable, NoWaitReason::FrameCapOnly, NoWaitReason::NoLatencyCalls })
             CHECK(NoWaitText(reason)[0] != '\0');
         CHECK(NoWaitText(NoWaitReason::None)[0] == '\0');
 

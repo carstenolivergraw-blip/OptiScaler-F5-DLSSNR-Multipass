@@ -19,6 +19,9 @@ class XellFallbackSleep
     static constexpr uint64_t kFramesWithoutSleep = 10;
     // Frames in a row with the input marked before the simulation start, on its thread, before the sleep moves there
     static constexpr uint32_t kOrderedFrames = 3;
+    // An id this far below the last sleep's is another count (OptiScaler's calls ran before the game's own), not a
+    // late marker
+    static constexpr uint64_t kOtherCount = 64;
 
     // The input sleeps for this frame id: false = a marker slept for it already (the game started to sleep in the
     // middle of a frame), once
@@ -44,6 +47,7 @@ class XellFallbackSleep
     // The frame's INPUT_SAMPLE, before it goes to XeLL: true = sleep for this id now
     bool OnInputSample(uint64_t id, uint32_t thread)
     {
+        NoteCount(id);
         _inputId = id;
         _inputThread = thread;
 
@@ -63,6 +67,7 @@ class XellFallbackSleep
     // The frame's SIMULATION_START, before it goes to XeLL: true = sleep for this id now
     bool OnSimulationStart(uint64_t id, uint32_t thread)
     {
+        NoteCount(id);
         const bool ordered = _inputId == id && _inputThread == thread;
         const uint32_t frames = _ordered;
         _ordered = !ordered ? 0 : frames < kOrderedFrames ? frames + 1 : frames;
@@ -79,6 +84,13 @@ class XellFallbackSleep
     uint64_t SimulationId() const { return _simId; }
 
   private:
+    // The frame ids start over below the last sleep's: that sleep says nothing about them
+    void NoteCount(uint64_t id)
+    {
+        if (id + kOtherCount < _sleepId)
+            _sleepId = 0;
+    }
+
     bool Needed(uint64_t id) const { return _sleepId + kFramesWithoutSleep < id; }
 
     bool LastFrameLeft(uint32_t thread) const

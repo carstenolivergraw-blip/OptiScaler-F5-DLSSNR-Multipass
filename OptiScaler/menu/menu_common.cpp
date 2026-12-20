@@ -7448,7 +7448,7 @@ void MenuCommon::RenderFramerateLowLatency(RenderMenuContext& ctx)
             { Input::Auto, "Auto",
                 "The game's own Reflex when it makes the calls.\n"
                 "Otherwise OptiScaler's, while an Optical F5Low mode, XeFG or FSR FG runs.\n"
-                "With Optical F5Low's NR + frame generation and a game that calls Reflex (or the UE Low Latency mod) it is "
+                "With Optical F5Low's NR + frame generation and a game that calls Reflex it is "
                 "Game: only the game's own Reflex, even with XeFG or FSR FG." },
             { Input::Game, "Game",
                 "Only the game's own Reflex. OptiScaler makes no latency calls." },
