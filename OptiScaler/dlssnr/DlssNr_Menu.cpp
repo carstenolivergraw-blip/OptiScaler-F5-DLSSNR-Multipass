@@ -108,11 +108,6 @@ static bool HaveGameExposure()
 
 static void HelpMarker(const char* tip);
 
-static const char* const kPresetNames[] = { "Default", "Preset A (main model)", "Preset B (small model)" };
-static const char* const kPresetHelp =
-    "Which model NR runs on this pass. Preset A: the main model (more detail). Preset B: the small model (about "
-    "half the cost, softer; only in 310.9 DLLs). Default: the DLL decides, which is the small model on 310.9 DLLs. "
-    "310.8 DLLs have only the main model, so the preset changes nothing there. Passes 4 and up use Pass 1's preset.";
 
 // The one amber for every warning and "paused / stood down" line on the Neural Rendering pages (the words carry the
 // meaning; the colour only draws the eye).
@@ -6372,66 +6367,6 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
                 "fade. On native "
                 "Vulkan too, in one NR pass and without Compress screen edges.");
 
-            // How the private DLSS is used: Direct DLSS SR (it also upscales to the output size) or Residual DLAA (it
-            // steadies NR at the Model resolution, as before). Direct3D 12 only for now.
-            {
-                static const char* modes[] = { "Direct DLSS SR (experimental)", "Residual DLAA" };
-                int mode = (int) DlssNr::SuperiorScaling::ClampMode(config->DlssNrSuperiorMode.value_or_default());
-                ImGui::BeginDisabled(nr.vulkan);
-                if (Ui::Combo("Superior Scaling mode", &mode, modes, IM_ARRAYSIZE(modes)))
-                    config->DlssNrSuperiorMode = (uint32_t) mode;
-                ImGui::EndDisabled();
-                HelpMarker(
-                    "Residual DLAA: the DLSS steadies NR at the Model resolution and the result is enlarged to the "
-                    "screen, as it always was.\n\n"
-                    "Direct DLSS SR: NVIDIA's DLSS enlarges NR's changes from the Model resolution to the screen "
-                    "itself, using the game's motion and depth and a tiny shift of the picture every frame. It runs "
-                    "below 100% Model resolution, with the game's depth, without Compress screen edges, and needs a "
-                    "CNN or Transformer model above. Where it cannot, Residual DLAA runs and the line below says why. "
-                    "Experimental: not tested in games yet, and the shift can make fine detail shimmer; switch "
-                    "Shift the picture each frame off if it does.");
-                if (nr.vulkan)
-                    ImGui::TextDisabled("DirectX 12 only for now");
-                else if (DlssNr::SuperiorScaling::DirectSrSelected(config->DlssNrSuperiorMode.value_or_default()))
-                {
-                    bool jitter = config->DlssNrSuperiorJitter.value_or_default();
-                    if (Ui::Checkbox("Shift the picture each frame", &jitter))
-                        config->DlssNrSuperiorJitter = jitter;
-                    HelpMarker(
-                        "Direct DLSS SR only. Moves what NR sees by a fraction of a pixel every frame so the DLSS can "
-                        "collect more detail over time. Off while the picture is held, under 40% Model resolution "
-                        "and when Neural Rendering runs before the game's upscaler.");
-                    bool cheaper = config->DlssNrSuperiorDirectSrPerf.value_or_default();
-                    if (Ui::Checkbox("Cheaper variant", &cheaper))
-                        config->DlssNrSuperiorDirectSrPerf = cheaper;
-                    HelpMarker(
-                        "Direct DLSS SR only. Uses the fastest DLSS model and a lighter finish, and leaves out the "
-                        "check that keeps untouched areas such as the HUD from changing. Faster, slightly less "
-                        "clean.");
-                    float sharpness = DlssNr::SuperiorScaling::DirectSrSharpness(
-                        config->DlssNrSuperiorDirectSrSharpness.value_or_default());
-                    if (Ui::SliderFloat("Direct DLSS SR sharpness", &sharpness, 0.0f, 1.0f, "%.2f"))
-                        config->DlssNrSuperiorDirectSrSharpness = sharpness;
-                    HelpMarker(
-                        "Direct DLSS SR only. How much the enlarged detail is sharpened without ringing. 0 leaves it "
-                        "as the DLSS gave it. Default 0.65.");
-                    float detail =
-                        DlssNr::SuperiorScaling::NativeDetail(config->DlssNrSuperiorNativeDetail.value_or_default());
-                    if (Ui::SliderFloat("Screen-size detail", &detail, 0.0f, 1.0f, "%.2f"))
-                        config->DlssNrSuperiorNativeDetail = detail;
-                    HelpMarker(
-                        "Direct DLSS SR only. Adds a little local contrast taken from the game's own picture at screen "
-                        "size, kept away from edges. 0 (default) adds nothing.");
-                    const auto direct = DlssNr::SuperiorScaling::DirectSr();
-                    if (direct.running)
-                        ImGui::TextWrapped(
-                            "Direct DLSS SR is running: %ux%u to %ux%u, DLSS model %u. Picture shift: %s.",
-                            direct.workW, direct.workH, direct.outW, direct.outH, direct.preset,
-                            Tr(DlssNr::SuperiorScaling::JitterWhyText(direct.jitter)));
-                    else if (const char* why = DlssNr::SuperiorScaling::DirectSrWhyText(direct.why); *why)
-                        ImGui::TextWrapped("%s", why);
-                }
-            }
 
             const auto unavailable = DlssNr::SuperiorScaling::Unavailable();
             if (nr.vulkan)
@@ -7277,7 +7212,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
         int preset = (int) std::min(config->DlssNrPreset.value_or_default(), 2u);
         if (Ui::Combo("Preset", &preset, kPresetNames, IM_ARRAYSIZE(kPresetNames)))
             config->DlssNrPreset = (uint32_t) preset;
-        HelpMarker(presetHelp);
+        HelpMarker(kPresetHelp);
         {
             // wilsjo2's own models (every pass), on his native pass host: files in OptiScaler\nvfp4 from his release
             static constexpr unsigned kNative[] = { 0u, 23u, 24u, 25u, 27u, 26u, 28u, 4u, 21u, 22u };
@@ -7329,7 +7264,7 @@ static void RenderPassesPage(Config* config, float menuResScale)
         ImGui::TextWrapped("Defaults: inherit Pass 1; Local tone = 0. Reset restores these defaults.");
         InheritedProfileCombo("Style", &style, inheritedStyles, IM_ARRAYSIZE(inheritedStyles));
         InheritedProfileCombo("Preset", &preset, inheritedPresets, IM_ARRAYSIZE(inheritedPresets));
-        HelpMarker(presetHelp);
+        HelpMarker(kPresetHelp);
         DeferredSlider("Intensity", &intensity, 0.0f, 4.0f, config->DlssNrIntensity.value_or_default(), "%.2f", true);
         DeferredSlider("Local structure", &structure, 0.0f, 4.0f, config->DlssNrLocalStructure.value_or_default(),
                        "%.2f", true);
@@ -10338,185 +10273,6 @@ void RenderExtrasCard(Config* config, float menuResScale, int part)
         }
     }
 
-}
-
-void SetEnabled(Config* config, bool enabled)
-{
-    config->DlssNrEnabled = enabled;
-    NoteNrSwitch(); // the kernel set is latched at the switch
-}
-
-void SetPlacement(Config* config, int placement)
-{
-    const bool finished = placement == 2;
-    const bool changed = finished != config->DlssNrFinishedPicture.value_or_default();
-
-    if (changed)
-        RetryNr();
-
-    // Picking Finished Picture starts plain: "Run the model before Super Resolution" (the nested box) is a choice of
-    // its own, not carried over from the "Before Super Resolution" placement.
-    if (!finished || changed)
-        config->DlssNrRunBeforeSr = placement == 1;
-
-    config->DlssNrFinishedPicture = finished;
-}
-
-void SetDetailStrength(Config* config, float value)
-{
-    // Native blend takes the model's answer as it is, with the split off: the slider is the model's intensity then,
-    // and the split stays off so that Native blend does not end
-    if (config->DlssNrNativeBlend.value_or_default())
-    {
-        config->DlssNrIntensity = std::clamp(value, 0.0f, 2.0f);
-        return;
-    }
-
-    const bool split = config->DlssNrSkinProtection.value_or_default();
-    config->DlssNrSkinDetail = SkinStrength(value);
-    config->DlssNrEnvironmentDetail = SkinStrength(value);
-
-    // "Separate skin / non-skin controls": without it neither value is used. Turning it on here starts from a split
-    // that changes nothing but the detail: the colour strengths and the skin tone switch are neutral
-    if (!split && value != 1.0f)
-    {
-        config->DlssNrSkinColour = 1.0f;
-        config->DlssNrEnvironmentColour = 1.0f;
-        config->DlssNrSkinToneEnabled = true;
-        config->DlssNrSkinProtection = true;
-    }
-    else if (split && value == 1.0f && SkinStrength(config->DlssNrSkinColour.value_or_default()) == 1.0f &&
-             SkinStrength(config->DlssNrEnvironmentColour.value_or_default()) == 1.0f &&
-             config->DlssNrSkinToneEnabled.value_or_default())
-    {
-        // Reset with everything in the split neutral: the split is not needed any more
-        config->DlssNrSkinProtection = false;
-    }
-}
-
-// The F5LUT part: the LUTs in use by name, or why they are not applied
-static void FillCompactLuts(Config* config, CompactView::State& view)
-{
-    std::vector<std::string> names;
-
-    for (int i = 0; i < Config::kPostLutLayers; ++i)
-    {
-        const std::string& file = config->DlssNrPostLutFile[i].value_or_default();
-
-        if (file.empty() || !config->DlssNrPostLutEnabled[i].value_or_default() ||
-            config->DlssNrPostLutStrength[i].value_or_default() <= 0.0f)
-            continue;
-
-        try
-        {
-            names.push_back(wstring_to_string(std::filesystem::path(file).stem().wstring()));
-        }
-        catch (const std::exception&) // a name from the ini that is no text in this code page
-        {
-            names.push_back("LUT " + std::to_string(i + 1));
-        }
-    }
-
-    if (!DlssNr::IsNeutralCustomLut(DlssNr::PostLutAdjustments(*config)))
-        names.push_back("Adjustments");
-
-    view.lutsOn = config->DlssNrPostLutStackEnabled.value_or_default();
-    view.lutStrength = DlssNr::PostLutStackStrength(*config);
-    view.lutStrengthTip = kLutStrengthHelp;
-    view.lutName = names.empty() ? "None" : names.front();
-    view.lutRest = names.size() > 1 ? std::format("+ {} more", names.size() - 1) : std::string();
-    view.lutTip = "Turns the LUTs and Adjustments on or off; their settings are kept.";
-
-    for (const std::string& name : names)
-        view.lutTip += "\n" + name;
-
-    if (!view.lutsOn || names.empty())
-        return;
-
-    // A report older than a second: neither stage runs (as the F5LUT page's Status)
-    const auto status = DlssNr::ReadPostLutStatus();
-    std::string problem;
-
-    if (!status.seen || GetTickCount64() - status.reportedMs >= 1000)
-        problem = "Needs Neural Rendering or an OptiScaler upscaler.";
-    else if (!status.error.empty())
-        problem = status.error;
-    else if (status.wanted && !status.loaded && !status.preparing)
-        problem = status.note;
-
-    if (problem.empty())
-        return;
-
-    view.lutName = "Not applied";
-    view.lutRest.clear();
-    view.lutTone = CompactView::Tone::Warn;
-    view.lutTip += "\nNot applied: " + problem;
-}
-
-void FillCompactView(Config* config, CompactView::State& view)
-{
-    FillCompactLuts(config, view);
-
-    const NrCommon nr = ReadNrCommon(config);
-    StatusLine status = DescribeStatusLine(nr);
-
-    view.nrOn = nr.enabled;
-    view.nrTip = std::string(kEnableHelp) + "\nToggle key: " + MenuKeyName(config->DlssNrToggleKey.value_or_default());
-    view.nrStatus = std::move(status.text);
-    view.nrTone = status.tone;
-
-    const auto feature = State::Instance().currentFeature;
-    const bool rayReconstruction = feature && feature->GetUpscalerType() == Upscaler::DLSSD;
-
-    // The general line only says that it is not running; the Run at buttons are right below
-    if (nr.enabled && nr.finishedPicture && !nr.vulkan && status.tone == CompactView::Tone::Plain &&
-        !DlssNr::IsRunning() && DlssNr::FailureReason()[0] == 0)
-    {
-        const std::string reason = FinishedPictureGame(feature) ? DlssNr::FinishedPictureStatus()
-                                                                : std::string(FinishedPictureUnavailableText(feature));
-        view.nrStatus = reason.empty() ? "Waiting for a finished picture." : reason;
-    }
-
-    view.runAt = nr.finishedPicture ? 2 : config->DlssNrRunBeforeSr.value_or_default() ? 1 : 0;
-    view.runAtCan = nr.finishedPicture || !config->DlssNrDeferredDlss.value_or_default() || rayReconstruction;
-    view.runAtTip = view.runAtCan ? kPlacementHelp
-                                  : "Generate before SR, apply after SR (DLSS) is on and decides this. It is on the NR "
-                                    "Options page (More).";
-    view.presetLabel = config->DlssNrPasses.value_or_default() > 1 ? "Pass 1 preset" : "Preset";
-    view.presetTip = kPresetHelp;
-    view.presets.assign(std::begin(kPresetNames), std::end(kPresetNames));
-    view.preset = (int) std::min(config->DlssNrPreset.value_or_default(), 2u);
-
-    view.style = (int) std::min(config->DlssNrStyle.value_or_default(), 2u);
-    view.styleLabel = config->DlssNrPasses.value_or_default() > 1 ? "Pass 1 style" : "Style";
-    view.styleTip = "The model's own look. Changes nothing else. Passes 2 and up follow it unless they have their own "
-                    "style (More, Passes & Colour).";
-
-    // Skin and non-skin detail / lighting as one; off (no separate controls) is the same as 1
-    const bool split = config->DlssNrSkinProtection.value_or_default();
-    const bool nativeBlend = config->DlssNrNativeBlend.value_or_default();
-    const float skin = split ? SkinStrength(config->DlssNrSkinDetail.value_or_default()) : 1.0f;
-    const float rest = split ? SkinStrength(config->DlssNrEnvironmentDetail.value_or_default()) : 1.0f;
-    view.intensity = nativeBlend ? config->DlssNrIntensity.value_or_default() : (skin + rest) * 0.5f;
-    view.intensityTip = "Detail and lighting Neural Rendering adds, on skin and everything else together. 0: none. "
-                        "Default: 1. Each pass keeps its own intensity (More).";
-
-    if (std::fabs(skin - rest) > 0.005f)
-        view.intensityTip += std::format("\nNow skin {:.2f}, non-skin {:.2f}; moving this sets both.", skin, rest);
-
-    view.resolutionTip = kModelResolutionHelp;
-    view.resolutionAuto = ModelResolutionAutoActive(config, nr);
-
-    if (DlssNr::SuperiorScaling::Enabled(*config))
-        view.resolutionTip += kSuperiorResolutionHelp;
-
-    if (view.resolutionAuto)
-    {
-        view.resolutionLabel = "Auto resolution";
-        view.resolutionTip += "\nAuto (post-SR only) on the NR Input page sets it now.";
-    }
-
-    view.resolution = std::clamp(std::round(AppliedModelScale(config, nr) * 100.0f), 25.0f, 200.0f);
 }
 
 void SetEnabled(Config* config, bool enabled)
