@@ -484,23 +484,38 @@ constexpr bool InputLatencySampleCounts(bool haveLastFrame, uint64_t lastFrameId
 // = not set): from the simulation start to the GPU finishing the frame. It stops at the end of Present when the report
 // has no usable GPU mark (XeLL gives none, DLSS-G's ends before the Present, the markers-only reports). Not the whole
 // span of the report: its earliest and latest marks can lie well outside simulation start .. GPU done.
+// With F5Low frame generation the frame then waits for the generator, which no report sees: presentToGenerationMs is
+// that wait from the Present call on (F5Low::PresentToGenerationMs, negative: not known). It already covers the rest
+// of the game's GPU work, and it starts at the start of Present: a Present the generator holds would count twice.
+enum class InputLatencyEnd
+{
+    Present,         // the end of Present
+    Gpu,             // the GPU finished the frame
+    FrameGeneration, // frame generation started on the frame
+};
+
 struct InputLatency
 {
     bool valid = false;
     double ms = 0.0;
-    bool reachesGpu = false; // true: simulation start to GPU done, false: simulation start to the end of Present
+    InputLatencyEnd end = InputLatencyEnd::Present;
 };
 
-constexpr InputLatency InputLatencyFromReport(uint64_t simStart, uint64_t presentEnd, uint64_t gpuRenderEnd)
+constexpr InputLatency InputLatencyFromReport(uint64_t simStart, uint64_t presentStart, uint64_t presentEnd,
+                                              uint64_t gpuRenderEnd, double presentToGenerationMs)
 {
     if (simStart == 0)
         return {};
 
+    if (presentToGenerationMs >= 0.0 && presentStart > simStart)
+        return { true, static_cast<double>(presentStart - simStart) / 1000.0 + presentToGenerationMs,
+                 InputLatencyEnd::FrameGeneration };
+
     if (gpuRenderEnd != 0 && gpuRenderEnd >= presentEnd && gpuRenderEnd >= simStart)
-        return { true, static_cast<double>(gpuRenderEnd - simStart) / 1000.0, true };
+        return { true, static_cast<double>(gpuRenderEnd - simStart) / 1000.0, InputLatencyEnd::Gpu };
 
     if (presentEnd != 0 && presentEnd > simStart)
-        return { true, static_cast<double>(presentEnd - simStart) / 1000.0, false };
+        return { true, static_cast<double>(presentEnd - simStart) / 1000.0, InputLatencyEnd::Present };
 
     return {};
 }
