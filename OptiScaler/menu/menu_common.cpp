@@ -553,23 +553,28 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
     lastKey = OptiInput::GetLastPressedKey();
 }
 
-// The FPS overlay's first Reflex timings line: the input latency, simulation start to GPU done (or to the end of
-// Present when the report has no GPU marks). `estimated`: the report is made of the frame markers (a `~` before the
-// number). Nothing while the timing data has no latency.
+// The FPS overlay's first Reflex timings line: the input latency, from the simulation start to F5Low starting on
+// the frame, to GPU done, or to the end of Present when neither is known. `estimated`: the report is made of the frame
+// markers (a `~` before the number). Nothing while the timing data has no latency.
 static void DrawInputLatencyLine(bool estimated)
 {
     double ms = 0.0;
-    bool reachesGpu = false;
+    auto end = lloutput::InputLatencyEnd::Present;
 
     // No valid value (a loading screen, the first read): a placeholder, so the overlay does not jump
-    if (!ReflexHooks::inputLatency(ms, reachesGpu))
+    if (!ReflexHooks::inputLatency(ms, end))
     {
         ImGui::TextUnformatted("Input latency: --");
         return;
     }
 
-    ImGui::Text(reachesGpu ? "Input latency: %s%.0f ms" : "Input latency, to Present: %s%.0f ms", estimated ? "~" : "",
-                ms);
+    const char* format = "Input latency, to Present: %s%.0f ms";
+    if (end == lloutput::InputLatencyEnd::Gpu)
+        format = "Input latency: %s%.0f ms";
+    else if (end == lloutput::InputLatencyEnd::FrameGeneration)
+        format = "Input latency, to frame generation: %s%.0f ms";
+
+    ImGui::Text(format, estimated ? "~" : "", ms);
 }
 
 void MenuCommon::ShowTooltip(const char* tip)
@@ -3097,6 +3102,12 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
 
             if (config->FpsOverlayType.value_or_default() >= FpsOverlay_ReflexTimings)
             {
+                // Our frame generation generates and no output slept for 500 ms and 20 game frames: say so, with the
+                // reason. Not tied to the timing data below: with nothing sleeping there may be none.
+                if (const auto notice = native::lowlatency::NoWaitNow();
+                    notice != native::lowlatency::NoWaitReason::None)
+                    ImGui::Text("Low latency is off (%s)", native::lowlatency::NoWaitText(notice));
+
                 constexpr auto delayBetweenPollsMs = 500;
                 static auto previousPoll = 0.0;
                 static bool gotData = false;
@@ -7437,8 +7448,8 @@ void MenuCommon::RenderFramerateLowLatency(RenderMenuContext& ctx)
             { Input::Auto, "Auto",
                 "The game's own Reflex when it makes the calls.\n"
                 "Otherwise OptiScaler's, while an Optical F5Low mode, XeFG or FSR FG runs.\n"
-                "With Optical F5Low's NR + frame generation it is Game: only the game's own Reflex, "
-                "even with XeFG or FSR FG." },
+                "With Optical F5Low's NR + frame generation and a game that calls Reflex (or the UE Low Latency mod) it is "
+                "Game: only the game's own Reflex, even with XeFG or FSR FG." },
             { Input::Game, "Game",
                 "Only the game's own Reflex. OptiScaler makes no latency calls." },
             { Input::OptiScaler, "OptiScaler",
@@ -9786,8 +9797,9 @@ void MenuCommon::RenderFpsOverlaySettings(RenderMenuContext& ctx)
 
         MenuCommon::ShowHelpMarker("Reflex timings: the bars show when each stage of the frame ran. Input latency "
                                    "runs from the start of the simulation to the GPU finishing the frame, or to "
-                                   "Present when GPU timing is not available. It does not include the mouse or the "
-                                   "monitor.");
+                                   "Present when GPU timing is not available. With F5Low frame generation it runs "
+                                   "until F5Low starts on the frame, so the wait for it counts too. It does not "
+                                   "include the generated frames' own time, the mouse or the monitor.");
 
         const auto overlayType = static_cast<FpsOverlay>(
             std::clamp(static_cast<uint32_t>(config->FpsOverlayType.value_or_default()), 0U, FpsOverlay_COUNT - 1));

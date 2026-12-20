@@ -2,6 +2,7 @@
 
 #include "NativeDriver.h"
 #include "VirtualUpscalerDriver.h"
+#include "NativeLowLatency.h"
 
 #include <Config.h>
 #include <menu/rml/ThemedWidgets.h>
@@ -734,7 +735,7 @@ void LogFpsAfterChange(fpslog::Tracker& tracker, bool xefgShownCounted, bool mod
     live.modelPercent = settings.nr && modelPercentKnown ? DlssNr::CurrentModelResolutionPercent() : 0;
 
     if (auto line = tracker.OnPresent(Util::MillisecondsNow(), settings, live))
-        LOG_INFO("{}", *line);
+        LOG_INFO("{}{}", *line, native::lowlatency::LowLatencyLogText());
 }
 
 bool NativeDriver::NrOnlyRunning() const

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "ll_antilag_vk.h"
+#include "SleepRecord.h"
 #include <hooks/Vulkan_Hooks.h>
 
 // fakenvapi starts it without a device, its markers bring one
@@ -65,6 +66,12 @@ void AntiLagVk::sleep(std::optional<uint32_t> frame_id)
         if (!last_input_frame_id.has_value() || (uint32_t) *last_input_frame_id != *frame_id)
         {
             last_input_frame_id = *frame_id;
+
+            std::optional<native::lowlatency::SleepRan> ran;
+
+            if (is_enabled())
+                ran.emplace();
+
             update(VK_ANTI_LAG_STAGE_INPUT_AMD, *frame_id);
         }
 
