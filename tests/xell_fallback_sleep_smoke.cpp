@@ -164,6 +164,20 @@ int main()
         Check(!rule.OnSimulationStart(200, 1), "nor is the simulation start");
         Check(rule.OnSleep(201) && rule.OnSleep(201), "later sleeps all run");
     }
+    {
+        // OptiScaler's calls slept up to a high id, then the game marks its own lower ids and never sleeps
+        XellFallbackSleep rule;
+        rule.OnSleep(20000);
+        int slept = 0;
+        for (uint64_t id = 500; id < 600; ++id)
+            slept += rule.OnInputSample(id, 1) + rule.OnSimulationStart(id, 1);
+        Check(slept == 100, "ids that start over lower: every frame sleeps once");
+
+        // A late marker of a frame just slept for is no new count
+        XellFallbackSleep late;
+        late.OnSleep(1000);
+        Check(!late.OnSimulationStart(990, 1) && !late.OnSimulationStart(1001, 1), "a late marker changes nothing");
+    }
 
     if (g_failed == 0)
         std::printf("xell_fallback_sleep_smoke: OK\n");

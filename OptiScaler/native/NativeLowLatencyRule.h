@@ -252,6 +252,7 @@ enum class NoWaitReason
     InputGame,
     InputOff,
     ForceDisable,
+    FrameCapOnly,
     NoLatencyCalls
 };
 
@@ -264,6 +265,7 @@ struct NoWaitInputs
     Input input = Input::Auto;  // the Framerate page's Input as set
     bool forceDisable = false;  // fakenvapi's Force Disable
     bool gameReflexOff = false; // the game set its Reflex mode with low latency off
+    bool frameCapOnly = false;  // the output only waits for the cap, and the game runs below it
 };
 
 // One rule for the overlay's line and the log: shown only while our own frame generation generates and no sleep ran
@@ -284,6 +286,9 @@ inline NoWaitReason NoWaitNotice(const NoWaitInputs& in)
     if (in.input == Input::Game)
         return NoWaitReason::InputGame;
 
+    if (in.frameCapOnly)
+        return NoWaitReason::FrameCapOnly;
+
     return NoWaitReason::NoLatencyCalls;
 }
 
@@ -299,6 +304,8 @@ inline const char* NoWaitText(NoWaitReason reason)
         return "Input is Off";
     case NoWaitReason::ForceDisable:
         return "Force Disable is set in the fakenvapi settings";
+    case NoWaitReason::FrameCapOnly:
+        return "the Output is Frame cap only";
     case NoWaitReason::NoLatencyCalls:
         return "no latency calls are made";
     default:

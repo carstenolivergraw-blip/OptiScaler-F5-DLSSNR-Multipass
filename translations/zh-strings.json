@@ -3101,7 +3101,7 @@
  "The game's movement data is not supported.": "不支持这个游戏的运动数据。",
  "The game's own DLSS FG setting turns this on and off.": "游戏自身的 DLSS FG 设置会开启或关闭它。",
  "The game's own Reflex lowers latency; XeLL only keeps XeFG running": "游戏自身的 Reflex 降低延迟；XeLL 只维持 XeFG 运行",
- "The game's own Reflex when it makes the calls.\nOtherwise OptiScaler's, while an Optical F5Low mode, XeFG or FSR FG runs.\nWith Optical F5Low's NR + frame generation and a game that calls Reflex (or the UE Low Latency mod) it is Game: only the game's own Reflex, even with XeFG or FSR FG.": "游戏自己发起调用时，用游戏自带的 Reflex。\n否则在 Optical F5Low 模式、XeFG 或 FSR FG 运行时用 OptiScaler 的。\n在 Optical F5Low 的神经渲染 + 帧生成下，若游戏调用了 Reflex（或有 UE Low Latency 模组）则是 Game：只有游戏自带的 Reflex，即便同时有 XeFG 或 FSR FG。",
+ "The game's own Reflex when it makes the calls.\nOtherwise OptiScaler's, while an Optical F5Low mode, XeFG or FSR FG runs.\nWith Optical F5Low's NR + frame generation and a game that calls Reflex it is Game: only the game's own Reflex, even with XeFG or FSR FG.": "游戏自己发起调用时，用游戏自带的 Reflex。\n否则在 Optical F5Low 模式、XeFG 或 FSR FG 运行时用 OptiScaler 的。\n在 Optical F5Low 的神经渲染 + 帧生成下，若游戏调用了 Reflex 则是 Game：只有游戏自带的 Reflex，即便同时有 XeFG 或 FSR FG。",
  "The game's own frame generation is on. Native blend runs NR on the finished picture, which pauses under it: turn off frame generation in the game first.": "游戏自带的帧生成开着。原生混合会在完成画面上运行神经渲染，而后者在帧生成之下会暂停：请先在游戏里关闭帧生成。",
  "The game's upscaler is on: Optical F5Low stands aside.": "游戏的超分开着：Optical F5Low 让位。",
  "The game's upscaler output and the picture differ in size.": "游戏的超分输出与画面尺寸不一致。",

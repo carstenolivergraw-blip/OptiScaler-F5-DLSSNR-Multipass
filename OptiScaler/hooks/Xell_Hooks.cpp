@@ -4,6 +4,7 @@
 #include <magic_enum.hpp>
 #include <proxies/XeLL_Proxy.h>
 #include <low_latency/input/input_common.h>
+#include <low_latency/low_latency_tech/SleepRecord.h>
 #include <misc/FrameLimit.h>
 #include <native/NativeLowLatency.h>
 
@@ -73,10 +74,14 @@ bool XellHooks::canLimit() { return gamesContextCanLimitFps; }
 bool XellHooks::update()
 {
     if (!o_xellGetSleepMode || !o_xellSetSleepMode || blockExternal || gamesContext == nullptr)
+    {
+        gamesContextLowersLatency.store(false, std::memory_order_relaxed);
         return false;
+    }
 
-    xell_sleep_params_t currentParams;
+    xell_sleep_params_t currentParams {};
     o_xellGetSleepMode(gamesContext, &currentParams);
+    gamesContextLowersLatency.store(currentParams.bLowLatencyMode != 0, std::memory_order_relaxed);
 
     if (!currentParams.bLowLatencyMode)
         return false;
@@ -131,6 +136,15 @@ xell_result_t XellHooks::hkxellSleep(xell_context_handle_t context, uint32_t fra
     if (shouldBlock(context))
         return XELL_RESULT_SUCCESS;
     // spdlog::info("xellSleep: {}", frame_id);
+
+    // The game's own sleep lowers latency as ours would: the "Low latency is off" notice must see it. Ours notes its
+    // own (ll_xell.cpp).
+    if (context != ourContext && gamesContextLowersLatency.load(std::memory_order_relaxed))
+    {
+        native::lowlatency::SleepRan ran;
+        return o_xellSleep(context, frame_id);
+    }
+
     return o_xellSleep(context, frame_id);
 }
 xell_result_t XellHooks::hkxellAddMarkerData(xell_context_handle_t context, uint32_t frame_id,
